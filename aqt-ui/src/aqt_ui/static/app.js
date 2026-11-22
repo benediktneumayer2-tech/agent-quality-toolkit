@@ -101,6 +101,7 @@ const AREAS = [
 ];
 const SETTINGS = { id: "settings", path: "/settings", label: "Settings" };
 const WELCOME = { id: "welcome", path: "/welcome", label: "Set up AQT" };
+const HELP = { id: "help", path: "/help", label: "Help" };
 // Evidence: the records of each tool, one section each (/evidence/<id>).
 const EVIDENCE = [
   { id: "trail", label: "Audit trail", tip: "trail", inspector: true },
@@ -114,8 +115,6 @@ const EVIDENCE = [
 const MOVED = { "/health": "/settings", "/trail": "/evidence/trail", "/quarantine": "/evidence/quarantine",
   "/signatures": "/evidence/signatures", "/capa": "/evidence/capa", "/qualifications": "/evidence/qualifications",
   "/evidence": "/evidence/trail" };
-// Where a "Needs you" entry comes from, in words.
-const VIEW_WORDS = { trail: "Audit trail", quarantine: "Held pages", changes: "Changes", capa: "CAPA", qualifications: "Qualifications" };
 const S = { csrf: "", mode: null, overview: null, view: "home", installed: {}, install: {}, setup: null };
 // the command that adds a package to this installation (the server knows how it was installed)
 function installOf(pkg) { return S.install[pkg] || `pip install ${pkg}`; }
@@ -340,82 +339,130 @@ function downloadButton(path, name, label, cls) {
   return h("span", {}, button, out);
 }
 
-// ---- shell: rail, top bar, inspector --------------------------------------------------------------
+// ---- shell: one header (back key or the AQT mark, one status readout, the REC lamp, More) ----------
+// No rail and no top-level tabs: the rare pages sit behind More, each with one sentence saying when you
+// would go there. Icons come from the sprite that icons.js puts into the page (<use href="#i-name">).
+const SVG_NS = "http://www.w3.org/2000/svg";
+function icon(name, cls) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", cls ? `ic ${cls}` : "ic");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.appendChild(use);
+  return svg;
+}
 function shellLabels() {
   document.documentElement.lang = LANG;
   $("skip").textContent = vis(t("Skip to content"));
-  $("menu-btn").textContent = vis(t("Menu"));
-  $("refresh").textContent = vis(t("Refresh"));
-  $("brand-sub").textContent = vis(machineLine() || t("quality desk, this machine only"));
+  $("mark").setAttribute("aria-label", t("AQT: Overview"));
+  $("more-btn").setAttribute("aria-label", t("More"));
+  $("more").setAttribute("aria-label", t("More"));
   relabelMachines();
-  $("rail").setAttribute("aria-label", t("Areas"));
   $("status-pill").setAttribute("aria-label", t("Status"));
   inspector().setAttribute("aria-label", t("Details"));
+  $("lang-label").textContent = vis(t("Language"));
   const lang = $("lang");
   lang.value = LANG;
   lang.setAttribute("aria-label", t("Language"));
+  renderBack();
+  renderMore();
 }
 
-function navLink(area, count, hot, dot) {
-  return h("li", {}, h("a", {
-    href: area.path, "aria-current": S.view === area.id ? "page" : null,
-    onclick: (event) => { event.preventDefault(); go(area.path); $("rail").classList.remove("open"); $("menu-btn").setAttribute("aria-expanded", "false"); },
-  }, h("span", { class: "label", text: t(area.label) }),
-     dot ? h("span", { class: "dot", title: dot, role: "img", "aria-label": dot }) : null,
-     count ? h("span", { class: `count ${hot ? "hot" : ""}`, "aria-label": t("{n} need attention", { n: count }), text: count }) : null));
-}
-function renderRail() {
-  const nav = clear($("nav"));
-  const counts = (S.overview && S.overview.counts) || {};
-  for (const area of AREAS) {
-    const n = area.id === "home" ? counts.overview : area.id === "changes" ? counts.changes : 0;
-    put(nav, navLink(area, n || 0, true));
+// The pages behind More: [path, label, icon, the sentence saying when you would go there]. Every 0.3.0 view
+// stays reachable from here until it is rebuilt.
+const MORE_PAGES = [
+  ["/projects", "Projects", "folder", "Connect a folder, or check that an agent is wired."],
+  ["/changes", "Changes", "git-branch", "What your agents change, step by step."],
+  ["/evidence/trail", "Evidence", "archive", "Look something up or prove it to someone."],
+  ["/settings", "Settings", "adjustments-horizontal", "Change how AQT behaves on this computer."],
+  ["/help", "Help", "help-circle", "What a word means; which keys work."],
+];
+const THEME_NAMES = { auto: null, "studio-grey": "Studio grey", "night-shift": "Night shift", lagoon: "Lagoon", "cold-steel": "Cold steel" };
+// The desktop app's window state (window_state): Slim or Wide, kept on top; null in a browser or when the
+// app does not offer it yet.
+const SHELL = { state: null };
+function moreOpen(open) {
+  const menu = $("more");
+  const button = $("more-btn");
+  if (open === menu.hidden) {
+    menu.hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+    if (open) { renderMore(); menu.querySelector("a, button, select")?.focus(); }
   }
-  // Settings at the foot of the rail; a mark when the setup has a problem, a dot when the app has an update
+}
+function renderMore() {
+  const pages = clear($("more-pages"));
   const problems = setupProblems().length;
-  const update = S.update && S.update.available && !S.update.ready ? t("Update available") : null;
-  put(clear($("nav-settings")), navLink(SETTINGS, problems, problems > 0, update));
-  const foot = clear($("railfoot"));
-  if (S.overview) put(foot, t("Checked {time}", { time: fmtTime(S.overview.checked_at) }));
+  const update = S.update && S.update.available && !S.update.ready;
+  for (const [path, label, name, when] of MORE_PAGES) {
+    const flag = path === "/settings" && (problems || update)
+      ? h("span", { class: "led blocked", role: "img", "aria-label": update ? t("Update available") : t("{n} need attention", { n: problems }) }) : null;
+    put(pages, h("li", {}, h("a", { class: "more-page", href: path, "aria-current": location.pathname === path ? "page" : null,
+      onclick: (event) => { event.preventDefault(); moreOpen(false); go(path); } },
+    icon(name), h("span", { class: "more-words" }, h("span", { class: "more-label" }, t(label), flag), h("span", { class: "more-when", text: t(when) })))));
+  }
+  // the latches of the desktop app's window; hidden in a browser and while the app does not offer them
+  const latches = clear($("more-latches"));
+  const w = SHELL.state;
+  if (APP && w) {
+    put(latches, latch(t("Keep on top"), !!w.on_top, w.can_on_top !== false, () => setWindow("set_keep_on_top", { on: !w.on_top })),
+      w.can_on_top === false ? h("p", { class: "more-note", text: t("This desktop cannot keep a window on top.") }) : null,
+      latch(t("Wide view"), w.mode === "wide", true, () => setWindow("set_window_mode", { mode: w.mode === "wide" ? "slim" : "wide" })));
+  }
+  const themes = clear($("more-themes"));
+  const current = window.aqtTheme ? window.aqtTheme.get() : "auto";
+  put(themes, h("p", { class: "more-legend", id: "theme-legend", text: t("Appearance") }),
+    h("div", { class: "theme-keys", role: "group", "aria-labelledby": "theme-legend" }, Object.entries(THEME_NAMES).map(([id, name]) =>
+      h("button", { class: "theme-key", type: "button", "aria-pressed": String(current === id),
+        onclick: () => { window.aqtTheme?.set(id); renderMore(); $("more").querySelector(`[data-theme-id="${id}"]`)?.focus(); }, "data-theme-id": id },
+      id === "auto" ? h("span", { class: "swatch auto" }, h("span", { "data-theme": "studio-grey" }), h("span", { "data-theme": "night-shift" }))
+        : h("span", { class: "swatch", "data-theme": id }, h("span", { class: "swatch-screen" }), h("span", { class: "swatch-signal" })),
+      h("span", { class: "theme-name" }, h("span", { class: `led ${current === id ? "lit" : "off"}` }), name || t("Auto"))))));
+  const foot = clear($("more-foot"));
+  put(foot, machineLine() || null, S.overview ? h("span", { text: t("Checked {time}", { time: fmtTime(S.overview.checked_at) }) }) : null);
+}
+function latch(label, on, enabled, onPick) {
+  return h("button", { class: "latch", type: "button", role: "switch", "aria-checked": String(on), disabled: !enabled, onclick: onPick },
+    h("span", { class: `led ${on ? "lit" : "off"}` }), h("span", { text: label }));
+}
+async function setWindow(command, args) {
+  try {
+    await APP.invoke(command, args);
+    SHELL.state = await APP.invoke("window_state");
+  } catch (error) { announce(`${t("Not done:")} ${String((error && error.message) || error)}`); }
+  renderMore();
+}
+async function loadWindowState() {
+  if (!APP) return;
+  try { SHELL.state = await APP.invoke("window_state"); } catch (error) { SHELL.state = null; }
+  renderMore();
+}
+// The back key: up one level (a case or a pushed page goes to the Overview, a change page to Changes).
+function backTarget() { return S.page === "change" ? "/changes" : "/"; }
+function renderBack() {
+  const home = S.view === "home" && !S.page;
+  $("back").hidden = home;
+  $("mark").hidden = !home;
+  $("back-label").textContent = vis(S.page === "change" ? t("Changes") : t("Overview"));
+}
+// The REC lamp: green while the recorder (the trail's writer) runs, red when recording is paused.
+function renderRec() {
+  const status = S.overview && S.overview.status;
+  const state = !status || status.state === "missing" ? "off" : status.writer && status.writer.running ? "finished" : "blocked";
+  const words = state === "finished" ? t("Recording runs") : state === "blocked" ? t("Recording is paused") : t("No trail yet");
+  $("rec-led").className = `led ${state}`;
+  $("rec").setAttribute("title", words);
+  $("rec").setAttribute("aria-label", words);
 }
 
-// The trail status line of the top bar and the home page: [kind, words].
-function trailLine(status) {
-  let kind = "info", text;
-  if (status.state === "intact") {
-    kind = "pass";
-    text = t("Trail intact · seq {seq} · {anchor}", { seq: num(status.head_seq), anchor: status.last_anchor ? t("anchored {ago}", { ago: ago(status.last_anchor) }) : t("not anchored") });
-  } else if (status.state === "broken") { kind = "fail"; text = t("Broken from seq {seq}", { seq: num(status.check && status.check.first_bad_seq) }); }
-  else if (status.state === "changed") { kind = "fail"; text = t("Trail changed since the last check"); }
-  else if (status.state === "problems") { kind = "warn"; text = t("Trail: verification found problems"); }
-  else if (status.state === "missing") { kind = "warn"; text = t("No trail yet"); }
-  else text = status.verifying ? t("Trail: verifying…") : t("Trail: not verified yet");
-  if (status.state !== "missing" && status.writer && !status.writer.running) { text += ` · ${t("writer down")}`; if (kind === "pass") kind = "warn"; }
-  if (status.writer && status.writer.spooled) { text += ` · ${t("{n} spooled", { n: status.writer.spooled })}`; if (kind === "pass") kind = "warn"; }
-  if (status.test_mode) { text += ` · ${t("TEST MODE")}`; if (kind === "pass") kind = "warn"; }
-  return [kind, text];
-}
+// The header's readout, the REC lamp and the read-only note under the header. A broken trail or a stopped
+// writer shows as the one notice card on the Overview and as the red REC lamp, not as banners.
 function renderTopbar() {
-  const broken = $("broken");
-  broken.hidden = true;
-  const status = S.overview && S.overview.status;
-  if (status) {
-    if (status.state === "broken") {
-      broken.hidden = false;
-      put(clear(broken), t("Trail broken from seq {seq}: {reason}", { seq: num(status.check.first_bad_seq), reason: msgOf(status.check, "reason") }));
-    } else if (status.state === "changed") {
-      broken.hidden = false;
-      put(clear(broken), t("Trail changed since the last check: {reason}. Verify it again.", { reason: msgOf(status, "changed") }));
-    }
-    writerBar(status);
-  }
-  renderPill();
-  const badge = clear($("mode-badge"));
+  renderReadout();
+  renderRec();
   const ribbon = clear($("ribbon"));
   if (S.mode) {
-    badge.hidden = S.mode.decisions;
-    badge.className = "badge off";
-    put(badge, t("Read-only"));
     ribbon.hidden = S.mode.decisions;
     if (!S.mode.decisions) put(ribbon, h("strong", { text: `${t("Read-only")}. ` }), readOnlyWords(S.mode), " ", t("Open AQT yourself to decide."),
       S.mode.reason ? h("details", { class: "tech inline" }, h("summary", { text: t("Details") }), h("span", { class: "small", text: S.mode.reason })) : null);
@@ -440,8 +487,8 @@ function pillState() {
   const status = ov.status || {};
   if (setup.needed) return { kind: "warn", text: t("Setup not finished"), fix: t("Continue setup"), path: "/welcome" };
   if (["broken", "changed", "problems"].includes(status.state)) return { kind: "fail", text: t("The audit trail does not verify"), fix: t("See why"), path: `/case/trail:trail_${status.state}` };
-  // the banner under the top bar carries the restart; the pill only names it
-  if (status.state !== "missing" && status.writer && !status.writer.running) return { kind: "fail", text: t("Background service (writer) stopped") };
+  if (status.state !== "missing" && status.writer && !status.writer.running) return { kind: "fail", text: t("Recording is paused: the background service (writer) stopped"),
+    ...(S.setup && S.setup.service ? { fix: t("Restart the writer"), apply: "writer" } : {}) };
   if (status.writer && status.writer.spooled) return { kind: "warn", text: tn(status.writer.spooled, "1 record waits outside the audit trail", "{n} records wait outside the audit trail"), fix: t("Move them in"), apply: "spool", path: "/settings" };
   const problem = setupProblems()[0];
   if (problem && problem.id === "command") return { kind: "warn", text: t("Agents can't reach AQT"), fix: t("Fix"),
@@ -451,19 +498,19 @@ function pillState() {
   if (status.test_mode) return { kind: "warn", text: t("Test mode is on"), fix: t("See why"), path: "/case/trail:test_mode" };
   return { kind: "pass", text: t("Everything in order") };
 }
-function renderPill() {
+// The one readout of the header: how many cases need you now, "Quiet" when none, "Read-only" in a window
+// that cannot decide.
+function renderReadout() {
   const box = clear($("status-pill"));
-  const p = pillState();
-  put(box, h("span", { class: `pill ${p.kind}` }, h("span", { "aria-hidden": "true", text: ICON[p.kind] }), p.text));
-  if (p.fix) {
-    const button = h("button", { class: "btn small pill-fix", type: "button", text: p.fix });
-    button.addEventListener("click", async () => {
-      if (p.apply && S.mode && S.mode.decisions) { button.disabled = true; await applyStep(p.apply); button.disabled = false; }
-      else if (p.install && S.mode && S.mode.decisions) { button.disabled = true; await installCommand(); button.disabled = false; }
-      else go(p.path);
-    });
-    put(box, button);
+  let led = "off";
+  let words = t("Checking…");
+  if (S.overview && S.mode && !S.mode.decisions) words = t("Read-only");
+  else if (S.overview) {
+    const n = lanes(S.overview).now.length;
+    led = n ? "blocked" : "off";
+    words = n ? tn(n, "1 needs you", "{n} need you") : t("Quiet");
   }
+  put(box, h("span", { class: `led ${led}` }), h("span", { text: words }));
 }
 // Apply one setup step (aqt setup's own) and show what happened; returns the answer.
 async function applyStep(id) {
@@ -485,22 +532,10 @@ async function installCommand() {
 // The setup checks (aqt status). Kept in S.setup for the pill and Settings.
 async function loadSetup() {
   try { S.setup = await api("/api/setup"); } catch (error) { S.setup = null; throw error; }
-  renderRail();
-  renderTopbar();               // the pill and the writer banner use the checks
+  if ($("more").hidden) renderMore();
+  renderTopbar();
+  if (S.homeShown) drawHome();          // the notice card uses the checks
   return S.setup;
-}
-
-// Writer down: a banner on every page with the one fix (records wait in the spool until it runs again).
-function writerBar(status) {
-  const bar = $("writer");
-  if (!bar) return;
-  const down = status && status.state !== "missing" && status.writer && !status.writer.running;
-  bar.hidden = !down;
-  if (!down) return;
-  const service = S.setup && S.setup.service;
-  put(clear(bar), h("strong", { text: `${t("The background service (writer) is not running.")} ` }), t("Records wait in a spool until it runs again."), " ",
-    service && S.mode && S.mode.decisions ? h("button", { class: "btn small", type: "button", text: t("Restart the writer"), onclick: (e) => { e.target.disabled = true; applyStep("writer"); } })
-      : [t("Start it in a terminal:"), " ", h("code", { text: "aqt-trail serve" })]);
 }
 
 const inspector = () => $("inspector");
@@ -519,8 +554,8 @@ function placeholder(text) {
 }
 function closeSheet() { inspector().classList.add("closed"); }
 
-// ---- keyboard: j/k move through the queue, Enter opens a case, n goes to the next case, Escape
-// closes the sheet. Letters never act while a field has the focus.
+// ---- keyboard: j/k move through the queue, Enter opens a case, n goes to the next case. Escape closes the
+// More menu or the details sheet, else goes back one level. Keys never act while a field has the focus.
 function typing(el) { return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)); }
 function queueButtons() { return [...document.querySelectorAll(".queue button.case-line")]; }
 function moveQueue(step) {
@@ -533,7 +568,13 @@ function moveQueue(step) {
   return true;
 }
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") { closeSheet(); return; }
+  if (event.key === "Escape") {
+    if (document.querySelector("dialog[open]")) return;                 // the signing sheet closes itself
+    if (!$("more").hidden) { moreOpen(false); $("more-btn").focus(); return; }
+    if (!inspector().classList.contains("closed")) { closeSheet(); return; }
+    if (!typing(event.target) && S.view !== "welcome" && (S.view !== "home" || S.page)) { event.preventDefault(); go(backTarget()); }
+    return;
+  }
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || typing(event.target) || document.querySelector("dialog[open]")) return;
   if ((event.key === "j" || event.key === "k") && S.view === "home" && !S.page) {
     if (moveQueue(event.key === "j" ? 1 : -1)) event.preventDefault();
@@ -775,18 +816,21 @@ async function route(keepInspector) {
   const page = path.startsWith("/case/") ? "case" : path.startsWith("/change/") ? "change" : null;
   const part = path.startsWith("/evidence/") ? EVIDENCE.find((x) => x.id === path.slice("/evidence/".length)) : null;
   const area = page === "case" ? AREAS[0] : page === "change" ? AREAS[1] : part ? AREAS[3]
-    : path === WELCOME.path ? WELCOME : path === SETTINGS.path ? SETTINGS : AREAS.find((v) => v.path === path) || AREAS[0];
+    : path === WELCOME.path ? WELCOME : path === SETTINGS.path ? SETTINGS : path === HELP.path ? HELP : AREAS.find((v) => v.path === path) || AREAS[0];
   const changed = S.path !== path;
   S.view = area.id;
   S.page = page;
   S.path = path;
+  S.homeShown = false;
   if (page !== "case") S.caseId = null;
-  setTitle(page === "change" ? t("Changes") : part ? `${t("Evidence")}: ${t(part.label)}` : t(area.label));
+  setTitle(page === "change" ? t("Changes") : part ? `${t("Evidence")}: ${t(part.label)}` : area.id === "home" ? t("Overview") : t(area.label));
   const shell = document.querySelector(".shell");
+  shell.dataset.page = page || area.id;
   shell.classList.toggle("no-insp", !!page || !(part ? part.inspector : area.inspector));
   shell.classList.toggle("onboarding", area === WELCOME);
   shell.classList.toggle("insp-overlay", !!part && part.id === "trail");     // the trail's panel opens over the list
-  renderRail();
+  moreOpen(false);
+  renderBack();
   const main = clear($("main"));
   put(main, h("div", { class: "empty", text: t("Loading…") }));
   if (keepInspector !== true) placeholder(t("Select an item to see its details."));
@@ -826,6 +870,7 @@ if (APP) window.aqtQueue = (seq, body) => {
   }
   const words = { cases, many: t("{n} new cases need you", { n: (body.new || []).length }), review: t("Review it in Agent Quality Toolkit"), show: t("Show the case") };
   APP.invoke("show_notifications", { seq, words }).catch(() => {});
+  refresh().catch(() => {});
 };
 // ... and the tray menu's words, when the page starts and after each change of language (setLang).
 function trayWords() {
@@ -834,7 +879,7 @@ function trayWords() {
 trayWords();
 // ... and whether the app has an update (updates): at start, and from the app when a check finds one.
 if (APP) {
-  window.aqtUpdate = (status) => { S.update = status; renderRail(); };
+  window.aqtUpdate = (status) => { S.update = status; renderMore(); };
   APP.invoke("updates").then(window.aqtUpdate, () => {});
 }
 // The page of a case: /case/<id> (the id is readable: "quarantine:Q7SEGGW", "plan:0:s01" ...).
@@ -848,39 +893,154 @@ function sinceText(item) {
     : s < 172800 ? t("{n} h", { n: Math.round(s / 3600) }) : t("{n} days", { n: Math.round(s / 86400) });
   return t("waiting for {length}", { length });
 }
-async function renderHome(main) {
-  const data = S.overview || (await refresh());
-  clear(main);
-  const status = data.status;
-  if (!data.needs.length) {
-    const [kind, line] = trailLine(status);
-    put(main, h("div", { class: "home" }, h("div", { class: "allclear" },
-      h("strong", { text: t("Everything in order") }),
-      h("p", { class: "trail-line" }, st(kind, line)),
-      h("p", { class: "small muted", text: t("Last check {time}.", { time: fmtTime(data.checked_at) }) }),
-      h("p", { class: "small" }, link(t("Health of the trail and the tools"), "/settings")))));
-    return;
-  }
-  const queue = h("ol", { class: "queue", "aria-label": t("Needs you") });
-  data.needs.forEach((item, index) => {
-    const where = VIEW_WORDS[item.view];
-    const [title, detail] = needText(item);
-    const since = sinceText(item);
-    const button = h("button", { class: "case-line", type: "button", "data-index": String(index) },
-      st(SEVERITY_KIND[item.severity] || "neutral", t(item.severity)),
-      h("span", { class: "what" }, h("strong", { text: title }), detail ? h("span", { text: detail }) : null),
-      h("span", { class: "when" }, since ? h("span", { text: since }) : null,
-        h("span", { class: "where", text: where ? t(where) : "" })));
-    button.addEventListener("click", () => { S.queueAt = index; go(casePath(item)); });
-    put(queue, h("li", {}, button));
+// ---- Overview: what needs you now, what can wait, what your agents are doing ---------------------------
+// Each queue entry belongs to one lane: now (an agent or the evidence waits for a person), later (it can
+// wait) or status (work in progress, nothing to decide). The core may send item.lane; until it does, the
+// entry's key decides.
+const LATER_KEYS = new Set(["case_warned", "case_warned_tool", "capa_candidates", "capa_overdue", "qualification_expired",
+  "qualification_expiring", "qualification_triggered", "plan_error", "review_due", "review_params", "unanchored", "test_mode",
+  "refusals", "alcoa_fail", "spooled"]);
+function laneOf(item) {
+  if (["now", "later", "status"].includes(item.lane)) return item.lane;
+  const args = item.args || {};
+  if (item.key === "gate") return args.decision === "MANUAL_VERIFY_REQUIRED" ? "now" : "status";
+  if ((item.key === "case_warned" || item.key === "case_warned_tool") && args.suspicion === "high") return "now";
+  return LATER_KEYS.has(item.key) ? "later" : "now";
+}
+function lanes(data) {
+  const out = { now: [], later: [], status: [] };
+  const setupOpen = data.setup && data.setup.needed;
+  (data.needs || []).forEach((item, index) => {
+    if (setupOpen && item.key === "trail_missing") return;          // the setup notice says it; setup is never a case
+    out[laneOf(item)].push({ item, index });
   });
-  const [kind, line] = trailLine(status);
-  put(main, h("div", { class: "home" },
-    h("p", { class: "home-intro small muted" }, t("Open cases: {n}, most urgent first.", { n: data.needs.length }), " ",
-      h("span", { class: "keys", text: t("Keys: j and k move, Enter opens, n opens the next case.") })),
-    queue,
-    h("p", { class: "trail-line small" }, st(kind, line), " ",
-      link(t("Settings"), "/settings"))));
+  return out;
+}
+// What waits for later, in a word each (the line under "For later").
+const KIND_WORDS = { case_warned: "Warned content", case_warned_tool: "Warned content", capa_candidates: "Possible deviations",
+  capa_overdue: "Investigation overdue", qualification_expired: "Qualification", qualification_expiring: "Qualification",
+  qualification_triggered: "Qualification", plan_error: "Change cannot be shown", review_due: "Log review due",
+  review_params: "Review settings", unanchored: "Time stamp", test_mode: "Test mode", refusals: "Refused attempts",
+  alcoa_fail: "Evidence check", spooled: "Records waiting" };
+// Where a change in progress stands on Plan, Checks, Review, Gate, Release; the gate's first reason decides.
+function stageOf(code) {
+  const c = String(code || "");
+  if (/^(plan_|approval_|scope_)/.test(c)) return 0;
+  if (/^review_/.test(c)) return 2;
+  return c === "not_finished" ? 3 : 1;
+}
+function meter(stage) {
+  return h("span", { class: "meter", role: "img", "aria-label": t("Step {n} of 5", { n: stage + 1 }) },
+    [0, 1, 2, 3, 4].map((i) => h("i", { class: i < stage ? "on" : i === stage ? "now" : null })));
+}
+// How long a case has waited, short ("4 min"), or "" when its start is unknown.
+function ageShort(item) {
+  const moment = item.since ? new Date(item.since) : null;
+  if (!moment || isNaN(moment) || moment.getTime() > Date.now() + 60000) return "";
+  const s = Math.max(0, (Date.now() - moment.getTime()) / 1000);
+  return s < 60 ? t("now") : s < 5400 ? t("{n} min", { n: Math.round(s / 60) })
+    : s < 172800 ? t("{n} h", { n: Math.round(s / 3600) }) : t("{n} d", { n: Math.round(s / 86400) });
+}
+// A light and a glyph, never colour alone: waits for you (hand), later (clock), working (dotted circle), fine (tick).
+const STATE_GLYPH = { blocked: "hand-stop", later: "clock", working: "circle-dot", finished: "circle-check" };
+function stateMark(kind) {
+  return h("span", { class: `state ${kind}`, "aria-hidden": "true" }, h("span", { class: "led" }), icon(STATE_GLYPH[kind]));
+}
+function caseRow({ item, index }, lane) {
+  const [title, detail] = needText(item);
+  const status = lane === "status";
+  const age = status ? "" : ageShort(item);
+  const row = h("button", { class: "row case-line", type: "button", "data-id": item.id },
+    stateMark(lane === "now" ? "blocked" : lane === "later" ? "later" : "working"),
+    h("span", { class: "row-main" }, h("span", { class: "row-title", text: status ? (item.args && item.args.plan) || title : title }),
+      detail ? h("span", { class: "row-sub", text: detail }) : null),
+    h("span", { class: "row-end" }, age ? h("span", { class: "age", text: age }) : null,
+      status ? meter(stageOf(item.args && item.args.reason_code)) : icon("chevron-right")));
+  row.addEventListener("click", () => { S.queueAt = index; go(casePath(item)); });
+  return h("li", {}, row);
+}
+function laterBlock(entries) {
+  const words = [...new Set(entries.map(({ item }) => t(KIND_WORDS[item.key] || "Other")))].join(" · ");
+  const toggle = h("button", { class: "row later", type: "button", "aria-expanded": String(!!S.laterOpen), "aria-controls": "later-list", "data-id": "later" },
+    stateMark("later"),
+    h("span", { class: "row-main" }, h("span", { class: "row-title" }, t("For later"), " ", h("span", { class: "count-key", text: String(entries.length) })),
+      h("span", { class: "row-sub", text: words })),
+    h("span", { class: "row-end" }, icon(S.laterOpen ? "chevron-down" : "chevron-right")));
+  toggle.addEventListener("click", () => { S.laterOpen = !S.laterOpen; drawHome(); });
+  return h("section", { class: "later-block" }, toggle,
+    h("ul", { class: "queue later-list", id: "later-list", hidden: !S.laterOpen }, entries.map((e) => caseRow(e, "later"))));
+}
+// The one notice above everything when AQT itself needs a hand (setup unfinished, the log does not verify,
+// recording paused ...), with its single fix.
+function noticeCard() {
+  const p = pillState();
+  if (p.kind === "pass" || p.kind === "info") return null;
+  const can = S.mode && S.mode.decisions;
+  const fix = p.fix && (p.path || can) ? h("button", { class: "key small", type: "button", text: p.fix }) : null;
+  if (fix) fix.addEventListener("click", async () => {
+    if (p.apply && can) { fix.disabled = true; await applyStep(p.apply); fix.disabled = false; }
+    else if (p.install && can) { fix.disabled = true; await installCommand(); fix.disabled = false; }
+    else if (p.path) go(p.path);
+  });
+  return h("div", { class: `notice ${p.kind}`, role: "status" }, icon(p.kind === "fail" ? "alert-circle" : "alert-triangle"),
+    h("p", { text: p.text }), fix);
+}
+// Nothing needs you: three quiet lines that say AQT is doing its job.
+function calmRows(data) {
+  const status = data.status || {};
+  const line = (kind, words, end) => h("li", {}, h("div", { class: "row" }, stateMark(kind), h("span", { class: "row-main" }, h("span", { class: "row-title", text: words })),
+    h("span", { class: "row-end" }, end ? h("span", { class: "age", text: end }) : null)));
+  const running = status.state !== "missing" && status.writer && status.writer.running;
+  const projects = (S.projects || []).length;
+  const bad = ["broken", "changed", "problems"].includes(status.state);
+  const checked = status.check && status.check.checked_at;
+  return h("ul", { class: "plate calm-rows" },
+    line(running ? "finished" : "blocked", running ? t("Recording runs") : t("Recording is paused")),
+    line(projects ? "finished" : "later", projects ? tn(projects, "1 project connected", "{n} projects connected") : t("No project connected yet")),
+    line(status.state === "intact" ? "finished" : bad ? "blocked" : "later",
+      status.state === "intact" ? t("Log intact") : bad ? t("The log does not verify") : status.verifying ? t("Checking the log…") : t("Log not checked yet"),
+      checked ? t("checked {ago}", { ago: ago(checked) }) : ""));
+}
+function homeView(data) {
+  const L = lanes(data);
+  const out = h("div", { class: "col overview" });
+  put(out, noticeCard());
+  if (L.now.length) {
+    put(out, h("h2", { class: "legend", text: t("Needs you now") }),
+      h("ul", { class: "plate queue", "aria-label": t("Needs you now") }, L.now.map((e) => caseRow(e, "now"))));
+  } else {
+    put(out, h("div", { class: "calm" }, h("p", { class: "sentence", text: t("Nothing needs you.") }),
+      h("p", { class: "calm-sub", text: t("AQT speaks up as soon as an agent waits for you.") })), calmRows(data));
+  }
+  if (L.later.length) put(out, laterBlock(L.later));
+  if (L.status.length) put(out, h("section", { class: "group" }, h("h2", { class: "legend", text: t("In progress") }),
+    h("ul", { class: "queue", "aria-label": t("In progress") }, L.status.map((e) => caseRow(e, "status")))));
+  put(out, h("div", { class: "foot", "aria-hidden": "true" }, h("div", { class: "grille" })));
+  return out;
+}
+// Draw the Overview from S.overview, in place: the scroll position and the focused row stay.
+let shownKey = "";
+function drawHome(target) {
+  const main = target || $("main");
+  const active = document.activeElement;
+  const focused = active && main.contains(active) ? active.dataset.id : null;
+  const top = main.scrollTop;
+  put(clear(main), homeView(S.overview));
+  main.scrollTop = top;
+  if (focused) [...main.querySelectorAll("[data-id]")].find((el) => el.dataset.id === focused)?.focus({ preventScroll: true });
+  shownKey = overviewKey(S.overview);
+  S.homeShown = true;
+}
+// What the Overview shows, as one string: a redraw only when it changed (ages count by the minute).
+function overviewKey(data) {
+  if (!data) return "";
+  const s = data.status || {};
+  return JSON.stringify([(data.needs || []).map((n) => [n.id, n.key, n.lane, n.severity, n.detail, n.args]), s.state, s.verifying,
+    !!(s.writer && s.writer.running), s.check && s.check.checked_at, data.setup && data.setup.needed, Math.floor(Date.now() / 60000)]);
+}
+async function renderHome(main) {
+  if (!S.overview) await refresh();
+  drawHome(main);
   const list = queueButtons();
   if (S.queueAt !== undefined && list.length) list[Math.min(S.queueAt, list.length - 1)].focus({ preventScroll: false });
 }
@@ -935,12 +1095,15 @@ function healthSections(data) {
   return out;
 }
 
+// The overview again: the header, and the Overview itself when it is on screen and something changed. Runs
+// every 15 s, on each queue event of the desktop app and when the window becomes visible.
 async function refresh(force) {
   const data = await api("/api/overview");
   S.overview = data;
-  renderRail();
+  if ($("more").hidden) renderMore();          // an open menu keeps its keys (and the focus on them)
   renderTopbar();
-  if (force && (S.view === "home" || S.view === "settings") && !S.page) route();
+  if (S.homeShown && (force || overviewKey(data) !== shownKey)) drawHome();
+  else if (force && S.view === "settings" && !S.page) route();
   return data;
 }
 let verifyTimer = null;
@@ -2360,7 +2523,7 @@ async function updatePart() {
   const change = async (button, busyWords, what) => {
     button.disabled = true;
     button.textContent = vis(busyWords);
-    try { S.update = await APP.invoke("updates", { change: what }); renderRail(); draw(); }
+    try { S.update = await APP.invoke("updates", { change: what }); renderMore(); draw(); }
     catch (error) { draw(); put(box, h("div", { class: "result refused", text: `${t("Not done:")} ${error.message || error}` })); }
   };
   const draw = () => {
@@ -2409,6 +2572,7 @@ const PROJECT_DOES = {
 };
 async function renderProjects(main) {
   const data = await api("/api/projects");
+  S.projects = data.projects.filter((x) => !x.missing);     // the Overview counts the connected folders
   clear(main);
   const page = h("div", { class: "projects" });
   const flow = h("div", { class: "connect-box" });
@@ -2763,7 +2927,16 @@ async function renderWelcome(main) {
   draw();
 }
 
-const RENDER = { home: renderHome, changes: renderChanges, projects: renderProjects, settings: renderSettings, welcome: renderWelcome };
+// ---- Help: the words used here and the keys --------------------------------------------------------------
+async function renderHelp(main) {
+  const keys = [["Esc", t("Closes a menu or sheet, else goes back one level.")], ["j / k", t("Move through the list on the Overview.")],
+    ["Enter", t("Opens the case under the focus.")], ["n", t("Opens the next case.")]];
+  put(clear(main), h("div", { class: "help" },
+    section(t("Keys"), h("dl", { class: "glossary keys-list" }, keys.map(([key, words]) => [h("dt", {}, h("kbd", { text: key })), h("dd", { text: words })]))),
+    section(t("Words used here"), glossaryList())));
+}
+
+const RENDER = { home: renderHome, changes: renderChanges, projects: renderProjects, settings: renderSettings, welcome: renderWelcome, help: renderHelp };
 
 // ---- start ---------------------------------------------------------------------------------------------
 async function start() {
@@ -2771,17 +2944,28 @@ async function start() {
   await initMachines({ APP, DE, h, t, put, clear, st, announce, commandLine, onBack: () => refresh().catch(() => {}) });
   shellLabels();
   $("lang").addEventListener("change", (event) => setLang(event.target.value));
-  $("menu-btn").addEventListener("click", () => {
-    const open = $("rail").classList.toggle("open");
-    $("menu-btn").setAttribute("aria-expanded", String(open));
+  $("more-btn").addEventListener("click", () => moreOpen($("more").hidden));
+  // a click outside the open menu closes it
+  document.addEventListener("pointerdown", (event) => {
+    if (!$("more").hidden && !$("more").contains(event.target) && !$("more-btn").contains(event.target)) moreOpen(false);
   });
-  $("refresh").addEventListener("click", async () => { await refresh(); route(); announce(t("Refreshed")); });
+  $("back").addEventListener("click", () => go(backTarget()));
+  $("mark").addEventListener("click", (event) => { event.preventDefault(); go("/"); });
+  // the list goes stale while the window is hidden: look again when it shows
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh().catch(() => {}); });
+  window.addEventListener("focus", () => refresh().catch(() => {}));
+  if (APP) {
+    loadWindowState();
+    try { window.__TAURI__.event.listen("window-state", (event) => { SHELL.state = event.payload; if ($("more").hidden) renderMore(); }); }
+    catch (error) { /* an app without the window commands: no latches */ }
+  }
   S.csrf = APP ? "" : sessionKey();
   try {
     const session = await api("/api/session");
     S.mode = session.mode;
     S.installed = session.installed;
     S.install = session.install || {};
+    S.projects = session.projects || [];
     renderTopbar();
     await refresh();
     pageLoaded(true);

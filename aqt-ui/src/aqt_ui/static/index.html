@@ -4,36 +4,48 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>AQT quality desk</title>
+<title>AQT</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/tokens.css">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/companion.css">
+<script src="/static/theme.js"></script>
+<script src="/static/icons.js" defer></script>
 <script type="module" src="/static/app.js"></script>
 </head>
 <body>
 <a class="skip" id="skip" href="#main">Skip to content</a>
 <div class="shell">
   <div class="top-stack">
-    <div class="ribbon" id="ribbon" role="status" hidden></div>
-    <div class="broken-bar" id="broken" role="alert" hidden></div>
-    <div class="writer-bar" id="writer" role="status" hidden></div>
-    <header class="topbar">
-      <button class="btn small menu-btn" id="menu-btn" aria-expanded="false" aria-controls="rail">Menu</button>
-      <h1 id="title">Needs you</h1>
+    <header class="topbar hdr">
+      <button class="key small back" id="back" type="button" hidden><svg class="ic" aria-hidden="true"><use href="#i-chevron-left"/></svg><span id="back-label">Overview</span></button>
+      <a class="mark" id="mark" href="/" aria-label="AQT: Overview">
+        <svg class="mark-cap" viewBox="0 0 24 24" aria-hidden="true">
+          <rect class="cap-skirt" x="2.5" y="4" width="19" height="18" rx="4.5"/>
+          <rect class="cap-face" x="2.5" y="2.5" width="19" height="18" rx="4.5"/>
+          <rect class="cap-dish" x="6" y="6" width="12" height="11" rx="2.5"/>
+          <circle class="cap-led" cx="12" cy="11.5" r="2.2"/>
+        </svg>
+        <span class="mark-word">AQT</span>
+      </a>
+      <div class="readout au-screen" id="status-pill" role="status" aria-label="Status"></div>
       <span class="spacer"></span>
-      <span class="badge off" id="mode-badge" hidden>Read-only</span>
-      <div class="status" id="status-pill" role="status" aria-label="Status"></div>
-      <select class="lang" id="lang" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option></select>
-      <button class="btn small ghost" id="refresh" type="button">Refresh</button>
+      <span class="badge off" id="mode-badge" hidden></span>
+      <span class="rec" id="rec" role="img" aria-label="Recording"><span class="led off" id="rec-led"></span>Rec</span>
+      <button class="key icon" id="more-btn" type="button" aria-label="More" aria-haspopup="true" aria-expanded="false" aria-controls="more"><svg class="ic" aria-hidden="true"><use href="#i-dots"/></svg></button>
     </header>
+    <div class="ribbon" id="ribbon" role="status" hidden></div>
   </div>
-  <nav class="rail" id="rail" aria-label="Areas">
-    <div class="brand">Agent Quality Toolkit<small id="brand-sub">quality desk, this machine only</small></div>
-    <ul class="nav" id="nav"></ul>
-    <ul class="nav nav-settings" id="nav-settings"></ul>
-    <div class="rail-foot" id="railfoot"></div>
-  </nav>
+  <div class="more" id="more" role="region" aria-label="More" hidden>
+    <nav><ul class="more-pages" id="more-pages"></ul></nav>
+    <div class="more-latches" id="more-latches"></div>
+    <div class="more-themes" id="more-themes"></div>
+    <div class="more-lang"><label for="lang" id="lang-label">Language</label><select class="lang" id="lang" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option></select></div>
+    <p class="more-foot" id="more-foot"></p>
+  </div>
+  <h1 class="page-title" id="title">Overview</h1>
   <main class="center" id="main" tabindex="-1"></main>
-  <aside class="inspector" id="inspector" aria-label="Details"></aside>
+  <aside class="inspector closed" id="inspector" aria-label="Details"></aside>
 </div>
 <div class="sr-only" id="live" aria-live="polite"></div>
 </body>

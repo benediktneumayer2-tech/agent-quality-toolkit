@@ -35,10 +35,10 @@ from .views import UsageProblem
 
 STATIC = Path(__file__).parent / "static"
 STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-                ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8"}
+                ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8", ".woff2": "font/woff2"}
 # the areas (Needs you, Changes, Projects, Evidence, Settings), the first-run setup, and the views of 0.2 whose
 # addresses the page redirects to their new place (old bookmarks keep working)
-PAGES = {"/", "/changes", "/projects", "/evidence", "/settings", "/welcome",
+PAGES = {"/", "/changes", "/projects", "/evidence", "/settings", "/welcome", "/help",
          "/health", "/trail", "/quarantine", "/signatures", "/capa", "/qualifications"}
 EVIDENCE_ROUTE = re.compile(r"/evidence/(trail|signatures|quarantine|capa|qualifications|export)")
 # a case page (/case/<case id>) and a change page (/change/<project>/<plan id>): the same page shell
@@ -354,7 +354,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_bytes(200, page.encode("utf-8"), STATIC_TYPES[".html"], {"Set-Cookie": cookie})
 
     def static(self, name: str) -> None:
-        if not re.fullmatch(r"[a-z0-9_-]+\.(js|css|svg|html)", name):
+        # the page's own files, and its fonts in static/fonts/
+        if not re.fullmatch(r"[a-z0-9_-]+\.(js|css|svg|html)|fonts/[a-z0-9_-]+\.woff2", name):
             self.problem(404, "not found")
             return
         path = STATIC / name

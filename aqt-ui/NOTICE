@@ -5,3 +5,12 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 The visual language (layout ideas and colour values) follows the author's private
 Agent Platform Next workbench; no code was copied.
+
+Bundled third-party files (src/aqt_ui/static/fonts/, src/aqt_ui/static/icons.svg and icons.js):
+- Barlow and Barlow Condensed, Copyright 2017 The Barlow Project Authors, SIL Open Font License 1.1
+  (fonts/barlow-ofl.txt, fonts/barlow-condensed-ofl.txt).
+- IBM Plex Mono, Copyright 2017 IBM Corp. with Reserved Font Name "Plex", SIL Open Font License 1.1
+  (fonts/ibm-plex-mono-ofl.txt).
+- Tabler Icons 3.50.0 (outlines of the stroke-300 icon font), Copyright (c) 2020-2026 Paweł Kuna, MIT License
+  (fonts/tabler-icons-license.txt).
+The fonts are the unmodified font files in WOFF2 form.
