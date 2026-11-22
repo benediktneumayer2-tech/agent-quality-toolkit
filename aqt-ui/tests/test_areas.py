@@ -19,7 +19,7 @@ def test_areas_setup_and_old_addresses_are_the_page_shell(env, ui_factory):
     client = ui_factory()
     for page in ("/", "/changes", "/projects", "/evidence", "/evidence/trail", "/evidence/signatures",
                  "/evidence/quarantine", "/evidence/capa", "/evidence/qualifications", "/evidence/export",
-                 "/settings", "/welcome", *OLD):
+                 "/settings", "/welcome", "/help", *OLD):
         status, raw, _ = client.get(page, key=False)
         assert status == 200 and b'<script type="module" src="/static/app.js">' in raw, page
     for page in ("/evidence/nothing", "/evidence/trail/x", "/setup", "/projects/x"):
@@ -36,8 +36,9 @@ def test_the_page_sends_every_old_view_to_its_new_place():
 
 def test_the_passphrase_stays_in_page_memory_only():
     app = (STATIC / "app.js").read_text()
-    writes = re.findall(r"(?:local|session)Storage\.setItem\(([^,]+),", app)
-    assert sorted(writes) == ['"aqt-ui-key"', '"aqt-ui-lang"'], writes
+    scripts = "".join(path.read_text() for path in sorted(STATIC.glob("*.js")))
+    writes = re.findall(r"(?:local|session)Storage\.setItem\(([^,]+),", scripts)
+    assert sorted(writes) == ['"aqt-ui-key"', '"aqt-ui-lang"', '"aqt-ui-theme"'], writes
     assert "pendingPass = \"\"" in app                 # dropped once the signing key is made
 
 
@@ -149,7 +150,7 @@ def test_record_the_outcome_of_an_action_that_ran_unseen(trail, signer, ui_facto
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
 def test_the_page_scripts_parse_as_modules(tmp_path):
     """The browser loads app.js as an ES module; a syntax error there leaves an empty window."""
-    for name in ("app.js", "i18n.js", "messages.js", "text.js"):
+    for name in ("app.js", "i18n.js", "messages.js", "text.js", "theme.js", "icons.js"):
         copy = tmp_path / (Path(name).stem + ".mjs")
         copy.write_text((STATIC / name).read_text(encoding="utf-8"), encoding="utf-8")
         done = subprocess.run(["node", "--check", str(copy)], capture_output=True, text=True, timeout=60)

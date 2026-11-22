@@ -95,6 +95,9 @@ def test_static_files_and_unknown_paths(trail, ui_factory):
     assert b"innerHTML" not in body          # data is never put into the page as markup
     status, _, _ = client.get("/static/../server.py")
     assert status == 404
+    status, body, response = client.get("/static/fonts/barlow-400.woff2")      # the bundled fonts, nothing else there
+    assert status == 200 and response.getheader("Content-Type") == "font/woff2" and body[:4] == b"wOF2"
+    assert client.get("/static/fonts/barlow-ofl.txt")[0] == 404 and client.get("/static/fonts/../app.js")[0] == 404
     client.login()
     status, _, _ = client.get("/api/nothing")
     assert status == 404

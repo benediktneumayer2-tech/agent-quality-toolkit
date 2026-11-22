@@ -1,43 +1,28 @@
-/* aqt-ui: a quiet, light quality desk. System fonts only, no images, no external files.
-   Colour is reserved for meaning: red stops, green passes, amber asks for a look, blue acts.
-   Two emphatic elements: the decision panel, laid out like a signature block, and the red STOP
-   octagon of the workflow diagram, which marks what waits for a person. */
-:root {
-  --canvas: #f3f4f6;          /* rail and page backdrop */
-  --paper: #ffffff;           /* work surfaces */
-  --paper-2: #f8f9fa;         /* inset blocks: stored records, untrusted text */
-  --hover: #f1f3f5;
-  --selected: #e9eef6;
-  --ink: #1b1d21;
-  --ink-2: #555b64;           /* secondary text, 6.9:1 on white */
-  --ink-3: #6b717a;           /* tertiary text, 4.9:1 on white */
-  --hairline: #e4e6ea;
-  --rule: #d0d4da;
-  --accent: #1e4f8a;          /* primary actions, focus, the current view */
-  --accent-ink: #ffffff;
-  --accent-soft: #e8eef7;
-  --stop: #b42318;
-  --go: #2b7a4b;
-  --caution: #9a5b00;
-  --note: #3e6a93;
-  --stop-soft: #fbeeed;
-  --stop-ink: #ffffff;        /* text on the STOP octagon */
-  --caution-soft: #fdf5e8;
-  --shadow: 0 1px 2px rgba(23, 28, 36, 0.05), 0 8px 24px rgba(23, 28, 36, 0.06);
-  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --canvas: #16181b; --paper: #1d2024; --paper-2: #23262b; --hover: #262a30; --selected: #26313f;
-    --ink: #eceef1; --ink-2: #b4bac2; --ink-3: #9aa1aa; --hairline: #2d3137; --rule: #3a3f46;
-    --accent: #8db4ea; --accent-ink: #10213a; --accent-soft: #22324a;
-    --stop: #f0857b; --go: #7cc79a; --caution: #e3b062; --note: #93b6d8;
-    --stop-soft: #3a2224; --caution-soft: #362c1c; --stop-ink: #1d2024;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
-    color-scheme: dark;
-  }
+/* aqt-ui: the views of 0.3.0 (Changes, Projects, Evidence, Settings, case and change pages, the first-run setup),
+   re-themed for the companion. The old palette names are mapped onto the Instrument tokens (tokens.css), so
+   every view follows the chosen colouring; companion.css draws the shell, the Overview and the shared keys.
+   Colour stays reserved for meaning: red stops, green passes, amber asks for a look. */
+:root, [data-theme] {
+  --canvas: var(--bg);                /* page backdrop: the device body */
+  --paper: var(--bg);                 /* work surfaces sit on the body */
+  --paper-2: var(--surface-3);        /* inset blocks: stored records, untrusted text (a well) */
+  --ink: var(--text-1);
+  --ink-2: var(--text-2);
+  --ink-3: var(--text-2);
+  --hairline: var(--border);
+  --rule: var(--rule-strong);
+  --accent-ink: var(--on-accent);
+  --accent-soft: var(--accent-pale);
+  --stop: var(--err);
+  --go: var(--status-finished);
+  --caution: var(--warn);
+  --note: var(--info);
+  --stop-soft: var(--attention-bg);
+  --stop-ink: var(--bg);
+  --caution-soft: var(--warn-notice);
+  --shadow: var(--elev-float);
+  --mono: var(--font-mono);
+  --sans: var(--font-ui);
 }
 
 * { box-sizing: border-box; }
@@ -45,7 +30,7 @@ html, body { margin: 0; height: 100%; }
 body {
   background: var(--canvas);
   color: var(--ink);
-  font: 400 15px/1.5 var(--sans);
+  font: 400 var(--fs-body-m)/1.5 var(--sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -59,65 +44,6 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .muted { color: var(--ink-2); }
 .small { font-size: 13px; }
 .break, .insp-section p { overflow-wrap: anywhere; }
-
-/* ---- shell: rail on the canvas, a white sheet for the work, the inspector beside it ------------- */
-.shell {
-  display: grid;
-  grid-template-columns: 232px minmax(0, 1fr) 400px;
-  grid-template-rows: auto minmax(0, 1fr);
-  grid-template-areas: "rail top top" "rail main insp";
-  height: 100vh;
-}
-.top-stack { grid-area: top; display: flex; flex-direction: column; min-width: 0; background: var(--paper); border-bottom: 1px solid var(--hairline); }
-.topbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 60px; padding: 10px 28px; }
-.topbar h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.015em; margin: 0 6px 0 0; }
-.topbar .spacer { flex: 1; }
-
-.rail { grid-area: rail; background: var(--canvas); display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
-.brand { padding: 22px 22px 18px; font-weight: 600; font-size: 15px; letter-spacing: -0.005em; }
-.brand small { display: block; color: var(--ink-2); font-weight: 400; font-size: 12.5px; margin-top: 2px; }
-.nav { list-style: none; margin: 4px 0; padding: 0 10px; }
-.nav a {
-  display: flex; align-items: center; gap: 10px;
-  min-height: 36px; padding: 6px 12px; margin: 1px 0;
-  color: var(--ink); text-decoration: none; border-radius: 8px;
-}
-.nav a:hover { background: var(--hover); }
-.nav a[aria-current="page"] { background: var(--paper); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent), 0 1px 2px rgba(23, 28, 36, 0.06); }
-.nav .label { flex: 1; }
-.nav .nav-group { margin: 18px 12px 6px; font-size: 12px; color: var(--ink-3); }
-.count { min-width: 20px; font: 600 12px/20px var(--sans); text-align: right; color: var(--ink-2); font-variant-numeric: tabular-nums; }
-.count.hot { color: var(--stop); }
-.count.hot::before { content: "●"; font-size: 8px; vertical-align: 2px; margin-right: 5px; }
-.nav .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.rail-foot { margin-top: auto; padding: 14px 22px 18px; color: var(--ink-2); font-size: 12px; }
-
-.center { grid-area: main; min-width: 0; min-height: 0; overflow-y: auto; background: var(--paper); }
-.center:focus { outline: none; }
-.inspector {
-  grid-area: insp; min-height: 0; overflow-y: auto;
-  background: var(--paper); border-left: 1px solid var(--hairline);
-}
-.sheet-head { display: none; }
-
-/* ---- top bar: trail state and decision mode as quiet text with a status mark ------------------- */
-.pill, .badge {
-  display: inline-flex; align-items: center; gap: 7px;
-  min-height: 28px; padding: 2px 11px; border-radius: 14px;
-  font-size: 13px; white-space: nowrap; color: var(--ink-2); background: var(--canvas);
-}
-.pill > span:first-child { font-size: 11px; }
-.pill.pass > span:first-child { color: var(--go); }
-.pill.warn > span:first-child { color: var(--caution); }
-.pill.fail { color: var(--stop); background: var(--stop-soft); }
-.pill.info > span:first-child { color: var(--note); }
-.badge.on::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.badge.off { color: var(--caution); background: var(--caution-soft); }
-.ribbon { padding: 9px 28px; font-size: 14px; color: var(--ink); background: var(--caution-soft); border-bottom: 1px solid var(--hairline); }
-.ribbon strong { color: var(--caution); }
-.broken-bar { padding: 9px 28px; background: var(--stop-soft); color: var(--stop); font-weight: 600; border-bottom: 1px solid var(--hairline); }
-.writer-bar { padding: 9px 28px; font-size: 14px; color: var(--ink); background: var(--caution-soft); border-bottom: 1px solid var(--hairline); }
-.writer-bar strong { color: var(--caution); }
 
 /* ---- controls -------------------------------------------------------------------------------- */
 .btn {
@@ -144,7 +70,6 @@ input::placeholder { color: var(--ink-3); }
 textarea { width: 100%; min-height: 72px; resize: vertical; }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); outline: 2px solid var(--accent-soft); outline-offset: 0; }
 label { font-size: 13px; color: var(--ink-2); }
-.topbar select.lang { min-height: 30px; padding: 2px 8px; font-size: 13px; color: var(--ink-2); background: var(--paper); }
 
 /* ---- centre: sections, filters, lists ----------------------------------------------------------- */
 .section { padding: 26px 28px; }
@@ -223,21 +148,6 @@ tr.refusal td.seq::after { border-color: var(--stop); background: var(--stop); }
 .st.neutral .ico { color: var(--ink-3); }
 
 /* ---- overview -------------------------------------------------------------------------------- */
-.queue { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--hairline); }
-.queue li { border-bottom: 1px solid var(--hairline); }
-.queue button {
-  display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; gap: 16px; align-items: baseline;
-  width: 100%; padding: 14px 4px; min-height: 48px; text-align: left;
-  background: none; border: 0; color: var(--ink); font: inherit; cursor: pointer; border-radius: 6px;
-}
-.queue button:hover { background: var(--hover); }
-.queue button[aria-selected="true"] { background: var(--selected); }
-.queue .st { justify-self: start; }
-.queue .what strong { display: block; font-weight: 600; font-size: 15px; }
-.queue .what span { color: var(--ink-2); font-size: 13.5px; word-break: break-word; }
-.queue .where { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
-.allclear { padding: 18px 0 4px; }
-.allclear strong { display: block; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; color: var(--go); margin-bottom: 2px; }
 .band { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px 24px; margin: 0; }
 .band dt { font-size: 12.5px; color: var(--ink-2); }
 .band dd { margin: 3px 0 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
@@ -311,24 +221,8 @@ body.plain { display: grid; place-items: center; min-height: 100vh; }
 .plain-page { max-width: 34rem; padding: 28px 30px; border-radius: 14px; background: var(--paper); box-shadow: var(--shadow); }
 .plain-page h1 { font-size: 22px; margin-top: 0; letter-spacing: -0.01em; }
 
-.menu-btn { display: none; }
-
 /* ---- pages without the inspector: the queue, case pages and change pages ------------------------ */
-.shell.no-insp { grid-template-columns: 232px minmax(0, 1fr); grid-template-areas: "rail top" "rail main"; }
-.shell.no-insp .inspector { display: none; }
 
-/* home: the queue in one reading column */
-.home { max-width: 62rem; padding: 22px 28px 48px; }
-.home-intro { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 18px; margin: 0 0 10px; }
-.home-intro .keys { color: var(--ink-3); }
-.queue button.case-line { grid-template-columns: 96px minmax(0, 1fr) auto; padding: 14px 10px; }
-.queue button.case-line:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--selected); }
-.queue .when { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
-.queue .when .where { color: var(--ink-3); }
-.trail-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin: 20px 0 0; color: var(--ink-2); }
-.home .allclear { padding: 56px 0 8px; }
-.home .allclear strong { font-size: 28px; letter-spacing: -0.02em; margin-bottom: 14px; }
-.home .allclear p { margin: 0 0 8px; }
 
 /* a case page: subject and STOP point, evidence, then the decision */
 .case { max-width: 62rem; padding: 18px 28px 56px; }
@@ -416,8 +310,6 @@ table.list.plain tr:hover td { background: none; }
 .case-decide:empty { display: none; }
 
 /* ---- navigation by tasks: four areas, Settings at the foot of the rail ------------------------------ */
-.nav-settings { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--hairline); }
-.nav-settings + .rail-foot { margin-top: 0; }
 .area-tabs { display: flex; gap: 4px; padding: 10px 28px; overflow-x: auto; background: var(--paper-2); border-bottom: 1px solid var(--hairline); }
 .area-tabs a { flex: none; white-space: nowrap; padding: 6px 12px; border-radius: 8px; color: var(--ink-2); text-decoration: none; font-size: 14px; font-weight: 500; }
 .area-tabs a:hover { background: var(--hover); color: var(--ink); }
@@ -426,12 +318,6 @@ table.list.plain tr:hover td { background: none; }
 .area-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; padding: 22px 28px 6px; }
 .area-head .lede { margin: 0; flex: 1 1 28rem; color: var(--ink-2); }
 
-/* the status pill: always visible, at most one fix beside it */
-.status { display: inline-flex; align-items: center; gap: 6px; }
-.status .pill { min-height: 30px; }
-.status .pill.fail { font-weight: 600; }
-.status .pill.warn { color: var(--ink); background: var(--caution-soft); }
-.pill-fix { min-height: 30px; }
 
 /* glossary terms: the everyday word, a dotted underline, the explanation on hover and on focus */
 .term-wrap { position: relative; }
@@ -488,9 +374,6 @@ dl.glossary dd { margin: 0; color: var(--ink-2); }
 .as-command { margin-top: 10px; }
 
 /* ---- first-run setup: a form sheet with the six steps on the left -------------------------------------- */
-.shell.onboarding { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main"; }
-.shell.onboarding .rail, .shell.onboarding .top-stack, .shell.onboarding .inspector { display: none; }
-.shell.onboarding .center { background: var(--canvas); }
 .onboard-wrap { max-width: 60rem; margin: 0 auto; padding: 40px 28px 56px; }
 .onboard-brand { margin: 0 0 14px 4px; font-weight: 600; font-size: 15px; }
 .onboard { display: grid; grid-template-columns: 15rem minmax(0, 1fr); background: var(--paper); border: 1px solid var(--hairline); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; }
@@ -580,57 +463,15 @@ details.tech.inline > summary { display: inline; }
 .consequence-line { margin: -4px 0 10px; }
 td.event .code { display: block; font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); }
 td.clip { max-width: 12rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.shell.insp-overlay { grid-template-columns: 232px minmax(0, 1fr); grid-template-areas: "rail top" "rail main"; }
-.shell.insp-overlay .inspector {
-  position: fixed; z-index: 20; top: 0; right: 0; bottom: 0; width: min(440px, 100vw);
-  border-left: 1px solid var(--rule); box-shadow: -10px 0 40px rgba(23, 28, 36, 0.14);
-}
-.shell.insp-overlay .inspector.closed { display: none; }
-.shell.insp-overlay .sheet-head {
-  display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 1;
-  padding: 10px 14px 10px 24px; background: var(--paper); border-bottom: 1px solid var(--hairline);
-}
-
 .recommend p { margin: 0 0 10px; }
 .recommend .snippet { display: flex; align-items: flex-start; gap: 8px; max-width: 36rem; margin-bottom: 10px; }
 .recommend .snippet pre { flex: 1; margin: 0; }
 
-/* ---- responsive ------------------------------------------------------------------------------- */
-@media (max-width: 1100px) {
-  .shell { grid-template-columns: 212px minmax(0, 1fr); grid-template-areas: "rail top" "rail main"; }
-  .inspector {
-    position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; top: 16vh;
-    border-left: 0; border-radius: 16px 16px 0 0; box-shadow: 0 -10px 40px rgba(23, 28, 36, 0.18);
-  }
-  .inspector.closed { display: none; }
-  .sheet-head {
-    display: flex; justify-content: space-between; align-items: center;
-    position: sticky; top: 0; z-index: 1; padding: 10px 14px 10px 24px;
-    background: var(--paper); border-bottom: 1px solid var(--hairline);
-  }
-}
 @media (max-width: 700px) {
-  .shell { display: flex; flex-direction: column; height: auto; min-height: 100vh; }
-  .rail { order: 1; overflow: visible; }
-  .top-stack { order: 0; }
-  .center { order: 2; overflow: visible; }
-  .brand, .rail-foot { display: none; }
-  .rail .nav { display: none; margin: 0; padding: 6px 10px; }
-  .rail.open .nav { display: block; }
-  .menu-btn { display: inline-flex; }
-  .topbar { padding: 10px 16px; gap: 8px; }
-  .topbar h1 { font-size: 20px; flex: 1; white-space: nowrap; }
-  .topbar .spacer { display: none; }
-  .topbar .status, .topbar .badge { order: 2; }       /* title, language and refresh share the first row */
-  .pill, .badge { font-size: 12.5px; white-space: normal; }
-  .nav a { min-height: 44px; }
   .btn, .chip-btn, input, select { min-height: 44px; }
-  .topbar select.lang { min-height: 36px; }
   .section { padding: 20px 16px; }
   .filterbar, .tabs, .pager { padding-left: 16px; padding-right: 16px; }
-  .ribbon, .broken-bar { padding-left: 16px; padding-right: 16px; }
   .empty { padding: 28px 16px; }
-  .queue button { grid-template-columns: 1fr; gap: 4px; padding: 12px 2px; }
   table.list .hide-narrow { display: none; }
   table.list th:first-child, table.list td:first-child { padding-left: 16px; }
   table.list th:last-child, table.list td:last-child { padding-right: 16px; }
@@ -645,14 +486,10 @@ td.clip { max-width: 12rem; white-space: nowrap; overflow: hidden; text-overflow
   .filterbar.trail-filters select, .filterbar.trail-filters .bar-actions { grid-column: 1 / -1; }
   table.list th { position: static; }
   dl.kv { grid-template-columns: 100px minmax(0, 1fr); }
-  .inspector { top: 6vh; }
   .insp-section { padding: 18px 16px; }
   .decision { margin: 8px 10px 16px; padding: 16px; }
   .pager .small { order: -1; flex-basis: 100%; }
-  .home, .case { padding-left: 16px; padding-right: 16px; }
-  .queue button.case-line { grid-template-columns: 1fr; gap: 4px; }
-  .queue .when { flex-direction: row; gap: 12px; align-items: baseline; }
-  .home-intro .keys { display: none; }
+  .case { padding-left: 16px; padding-right: 16px; }
   .case-title { font-size: 21px; }
   .crumbs .btn { min-height: 36px; }
   .timeline { grid-template-columns: 1fr; }
@@ -673,7 +510,6 @@ table.list td.mono:first-child { white-space: nowrap; }
 @media (max-width: 700px) {
   .area-tabs, .area-head { padding-left: 16px; padding-right: 16px; }
   .projects > .connect-box { margin: 8px 16px 0; }
-  .status .pill { white-space: normal; }
   .check-row { grid-template-columns: 1fr; }
   dl.glossary { grid-template-columns: 1fr; }
   .onboard-wrap { padding: 16px 10px 32px; }
@@ -683,12 +519,9 @@ table.list td.mono:first-child { white-space: nowrap; }
   .steps .step button, .steps .step-static { width: auto; }
   .step-body { padding: 20px 16px; }
   .step-body h2 { font-size: 21px; }
-  .nav-settings { margin-top: 0; }
 }
 
 /* ---- the desktop app's machines (machines.js): the indicator, the connection banner, the list -------- */
-.topbar select.machine-pick { min-height: 30px; max-width: 14rem; padding: 2px 8px; font-size: 13px; color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: 6px; }
-.topbar select.machine-pick.remote { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
 .conn-bar { padding: 10px 28px; font-size: 14px; color: var(--ink); border-bottom: 1px solid var(--hairline); background: var(--accent-soft); }
 .conn-bar.failed { background: var(--stop-soft); border-left: 3px solid var(--stop); }
 .conn-bar p { margin: 4px 0; max-width: 52rem; }

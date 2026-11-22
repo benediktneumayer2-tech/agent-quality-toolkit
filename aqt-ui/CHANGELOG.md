@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- The page is the AQT companion's Instrument shell: one header (back key or the AQT mark, one status readout,
+  a REC lamp that is green while the trail's writer runs, and *More*), one fluid column of at most 760 px, no rail,
+  no inspector column and no top-level tabs. The colouring follows the system (Studio grey or Night shift) or is
+  chosen under *More* (also Lagoon and Cold steel); fonts (Barlow, Barlow Condensed, IBM Plex Mono) and an icon
+  sprite are bundled, so the CSP stays `'self'`. `aqt ui` serves the fonts from `static/fonts/`.
+- The Overview (`/`) groups the queue into *Needs you now*, *For later* and *In progress*, says "Nothing needs
+  you" with three quiet lines when nothing waits, and shows one notice with its fix when AQT itself needs a
+  hand. It redraws itself when the queue changes, on each queue event of the desktop app and when the window
+  becomes visible, keeping the scroll position and the focused row.
+- *More* holds Projects, Changes, Evidence, Settings and a new *Help* page (`/help`: keys and words), the
+  colouring and the language; in the desktop app also *Keep on top* and *Wide view*, when the app offers them.
+  Every 0.3.0 page stays reachable and takes the new colours through a variable bridge. Esc closes a menu or
+  sheet, else goes back one level.
+
 ## 0.3.0 — 2026-11-14
 
 - Packaging: released at 0.3.0, the version of every AQT package; the other AQT packages it needs are required at `>=0.3,<0.4`.
