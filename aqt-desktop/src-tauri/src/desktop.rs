@@ -10,10 +10,14 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewWindow, Wry};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+#[cfg(any(windows, target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+use tauri::{AppHandle, Manager, UserAttentionType, WebviewWindow, Wry};
 use tauri_plugin_autostart::ManagerExt;
+
+use crate::window::{self, WindowState};
 
 #[cfg(not(target_os = "macos"))]
 pub const SCHEME: &str = "aqt"; // macOS: the app bundle declares the scheme
@@ -22,6 +26,7 @@ const TRAY: &str = "main";
 const SUMMARY_FROM: usize = 4; // this many new cases at once: one notification for all of them
 
 static COUNT: AtomicU64 = AtomicU64::new(0); // the last count, for a tray made after the first queue event
+static HAS_TRAY: AtomicBool = AtomicBool::new(false);
 static PAGE_READY: AtomicBool = AtomicBool::new(false);
 static PENDING: Mutex<Option<String>> = Mutex::new(None); // a view to open once the page has loaded
 static QUEUE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -32,11 +37,17 @@ const WORDS_WAIT: Duration = Duration::from_secs(3); // how long the page may ta
 struct TrayItems {
     open: MenuItem<Wry>,
     needs: MenuItem<Wry>,
+    on_top: CheckMenuItem<Wry>,
+    mode: MenuItem<Wry>,
     quit: MenuItem<Wry>,
 }
 
-/// The tray menu's words: Open, Needs you ({n}), Quit; English until the page gives its own.
-static MENU_WORDS: Mutex<Option<[String; 3]>> = Mutex::new(None);
+const OPEN: &str = "Show / hide AQT";
+const NEEDS: &str = "Needs you ({n})";
+const ON_TOP: &str = "Keep on top";
+const MODE: &str = "Slim / Wide";
+const QUIT: &str = "Quit";
+static MENU_WORDS: Mutex<Option<[String; 5]>> = Mutex::new(None);
 
 // -- views ------------------------------------------------------------------------------------------------
 
@@ -75,10 +86,35 @@ pub fn open_link(app: &AppHandle, link: &str) {
 
 /// Bring the window to the front.
 pub fn show(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window("main") {
+            #[cfg(target_os = "linux")]
+            let _ = window.set_focusable(true);
+            let _ = window.show();
+            let _ = window.unminimize();
+            window::finish_mode_switch(&window);
+            let _ = window.set_focus();
+        }
+    });
+}
+
+fn toggle_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
+            hide_or_minimize(&window);
+        } else {
+            show(app);
+        }
+    }
+}
+
+pub fn hide_or_minimize(window: &WebviewWindow) {
+    window::save_geometry(window);
+    if has_tray() {
+        let _ = window.hide();
+    } else {
+        let _ = window.minimize();
     }
 }
 
@@ -114,71 +150,143 @@ fn route(window: &WebviewWindow, path: &str) {
 
 // -- tray -------------------------------------------------------------------------------------------------
 
-/// Whether the desktop can show a tray icon now: always on macOS and Windows; on Linux only while a
-/// StatusNotifierWatcher runs on the session bus (KDE, Xfce, GNOME with the AppIndicator extension, ...).
-/// Without one the icon would show nowhere, so the app must not keep running without its window.
-#[cfg(target_os = "linux")]
-pub fn tray_host() -> bool {
-    let Ok(bus) = zbus::blocking::Connection::session() else { return false };
-    let Ok(dbus) = zbus::blocking::fdo::DBusProxy::new(&bus) else { return false };
-    let Ok(name) = zbus::names::BusName::try_from("org.kde.StatusNotifierWatcher") else { return false };
-    dbus.name_has_owner(name).unwrap_or(false)
+pub fn has_tray() -> bool {
+    HAS_TRAY.load(Ordering::SeqCst)
+}
+
+fn set_tray_host(app: &AppHandle, available: bool) {
+    let visible = available && (app.tray_by_id(TRAY).is_some()
+        || create_tray(app).map_err(|error| eprintln!("[aqt desktop] no tray: {error}")).is_ok());
+    if HAS_TRAY.swap(visible, Ordering::SeqCst) != visible {
+        set_window_title(app);
+        window::publish(app);
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn tray_host() -> bool {
-    true
+pub fn start_tray(app: &AppHandle) {
+    set_tray_host(app, true);
 }
 
-/// `tray_host`, waiting up to `seconds` for it (at login the panel may start after the app).
-pub fn wait_for_tray_host(seconds: u64) -> bool {
-    for _ in 0..seconds * 2 {
-        if tray_host() {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    tray_host()
+/// The panel can start after a hidden login launch or disappear during the session.
+#[cfg(target_os = "linux")]
+pub fn start_tray(app: &AppHandle) {
+    use gtk::{gio, glib, prelude::*};
+
+    const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+    const HOST: &str = "IsStatusNotifierHostRegistered";
+    let app = app.clone();
+    glib::MainContext::default().spawn_local(async move {
+        let Ok(proxy) = gio::DBusProxy::for_bus_future(
+            gio::BusType::Session, gio::DBusProxyFlags::DO_NOT_AUTO_START,
+            None, WATCHER, "/StatusNotifierWatcher", WATCHER,
+        ).await else { return };
+
+        let handle = app.clone();
+        let refresh = move |proxy: &gio::DBusProxy| {
+            let (app, proxy) = (handle.clone(), proxy.clone());
+            glib::MainContext::default().spawn_local(async move {
+                let owner = proxy.name_owner();
+                let host = if owner.is_some() {
+                    // Some watchers send a host signal without updating the cached property.
+                    proxy.call_future(
+                        "org.freedesktop.DBus.Properties.Get", Some(&(WATCHER, HOST).to_variant()),
+                        gio::DBusCallFlags::NO_AUTO_START, 1500,
+                    ).await.ok().and_then(|reply| reply.get::<(glib::Variant,)>())
+                        .and_then(|(value,)| value.get::<bool>()).unwrap_or(false)
+                } else {
+                    false
+                };
+                if proxy.name_owner() == owner {
+                    set_tray_host(&app, host);
+                }
+            });
+        };
+        proxy.connect_g_name_owner_notify(refresh.clone());
+        let properties_changed = refresh.clone();
+        proxy.connect_local("g-properties-changed", false, move |args| {
+            if let Ok(proxy) = args[0].get::<gio::DBusProxy>() {
+                properties_changed(&proxy);
+            }
+            None
+        });
+        let host_changed = refresh.clone();
+        proxy.connect_g_signal(move |proxy, _, name, _| {
+            if matches!(name, "StatusNotifierHostRegistered" | "StatusNotifierHostUnregistered") {
+                host_changed(proxy);
+            }
+        });
+        refresh(&proxy);
+        app.manage(proxy); // keep the signal subscriptions for the app's lifetime
+    });
 }
 
-/// The tray icon and its menu: Open, Needs you (n), Quit. A left click opens the window where the system
-/// reports clicks (Windows, macOS); on Linux the menu is the only way.
-pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
-    let needs = MenuItem::with_id(app, "needs", "Needs you", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &needs, &PredefinedMenuItem::separator(app)?, &quit])?;
+fn create_tray(app: &AppHandle) -> tauri::Result<()> {
+    let state = window::window_state(app.clone());
+    let open = MenuItem::with_id(app, "open", OPEN, true, None::<&str>)?;
+    let needs = MenuItem::with_id(app, "needs", NEEDS, true, None::<&str>)?;
+    let on_top = CheckMenuItem::with_id(app, "on_top", ON_TOP, state.can_on_top, state.on_top, None::<&str>)?;
+    let mode = MenuItem::with_id(app, "mode", MODE, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", QUIT, true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &needs, &on_top, &mode, &PredefinedMenuItem::separator(app)?, &quit])?;
     let mut tray = TrayIconBuilder::with_id(TRAY)
         .menu(&menu)
         .tooltip("Agent Quality Toolkit")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => show(app),
+            "open" => toggle_window(app),
             "needs" => open_view(app, "/", "tray"),
+            "mode" | "on_top" => {
+                if let Some(main) = app.get_webview_window("main") {
+                    let state = window::window_state(app.clone());
+                    let result = if event.id().as_ref() == "mode" {
+                        window::set_window_mode(main, state.mode.other())
+                    } else {
+                        window::set_keep_on_top(main, !state.on_top)
+                    };
+                    if let Err(error) = result {
+                        update_window_menu(app, window::window_state(app.clone()));
+                        eprintln!("[aqt desktop] could not change the window setting: {error}");
+                    }
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
+        });
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        tray = tray.on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                show(tray.app_handle());
+                toggle_window(tray.app_handle());
             }
         });
+    }
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
-    app.manage(TrayItems { open, needs, quit });
+    app.manage(TrayItems { open, needs, on_top, mode, quit });
     set_menu_words(app, None);
     Ok(())
 }
 
-/// Closing the window keeps the app in the tray, unless the setting says to quit or no tray icon shows.
-pub fn keep_running(app: &AppHandle) -> bool {
-    app.tray_by_id(TRAY).is_some() && close_to_tray(app) && tray_host()
+pub fn update_window_menu(app: &AppHandle, state: WindowState) {
+    if let Some(items) = app.try_state::<TrayItems>() {
+        let _ = items.on_top.set_checked(state.on_top);
+    }
+}
+
+pub fn set_window_title(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let count = COUNT.load(Ordering::SeqCst);
+        let title = if !has_tray() && count > 0 { format!("AQT · {count}") } else { "AQT".into() };
+        let _ = window.set_title(&title);
+    }
 }
 
 fn set_count(app: &AppHandle, count: u64) {
     COUNT.store(count, Ordering::SeqCst);
+    set_window_title(app);
     if let Some(tray) = app.tray_by_id(TRAY) {
         // the title is the label beside the icon on Linux and the text in the macOS menu bar
         let _ = tray.set_title((count > 0).then(|| count.to_string()));
@@ -186,12 +294,12 @@ fn set_count(app: &AppHandle, count: u64) {
         let _ = tray.set_tooltip(Some(format!("Agent Quality Toolkit{on}: {count} open case(s)")));
     }
     if let Some(items) = app.try_state::<TrayItems>() {
-        let needs = MENU_WORDS.lock().unwrap().as_ref().map_or("Needs you ({n})".into(), |words| words[1].clone());
+        let needs = MENU_WORDS.lock().unwrap().as_ref().map_or(NEEDS.into(), |words| words[1].clone());
         let _ = items.needs.set_text(needs.replace("{n}", &count.to_string()));
     }
 }
 
-/// The page's words for the tray menu (`{"open", "needs", "quit"}`, `needs` with `{n}` for the count), or
+/// The page's words for the tray menu, with `{n}` for the count in `needs`, or
 /// None to apply the words kept; English where a word is missing.
 fn set_menu_words(app: &AppHandle, words: Option<&Value>) {
     if let Some(words) = words {
@@ -199,20 +307,37 @@ fn set_menu_words(app: &AppHandle, words: Option<&Value>) {
             let text = words.get(key).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
             text.unwrap_or(english).chars().take(60).collect()
         };
-        let needs = word("needs", "Needs you ({n})");
+        let needs = word("needs", NEEDS);
         let needs = if needs.contains("{n}") { needs } else { format!("{needs} ({{n}})") };
-        *MENU_WORDS.lock().unwrap() = Some([word("open", "Open"), needs, word("quit", "Quit")]);
+        *MENU_WORDS.lock().unwrap() = Some([word("open", OPEN), needs, word("on_top", ON_TOP), word("mode", MODE), word("quit", QUIT)]);
     }
     if let Some(items) = app.try_state::<TrayItems>() {
-        if let Some([open, _, quit]) = MENU_WORDS.lock().unwrap().as_ref() {
-            let _ = items.open.set_text(open);
-            let _ = items.quit.set_text(quit);
+        let words = MENU_WORDS.lock().unwrap().clone();
+        if let Some([open, _, on_top, mode, quit]) = words {
+            let _ = items.open.set_text(&open);
+            let _ = items.on_top.set_text(&on_top);
+            let _ = items.mode.set_text(&mode);
+            let _ = items.quit.set_text(&quit);
         }
     }
     set_count(app, COUNT.load(Ordering::SeqCst));
 }
 
 // -- the queue event and notifications -----------------------------------------------------------------
+
+// The v0.3 queue carries case keys. When a core supplies a lane, it takes precedence.
+fn urgent(case: &Value) -> bool {
+    if let Some(lane) = case.get("lane").and_then(Value::as_str) {
+        return lane == "now";
+    }
+    match case.get("key").and_then(Value::as_str) {
+        Some("case_held" | "case_held_tool" | "action_prepared" | "action_unknown" | "plan_approval"
+            | "release" | "finish_unbound" | "trail_broken" | "trail_changed" | "trail_problems") => true,
+        Some("case_warned" | "case_warned_tool") => case["args"]["suspicion"] == "high",
+        Some("gate") => case["args"]["decision"] == "MANUAL_VERIFY_REQUIRED",
+        _ => false,
+    }
+}
 
 /// The core's `queue` event: the count for the tray, a notification per new case (one for all of them
 /// when many come at once). The first event after a (re)start has no new cases, so nothing is announced.
@@ -225,6 +350,11 @@ pub fn queue(app: &AppHandle, body: &Value) {
     set_count(app, count);
     if new.is_empty() {
         return;
+    }
+    if !has_tray() && new.iter().any(urgent) {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+        }
     }
     let seq = QUEUE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     UNANNOUNCED.lock().unwrap().get_or_insert_with(HashMap::new).insert(seq, new);
@@ -325,7 +455,14 @@ fn settings_file(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|dir| dir.join("desktop.json"))
 }
 
+static SETTINGS_IO: Mutex<()> = Mutex::new(());
+
 pub(crate) fn settings(app: &AppHandle) -> Value {
+    let _io = SETTINGS_IO.lock().unwrap();
+    read_settings(app)
+}
+
+fn read_settings(app: &AppHandle) -> Value {
     settings_file(app)
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -333,22 +470,26 @@ pub(crate) fn settings(app: &AppHandle) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn close_to_tray(app: &AppHandle) -> bool {
+pub fn close_to_tray(app: &AppHandle) -> bool {
     settings(app).get("close_to_tray").and_then(Value::as_bool).unwrap_or(true)
 }
 
 pub(crate) fn save(app: &AppHandle, key: &str, value: Value) -> Result<(), String> {
+    let _io = SETTINGS_IO.lock().unwrap();
     let file = settings_file(app).ok_or("no folder for the app's settings")?;
-    let mut all = settings(app);
+    let mut all = read_settings(app);
     all[key] = value;
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&file, serde_json::to_vec_pretty(&all).unwrap()).map_err(|e| format!("{}: {e}", file.display()))
+    let temporary = file.with_extension("json.tmp");
+    std::fs::write(&temporary, serde_json::to_vec_pretty(&all).unwrap())
+        .and_then(|()| std::fs::rename(temporary, &file))
+        .map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The app's own settings and what it set up in the system, for the page's Settings. `change` may set
 /// `close_to_tray` and `autostart` (true or false), ask for `aqt_command: true` (the AppImage's
 /// `~/.local/bin/aqt`, the macOS app's `/usr/local/bin/aqt`) or `links: true` (register `aqt://` for the AppImage),
-/// and give the tray menu's words in the page's language (`menu`: `{"open", "needs", "quit"}`, kept until the app
+/// and give the tray menu's words in the page's language (`menu`: `{"open", "needs", "on_top", "mode", "quit"}`, kept until the app
 /// ends). `aqt_command` is null where there is nothing to install (the .deb has `/usr/bin/aqt`). Async, so that the D-Bus
 /// and `xdg-mime` calls run off the main thread.
 #[tauri::command]
@@ -375,7 +516,7 @@ pub async fn desktop_settings(app: AppHandle, change: Option<Value>) -> Result<V
     let appimage = std::env::var("APPIMAGE").ok();
     Ok(json!({
         "close_to_tray": close_to_tray(&app),
-        "tray": app.tray_by_id(TRAY).is_some() && tray_host(),
+        "tray": has_tray(),
         "autostart": app.autolaunch().is_enabled().unwrap_or(false),
         "appimage": appimage,
         "aqt_command": command_links(&app).map(|links| links.iter().any(|(_, ours)| *ours)),

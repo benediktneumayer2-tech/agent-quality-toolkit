@@ -22,8 +22,8 @@ signed; see [Install on macOS](#install-on-macos) for the first start) and Windo
 - **Routing:** the page keeps its pathname routes (`/case/...`, `/change/...`). In the app, Tauri answers
   unknown paths with `index.html`, so a reload stays on the page.
 - **Security:**
-  - the window may call only these commands: the three above, `desktop_settings`, `show_notifications`,
-    `pick_folder`, `machines` and `updates` (`src-tauri/capabilities/main.json`);
+  - the main window may listen for app events and call the commands listed in
+    [its capabilities](src-tauri/capabilities/main.json);
   - a strict Content-Security-Policy allows no inline code and no remote content
     (`scripts/sync-frontend.mjs` refuses inline code in the HTML);
   - the window cannot navigate to another origin; http(s) links open in the system browser.
@@ -44,10 +44,16 @@ signed; see [Install on macOS](#install-on-macos) for the first start) and Windo
   0 turns it off). It uses the overview's own data and does not verify the trail again. When the queue changes it
   sends `{"event":"queue","body":{"count":n,"new":[{"id","title","kind"}],"removed":["<id>"]}}`; the first such
   event after a start only carries the count.
-- **Tray or menu-bar icon** with the number of open cases (the label beside the icon on Linux, the text in the
-  macOS menu bar, the tooltip on Windows). Its menu: *Open window*, *Needs you (n)*, *Quit*, in the page's
-  language once the page has loaded (it sends the words with `desktop_settings`, `menu`), English before.
-  Closing the window keeps the app running there; the setting `close_to_tray: false` makes closing quit instead.
+- **Window.** AQT starts in Slim (420 × 680) and can switch to Wide (960 × 720).
+  Both modes can resize down to 360 × 480 and remember their size and position. A new or off-screen layout
+  starts at the top right of the primary monitor's work area with a 16 px margin. On Wayland the compositor
+  places the window and Keep on top is unavailable. Where supported, Keep on top is off by default and remembered.
+- **Tray or menu-bar icon.** The menu offers *Show / hide AQT*, *Needs you (n)*, *Keep on top*,
+  *Slim / Wide* and *Quit* in the page's language. On Windows and macOS, left click toggles
+  the window and right click opens the menu. On Linux, use the menu.
+- **Closing AQT.** The window hides to the tray or minimises when there is no tray. With
+  `close_to_tray: false`, closing quits AQT. Without a tray, the window title shows the queue count
+  (for example, *AQT · 2*) and new urgent cases request taskbar attention.
 - **Notifications:** one per new case ("Quarantine holds content from example.com"), or one for all of them
   when four or more arrive at once. A click opens that case (or *Needs you*). The page words them in its
   language: the app hands it the queue event (`window.aqtQueue`) and it answers with `show_notifications`.
@@ -57,8 +63,8 @@ signed; see [Install on macOS](#install-on-macos) for the first start) and Windo
   are ignored. A second start of the app brings the running window to the front and hands it its link.
   `aqt open <case-or-link>` opens one through the system (`xdg-open`, `open`, `start`), and the quarantine's
   hold notice names the link of its case.
-- **Start at login** with `--hidden`: only the tray icon, no window. When no tray icon can show within 10 s,
-  the window opens instead.
+- **Start at login.** `--hidden` keeps the window hidden even when the desktop has no tray. A manual start,
+  tray action, notification click or `aqt://` link opens the window.
 - **The `aqt` command** is the bundled runtime, the same program as the core:
   - the .deb installs `/usr/bin/aqt` and `/usr/bin/aqt-toolkit`, links to
     `/usr/lib/Agent Quality Toolkit/runtime/aqt/aqt`;
@@ -81,10 +87,15 @@ signed; see [Install on macOS](#install-on-macos) for the first start) and Windo
 word the cases the core reported) and `desktop_settings`, which answers
 `{close_to_tray, tray, autostart, appimage, aqt_command, links}`. Called with `{"change": {...}}` it first applies
 `close_to_tray` and `autostart` (true or false), `aqt_command: true` or `links: true` (AppImage only: make
-`~/.local/bin/aqt`, register `aqt://`), and `menu` (`{"open", "needs", "quit"}`, `needs` with `{n}`: the tray
+`~/.local/bin/aqt`, register `aqt://`), and `menu` (`{"open", "needs", "on_top", "mode", "quit"}`, `needs` with `{n}`: the tray
 menu's words). `tray` says whether a tray icon shows now; `aqt_command` is null outside
 an AppImage, where there is nothing to install. The settings are kept in `desktop.json` in the app's config folder
 (`~/.config/io.github.benediktneumayer2tech.aqt/` on Linux). Onboarding's last step turns `autostart` on.
+
+**Window commands.** `window_state` returns `{mode, on_top, can_on_top, has_tray}`. Pass
+`{mode: "slim"}` or `{mode: "wide"}` to `set_window_mode` and `{on: true}` or `{on: false}`
+to `set_keep_on_top`. The `window-state` event carries the same payload after a change, including
+changes from the tray menu. Window preferences live in the same `desktop.json`.
 
 ## Another machine over SSH
 
