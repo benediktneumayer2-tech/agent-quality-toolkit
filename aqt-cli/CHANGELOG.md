@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The desktop app remembers Slim and Wide window layouts and the Keep on top preference. The tray toggles
+  the window. On desktops without a tray, closing minimises AQT by default and the title shows the queue count.
+- Setup keeps the name and passphrase fields in place when trail verification completes. Live hints update after
+  a short pause in typing.
+
 ## 0.3.0 — 2026-11-14
 
 **New: the desktop app**, for Linux, macOS and Windows. It holds the whole toolkit, the `aqt` command included, so no Python is needed. It guides you through the setup, opens on what needs you, signs every decision in one signing sheet, connects projects, shows another machine's AQT over SSH, and updates itself once you agree. Its installers are in this release; they are not signed with an Apple or Microsoft certificate yet, and the README's quick start says how to open them the first time. The Python packages now run on macOS and Windows too; on Windows the advisor sandbox of aqt-sensei and the aqt-egress box are not available.

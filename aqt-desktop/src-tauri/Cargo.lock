@@ -52,7 +52,9 @@ name = "aqt-desktop"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "gtk",
  "notify-rust",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -63,7 +65,6 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tokio",
- "zbus 5.19.0",
 ]
 
 [[package]]

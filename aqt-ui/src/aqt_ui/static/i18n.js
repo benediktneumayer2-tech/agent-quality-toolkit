@@ -601,7 +601,7 @@ export const DE = {
   "This app": "Diese App",
   "Start in the background at login": "Beim Anmelden im Hintergrund starten",
   "Keep running in the tray when the window is closed": "Nach dem Schließen des Fensters im Infobereich weiterlaufen",
-  "No tray icon shows on this desktop, so closing the window quits the app.": "Auf diesem Desktop erscheint kein Symbol im Infobereich, daher beendet das Schließen des Fensters die App.",
+  "With this setting on, closing AQT minimises it when there is no tray icon.": "Ohne Symbol im Infobereich wird AQT mit dieser Einstellung beim Schließen minimiert.",
   "Saved": "Gespeichert",
   "The aqt command is installed in ~/.local/bin.": "Der Befehl aqt ist in ~/.local/bin installiert.",
   "Install the aqt command": "Befehl aqt installieren",
@@ -634,6 +634,9 @@ export const DE = {
   "Review it in Agent Quality Toolkit": "In Agent Quality Toolkit prüfen",
   "Show the case": "Fall anzeigen",
   "Open window": "Fenster öffnen",
+  "Show / hide AQT": "AQT ein- / ausblenden",
+  "Keep on top": "Im Vordergrund halten",
+  "Slim / Wide": "Schmal / Breit",
   "Needs you ({n})": "Braucht dich ({n})",
   "Quit": "Beenden",
   // usability pass: plain words, plurals, in-app fixes

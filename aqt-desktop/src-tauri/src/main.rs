@@ -6,6 +6,7 @@ mod core;
 mod desktop;
 mod machines;
 mod updates;
+mod window;
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -233,16 +234,40 @@ fn main() {
             save_file,
             desktop::desktop_settings,
             desktop::show_notifications,
+            window::window_state,
+            window::set_window_mode,
+            window::set_keep_on_top,
             pick_folder,
             machines::machines,
             updates::updates
         ])
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if desktop::keep_running(window.app_handle()) {
-                    api.prevent_close();
-                    let _ = window.hide();
+        .on_window_event(|native, event| {
+            let app = native.app_handle();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if let Some(main) = app.get_webview_window("main") {
+                        if desktop::close_to_tray(app) {
+                            api.prevent_close();
+                            desktop::hide_or_minimize(&main);
+                        } else {
+                            window::save_geometry(&main);
+                        }
+                    }
                 }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    if let Some(main) = app.get_webview_window("main") {
+                        window::geometry_changed(main);
+                    }
+                }
+                WindowEvent::Focused(true) => {
+                    if let Some(main) = app.get_webview_window("main") {
+                        window::finish_mode_switch(&main);
+                    }
+                    if !desktop::has_tray() {
+                        let _ = native.request_user_attention(None);
+                    }
+                }
+                _ => {}
             }
         })
         .setup(move |app| {
@@ -252,17 +277,8 @@ fn main() {
             // this computer's core, or the core of the machine chosen in Settings, started over SSH
             let machines = Machines::start(app.handle(), core_command(app.handle(), read_only), read_only);
             app.manage(machines);
-            let tray = !smoke_mode && desktop::wait_for_tray_host(if hidden { 10 } else { 0 });
-            let tray = tray && desktop::create_tray(app.handle()).map_err(|e| eprintln!("[aqt desktop] no tray: {e}")).is_ok();
-            if !tray && !smoke_mode {
-                eprintln!("[aqt desktop] no tray icon here: closing the window quits the app");
-            }
             let (nav, popup) = (app.handle().clone(), app.handle().clone());
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("/".into()))
-                .title("Agent Quality Toolkit")
-                .inner_size(1280.0, 820.0)
-                .min_inner_size(720.0, 480.0)
-                .visible(!(hidden && tray))
+            let builder = WebviewWindowBuilder::new(app.handle(), "main", WebviewUrl::App("/".into()))
                 .on_navigation(move |url| {
                     let inside = is_app_page(url);
                     if !inside {
@@ -279,8 +295,15 @@ fn main() {
                         let _ = PAGE_LOADED.set(ms());
                         desktop::page_loaded(&window);
                     }
-                })
-                .build()?;
+                });
+            window::build(app.handle(), builder, hidden)?;
+            desktop::set_window_title(app.handle());
+            if !smoke_mode {
+                desktop::start_tray(app.handle());
+            }
+            if !hidden {
+                desktop::show(app.handle());
+            }
             // aqt:// links: the one this start was given, and those of later starts and clicks
             let links = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
@@ -301,7 +324,12 @@ fn main() {
         .build(context)
         .expect("could not build the app");
     app.run(|app, event| match event {
-        RunEvent::Exit => app.state::<Machines>().core().stop(),
+        RunEvent::Exit => {
+            if let Some(main) = app.get_webview_window("main") {
+                window::save_geometry(&main);
+            }
+            app.state::<Machines>().core().stop();
+        }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => desktop::show(app), // a click on the Dock icon
         _ => {}

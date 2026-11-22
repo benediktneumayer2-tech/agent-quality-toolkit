@@ -768,6 +768,7 @@ function setTitle(text) {
   $("title").textContent = vis(text);
   document.title = vis(`${text} · ${machineName() ? `${machineName()} · ` : ""}${t("AQT quality desk")}`);
 }
+let currentAddress, renderedLanguage;
 async function route(keepInspector) {
   const moved = MOVED[location.pathname];
   if (moved) history.replaceState(null, "", moved + location.search + location.hash);
@@ -776,6 +777,15 @@ async function route(keepInspector) {
   const part = path.startsWith("/evidence/") ? EVIDENCE.find((x) => x.id === path.slice("/evidence/".length)) : null;
   const area = page === "case" ? AREAS[0] : page === "change" ? AREAS[1] : part ? AREAS[3]
     : path === WELCOME.path ? WELCOME : path === SETTINGS.path ? SETTINGS : AREAS.find((v) => v.path === path) || AREAS[0];
+  const address = path + location.search + location.hash;
+  const active = document.activeElement;
+  const editing = active?.matches("input, textarea, select") || active?.isContentEditable;
+  // Background refreshes already update the status and data. Preserve the wizard and focused forms
+  // until navigation. The welcome step's language choice can redraw its own labels.
+  const changeLanguage = LANG !== renderedLanguage && (area === WELCOME ? W.step === 1 : active?.id === "lang");
+  if (address === currentAddress && (area === WELCOME || editing) && !changeLanguage) return;
+  currentAddress = address;
+  renderedLanguage = LANG;
   const changed = S.path !== path;
   S.view = area.id;
   S.page = page;
@@ -829,7 +839,9 @@ if (APP) window.aqtQueue = (seq, body) => {
 };
 // ... and the tray menu's words, when the page starts and after each change of language (setLang).
 function trayWords() {
-  if (APP) APP.invoke("desktop_settings", { change: { menu: { open: t("Open window"), needs: t("Needs you ({n})"), quit: t("Quit") } } }).catch(() => {});
+  if (APP) APP.invoke("desktop_settings", { change: { menu: {
+    open: t("Show / hide AQT"), needs: t("Needs you ({n})"), on_top: t("Keep on top"), mode: t("Slim / Wide"), quit: t("Quit"),
+  } } }).catch(() => {});
 }
 trayWords();
 // ... and whether the app has an update (updates): at start, and from the app when a check finds one.
@@ -946,10 +958,17 @@ async function refresh(force) {
 let verifyTimer = null;
 function pollVerify() {
   if (verifyTimer) return;
-  verifyTimer = setInterval(async () => {
+  const check = async () => {
     const data = await refresh().catch(() => null);
-    if (data && !data.status.verifying) { clearInterval(verifyTimer); verifyTimer = null; announce(t("Verification finished: {state}", { state: t(data.status.state) })); route(); }
-  }, 1000);
+    if (data && !data.status.verifying) {
+      verifyTimer = null;
+      announce(t("Verification finished: {state}", { state: t(data.status.state) }));
+      route();
+    } else {
+      verifyTimer = setTimeout(check, 1000);
+    }
+  };
+  verifyTimer = setTimeout(check, 1000);
 }
 
 // ---- Case pages ----------------------------------------------------------------------------------------
@@ -2313,7 +2332,7 @@ function appSettingRows(d, { keys, onChange }) {
   const fail = (error) => put(clear(out), h("div", { class: "result refused", text: String(error.message || error) }));
   const rows = [];
   const words = { autostart: [t("Start in the background at login"), null],
-    close_to_tray: [t("Keep running in the tray when the window is closed"), d.tray ? null : t("No tray icon shows on this desktop, so closing the window quits the app.")] };
+    close_to_tray: [t("Keep running in the tray when the window is closed"), d.tray ? null : t("With this setting on, closing AQT minimises it when there is no tray icon.")] };
   for (const key of keys.filter((k) => words[k])) {
     const input = h("input", { type: "checkbox", id: `app-${key}`, checked: !!d[key], disabled: !can });
     input.addEventListener("change", async () => {
@@ -2523,12 +2542,30 @@ function previewList(out, data, { onDone, onLater, laterLabel }) {
 // project, done. Steps 2 and 3 only collect and check; the signing key is made in step 4 after the trail
 // exists (as aqt setup orders it), so its enrolment record lands in the trail. Read-only: explained, no action.
 const STEP_NAMES = ["Welcome", "Who you are", "Your passphrase", "Audit trail", "First project", "All set"];
+const WIZARD_HINT_DELAY = 150;
 const W = { step: 1, reached: 1, name: "", role: "", other: "", custom: "", customOpen: false, id: "", check: null };
 let pendingPass = "";      // the passphrase between step 3 and the signing key in step 4: page memory only
 const ROLES = [["developer", "Developer"], ["quality-manager", "Quality manager"]];
 const SUBSTEPS = [["trail.init", "Create the audit trail"], ["service", "Install the background service"], ["writer", "Start the background service (writer)"],
   ["spool", "Move waiting records into the trail"], ["enrol", "Create your signing key"], ["signoff.config", "Save your signing settings"],
   ["trail.config", "Save the settings for the audit-trail review"]];
+
+function wizardHint(region) {
+  const symbol = document.createTextNode("");
+  const text = document.createTextNode("");
+  const icon = h("span", { class: "ico", "aria-hidden": "true" }, symbol);
+  const status = h("span", {}, icon, text);
+  put(region, status);
+  return (kind, words) => {
+    const mark = ICON[kind] || "";
+    const classes = mark ? `st ${kind}` : kind;
+    if (status.className !== classes) status.className = classes;
+    if (icon.hidden !== !mark) icon.hidden = !mark;
+    if (symbol.data !== mark) symbol.data = mark;
+    const value = vis(words);
+    if (text.data !== value) text.data = value;
+  };
+}
 
 async function renderWelcome(main) {
   let setup;
@@ -2591,6 +2628,8 @@ async function renderWelcome(main) {
     const customBox = h("div", { class: "field", hidden: !W.customOpen }, h("label", { for: "ob-custom", text: t("Your ID (lower case letters, digits, . _ or -)") }), custom);
     const customize = h("button", { class: "btn small ghost", type: "button", "aria-expanded": String(W.customOpen), text: t("Customise") });
     const message = h("p", { id: "ob-id-msg", class: "small", "aria-live": "polite" });
+    const showHint = wizardHint(message);
+    showHint("muted", t("Type your name: the ID is made from it."));
     const next = h("button", { class: "btn primary", type: "button", text: t("Continue"), disabled: true, onclick: () => goStep(3) });
     customize.addEventListener("click", () => { W.customOpen = !W.customOpen; customBox.hidden = !W.customOpen; customize.setAttribute("aria-expanded", String(W.customOpen)); if (W.customOpen) { custom.value = W.custom || W.id.replace(/^human:/, ""); custom.focus(); } else { W.custom = ""; update(); } });
     let timer = null;
@@ -2598,29 +2637,33 @@ async function renderWelcome(main) {
     async function check() {
       const ticket = ++asked;
       const q = new URLSearchParams({ name: W.name, id: W.customOpen ? W.custom : "" });
-      let answer = null;
-      try { answer = await api(`/api/setup/signer-id?${q}`); } catch (error) { put(clear(message), h("span", { class: "flag", text: String(error.message || error) })); return; }
-      if (ticket !== asked) return;              // a newer check is on its way
+      let answer;
+      try { answer = await api(`/api/setup/signer-id?${q}`); }
+      catch (error) {
+        if (ticket === asked && message.isConnected) showHint("flag", String(error.message || error));
+        return;
+      }
+      if (ticket !== asked || !message.isConnected) return;
       W.check = answer;
       W.id = answer.id;
       idCode.textContent = vis(answer.id || "human:…");
-      clear(message);
-      if (!answer.id) put(message, h("span", { class: "muted", text: t("Type your name: the ID is made from it.") }));
-      else if (answer.taken) put(message, st("fail", t("This ID is already used. IDs are never reused: change it under Customise.")));
-      else if (!answer.valid) put(message, st("warn", t("Only lower case letters, digits, . _ and - after human:. For example {id}.", { id: answer.suggestion || "human:alice" })));
-      else put(message, st("pass", t("This ID can be used.")));
+      if (!answer.id) showHint("muted", t("Type your name: the ID is made from it."));
+      else if (answer.taken) showHint("fail", t("This ID is already used. IDs are never reused: change it under Customise."));
+      else if (!answer.valid) showHint("warn", t("Only lower case letters, digits, . _ and - after human:. For example {id}.", { id: answer.suggestion || "human:alice" }));
+      else showHint("pass", t("This ID can be used."));
       next.disabled = !(answer.valid && W.name.trim() && W.role.trim());
     }
     function update() {
       W.name = name.value;
       W.custom = custom.value;
       next.disabled = true;
+      ++asked; // an in-flight check is stale as soon as the fields change
       clearTimeout(timer);
-      timer = setTimeout(check, 200);
+      timer = setTimeout(() => { if (message.isConnected) check(); }, WIZARD_HINT_DELAY);
     }
     name.addEventListener("input", update);
     custom.addEventListener("input", update);
-    setTimeout(() => { name.focus(); if (W.name) check(); }, 0);
+    setTimeout(() => { if (name.isConnected) { name.focus(); if (W.name) check(); } }, 0);
     return [title(t("Who are you?")),
       h("p", { class: "lede", text: t("Your name and role appear with every signature you make.") }),
       h("div", { class: "field" }, h("label", { for: "ob-name", text: t("Your name, as it appears on signatures") }), name,
@@ -2635,27 +2678,31 @@ async function renderWelcome(main) {
     const one = h("input", { id: "ob-pass", type: "password", autocomplete: "new-password", spellcheck: "false", "aria-describedby": "ob-pass-hint" });
     const two = h("input", { id: "ob-pass2", type: "password", autocomplete: "new-password", spellcheck: "false" });
     const hint = h("p", { id: "ob-pass-hint", class: "small", "aria-live": "polite" });
+    const showHint = wizardHint(hint);
     const next = h("button", { class: "btn primary", type: "button", text: t("Continue"), disabled: true });
-    const judge = () => {
+    const updateHint = () => {
       const a = one.value;
-      clear(hint);
-      let ok = false;
-      if (!a) put(hint, h("span", { class: "muted", text: t("At least {n} characters. Several words work well.", { n: minimum }) }));
-      else if (a.length < minimum) put(hint, st("warn", t("Too short: at least {n} characters ({m} so far).", { n: minimum, m: a.length })));
-      else if (two.value && two.value !== a) put(hint, st("fail", t("The two entries differ.")));
+      if (!a) showHint("muted", t("At least {n} characters. Several words work well.", { n: minimum }));
+      else if (a.length < minimum) showHint("warn", t("Too short: at least {n} characters ({m} so far).", { n: minimum, m: a.length }));
+      else if (two.value && two.value !== a) showHint("fail", t("The two entries differ."));
       else {
-        ok = !!two.value;
-        put(hint, st("pass", a.length >= 20 || /\S+\s+\S+\s+\S+/.test(a) ? t("Strong.") : t("Long enough. Longer is stronger.")),
-          two.value ? null : h("span", { class: "muted", text: ` ${t("Now type it again.")}` }));
+        const strength = a.length >= 20 || /\S+\s+\S+\s+\S+/.test(a) ? t("Strong.") : t("Long enough. Longer is stronger.");
+        showHint("pass", two.value ? strength : `${strength} ${t("Now type it again.")}`);
       }
-      next.disabled = !ok;
+    };
+    let timer;
+    const judge = () => {
+      next.disabled = one.value.length < minimum || one.value !== two.value;
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (hint.isConnected) updateHint(); }, WIZARD_HINT_DELAY);
     };
     one.addEventListener("input", judge);
     two.addEventListener("input", judge);
     const proceed = () => { if (next.disabled) return; pendingPass = one.value; one.value = ""; two.value = ""; goStep(4); };
     next.addEventListener("click", proceed);
     two.addEventListener("keydown", (e) => { if (e.key === "Enter") proceed(); });
-    setTimeout(() => { one.focus(); judge(); }, 0);
+    updateHint();
+    setTimeout(() => { if (one.isConnected) one.focus(); }, 0);
     return [title(t("Your passphrase")),
       h("p", { class: "lede", text: t("It unlocks your signing key. AQT asks for it at every signature.") }),
       h("div", { class: "field" }, h("label", { for: "ob-pass", text: t("Passphrase") }), one),
