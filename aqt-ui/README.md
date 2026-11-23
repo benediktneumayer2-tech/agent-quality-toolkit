@@ -44,6 +44,49 @@ Everything else (trail location, evidence sink, signer registry) comes from the 
 
 `aqt core --stdio` (also `aqt-ui core --stdio`) answers the same JSON API without a web server, for a desktop app that starts it as its child process. It speaks newline-delimited JSON on stdin and stdout (protocol 1): first a `ready` event with what `GET /api/session` returns, then one response line per request `{"id", "method", "path", "body"}`, with the same `id`, the HTTP API's status and content type, and the answer as `body` (JSON), `text` or `base64`, plus `filename` for downloads. Requests may overlap, so match responses by `id`; closing stdin ends the core with exit code 0. There is no login, cookie or CSRF token, because only the parent process holds the pipes. The agent guard stays: if an agent's environment markers or an agent among the core's ancestors show up, the core is read-only, and `--read-only` turns decisions off on purpose. The full protocol is in the docstring of `aqt_ui/core.py`.
 
+#### Overview and queue events
+
+`GET /api/overview` returns an array of cases in `needs`. Each case has `id`, `key`, `lane`, `state`,
+`severity`, `view`, `title`, `detail`, `ref`, `code`, `since` and `args`. A coded detail also has
+`detail_code` and `detail_args`. The overview's `title` and `detail` are English.
+
+The stdio core polls every five seconds by default and sends a `queue` event at startup and when case
+IDs or states change. Its body has `count`, `items` (the current queue), `new` (newly appearing IDs)
+and `removed` (an array of IDs). Each entry in `items` and `new` has `id`, `key`, `lane`, `state`,
+`title`, `kind` (the overview's `view`) and `args`. Start the core with `--lang de` for German
+queue titles or `--lang en` for the default English titles. The first event provides the full
+queue in `items` and empty `new` and `removed` arrays for the 0.3.0 shell.
+
+Use `id` and `state` together to detect a case worth surfacing again. A case that clears, including
+a held case decided by another process, leaves `items` and its ID appears in `removed`.
+
+| Overview key | Lane | State token |
+|---|---|---|
+| `case_held`, `case_held_tool` | now | `held` |
+| `case_warned`, `case_warned_tool` | later, or now at 80% suspicion and above | `warned` or `warned_high` |
+| `action_prepared` | now | `prepared:<version>` or `expired:<version>` |
+| `action_unknown` | now | `unknown:<version>` |
+| `plan_approval` | now | `approval:<plan-version-record-id>` |
+| `release`, `finish_unbound` | now | `release:<finish-record-id>` or `unbound:<finish-record-id>` |
+| `gate` | status for NO-GO, now for MANUAL_VERIFY_REQUIRED | `no_go` or `manual_verify_required` |
+| `plan_error` | later | `error` |
+| `trail_missing` | status during setup, now when there is evidence of a previous log | `first_run` or `missing` |
+| `trail_broken`, `trail_changed`, `trail_problems` | now | `broken:<first-bad-seq>`, `changed:<cause>`, or `problems:<digest>` of the verification findings |
+| `writer_down` | status, then now after more than 90 s | `waiting` or `paused` |
+| `spooled` | status, then later after more than 120 s with the writer running | `waiting` or `backlog` |
+| `alcoa_fail` | later, or status when covered by a trail case | `failed` or `covered` |
+| `capa_candidates`, `capa_overdue` | later | `pending` or `overdue` |
+| `qualification_expiring`, `qualification_expired`, `qualification_triggered` | later | `expiring`, `expired` or `triggered` |
+| `review_due`, `review_params` | later | `due` or `changed:<digest>` of the parameter differences |
+| `unanchored`, `test_mode` | later | `stale` or `enabled` |
+| `refusals` | later | `refused:<latest-refusal-record-id>` |
+
+The writer and spool timers start on the first observation and reset when their conditions clear
+or the core restarts. The spool timer runs while there are waiting records and the writer is
+running. A previous log is detectable if the core saw it or has evidence such as the writer's
+lock file or a checkpoint. Integrity cases cover ALCOA++ Original, Accurate and Complete failures.
+The `unanchored` case covers an Enduring failure for a missing time stamp.
+
 ## What the page shows
 
 The page is one flow: the queue of what needs you, one page per case, and one page per change. The rail is sorted by what you do, not by tool: **Needs you**, **Changes**, **Projects**, **Evidence**, and **Settings** at its foot. The addresses of 0.2 (`/health`, `/trail`, `/quarantine`, `/signatures`, `/capa`, `/qualifications`) lead to their new place, so bookmarks keep working.

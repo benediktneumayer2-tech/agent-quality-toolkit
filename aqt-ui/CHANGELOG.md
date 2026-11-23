@@ -15,6 +15,8 @@
   colouring and the language; in the desktop app also *Keep on top* and *Wide view*, when the app offers them.
   Every 0.3.0 page stays reachable and takes the new colours through a variable bridge. Esc closes a menu or
   sheet, else goes back one level.
+- Overview cases carry `lane` and `state`. Writer and spool cases escalate after sustained interruptions.
+- Stdio `queue` events include the current cases and their states, plus a `--lang en|de` option for titles.
 
 ## 0.3.0 — 2026-11-14
 

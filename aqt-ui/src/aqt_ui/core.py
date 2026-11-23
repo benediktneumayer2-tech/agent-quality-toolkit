@@ -18,14 +18,14 @@ Protocol 1 of ``--stdio``: newline-delimited UTF-8 JSON, one object per line.
   answered with status 400 (405 for another method) and the ``id`` it carried, ``null`` if none.
 - Requests may overlap: a small thread pool answers them, each response is written as one line under a
   lock, so responses can arrive in another order than the requests; match them by ``id``.
-- Lines with ``"event"`` are messages the core sends unasked: ``ready``, then ``queue`` whenever the "Needs
-  you" queue changes: ``{"event": "queue", "body": {"count": n, "new": [{"id", "title", "kind", "key",
-  "args"}, ...], "removed": ["<id>", ...]}}``. ``id`` is the case id (its page is ``/case/<id>``), ``kind`` the
-  area (``quarantine``, ``changes``, ``trail``, ``capa``, ``qualifications``), ``title`` one English line,
-  ``key`` and ``args`` what the page needs to say it in its language (as in the overview's entries). The core
-  looks every few seconds (``AQT_CORE_QUEUE_SECONDS``, default 5; 0 turns it off) with the overview's own
-  data, which the trail's state answers without verifying the trail again. The first ``queue`` event after
-  the start carries the count with ``new`` and ``removed`` empty, so a restart announces nothing.
+- Lines with ``"event"`` are messages the core sends unasked: ``ready``, then ``queue`` with
+  ``{"count": n, "items": [...], "new": [...], "removed": ["<id>", ...]}`` in its body. ``items`` is
+  the current queue. ``new`` lists newly appearing IDs after the first event using the same item shape:
+  ``{"id", "title", "kind", "key", "args", "lane", "state"}``. ``id`` names the case (at ``/case/<id>``),
+  ``kind`` is its area, ``title`` is one line in the requested ``--lang`` (English by default), and
+  ``key``, ``args``, ``lane`` and ``state`` come from the overview. The core looks every few seconds
+  (``AQT_CORE_QUEUE_SECONDS``, default 5; 0 turns it off) without verifying the trail again. An event
+  follows a change in a case's presence or state. On the first event, ``new`` and ``removed`` are empty.
 - End of input (stdin closed) lets running requests finish, then the core exits with code 0.
 
 Stdout carries protocol lines only: at start the real stdout is kept for them and file descriptor 1 is
@@ -154,13 +154,16 @@ class Core:
 
     kind = "aqt core"           # names this process in refusals
 
-    def __init__(self, config: UiConfig, mode: Mode, guard: Guard | None = None, *, log=None):
+    def __init__(self, config: UiConfig, mode: Mode, guard: Guard | None = None, *, log=None,
+                 clock: Callable[[], float] = time.monotonic):
         from .views.changes import ChangesView
+        from .views.overview import TrailAttention
         from .views.trail import TrailView
         self.config, self.mode = config, mode
         self.guard = guard or Guard(mode, peer_lookup=parent_peer)     # the HTTP server passes its own
         self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
         self.trail = TrailView()
+        self.trail_attention = TrailAttention(clock)
         self.changes = ChangesView(config.projects)
         self.shown: dict = {}       # quarantine pages sent; the core has one session, the HTTP server one per browser
 
@@ -449,9 +452,53 @@ def signer_list() -> list[dict]:
 
 
 # -- the queue event -------------------------------------------------------------------------------------
-def notice_title(entry: dict) -> str:
+NOTICE_DE = {
+    "case_held": "Quarantäne hält Inhalt von {source} zurück",
+    "case_held_tool": "Quarantäne hält das Ergebnis von {source} zurück",
+    "case_warned": "Quarantäne warnt vor Inhalt von {source}",
+    "case_warned_tool": "Quarantäne warnt vor dem Ergebnis von {source}",
+    "action_prepared": "Aktion {action} wartet auf Freigabe",
+    "action_unknown": "Ergebnis von Aktion {action} unklar",
+    "plan_approval": "Plan {plan} wartet auf Genehmigung",
+    "plan_error": "Änderung {plan} kann nicht angezeigt werden",
+    "release": "Änderung {plan} ist bereit zur Freigabe",
+    "finish_unbound": "Abschluss passt nicht zu Änderung {plan}",
+    "trail_missing": "Audit Trail einrichten",
+    "trail_broken": "Audit Trail beschädigt",
+    "trail_changed": "Audit Trail wurde verändert",
+    "trail_problems": "Prüfung des Audit Trails meldet Probleme",
+    "writer_down": "Aufzeichnung pausiert",
+    "spooled": "Einträge warten auf die Aufzeichnung",
+    "review_due": "Review des Audit Trails fällig",
+    "review_params": "Review-Einstellungen weichen ab",
+    "unanchored": "Externer Zeitstempel fehlt",
+    "test_mode": "Testmodus ist aktiv",
+    "refusals": "Entscheidungsversuche wurden abgelehnt",
+    "alcoa_fail": "Nachweisprüfung fehlgeschlagen",
+    "capa_candidates": "Mögliche Abweichungen zur Prüfung",
+    "capa_overdue": "Untersuchungen überfällig",
+    "qualification_expired": "Qualifizierung von {subject} abgelaufen",
+    "qualification_expiring": "Qualifizierung von {subject} läuft ab",
+    "qualification_triggered": "Erneute Qualifizierung von {subject} nötig",
+}
+
+
+def notice_title(entry: dict, lang: str = "en") -> str:
     """One line for a system notification about a queue entry."""
-    args = entry.get("args") or {}
+    args, key, state = entry["args"], entry["key"], entry["state"]
+    if key == "trail_missing" and state == "missing":
+        return "Audit Trail fehlt" if lang == "de" else "Audit trail is missing"
+    if key == "action_prepared" and state.startswith("expired:"):
+        action = args["action"]
+        return f"Freigabe für Aktion {action} abgelaufen" if lang == "de" else f"Approval for action {action} expired"
+    if lang == "de":
+        if key == "gate":
+            plan = args.get("plan", "?")
+            return (f"Manuelle Prüfung für {plan} nötig" if args["decision"] == "MANUAL_VERIFY_REQUIRED"
+                    else f"{plan} wartet auf Prüfungen")
+        template = NOTICE_DE.get(key)
+        if template:
+            return template.format_map({name: args.get(name, "?") for name in ("source", "action", "plan", "subject")})
     if entry.get("view") == "quarantine" and entry.get("code") in ("held", "warned"):
         verb = "holds" if entry["code"] == "held" else "warns about"
         return f"Quarantine {verb} content from {args.get('source') or 'an unknown source'}"
@@ -462,27 +509,32 @@ class QueueWatch:
     """What changed in the "Needs you" queue since the last look (``poll``). The queue comes from the
     overview, which reads the tools' stored state; the trail is not verified for it."""
 
-    def __init__(self, core: Core):
+    def __init__(self, core: Core, *, lang: str = "en"):
         self.core = core
+        self.lang = lang
         self.known: dict[str, dict] | None = None
 
     def poll(self) -> dict | None:
-        """The body of a ``queue`` event, or None when nothing changed. The first look reports only the count."""
+        """The body of a ``queue`` event, or None while IDs and states stay the same."""
         from .views.overview import build
-        current = {entry["id"]: {"id": entry["id"], "title": notice_title(entry), "kind": entry["view"],
-                                 "key": entry["key"], "args": entry["args"]}
+        current = {entry["id"]: {"id": entry["id"], "title": notice_title(entry, self.lang), "kind": entry["view"],
+                                 "key": entry["key"], "args": entry["args"], "lane": entry["lane"],
+                                 "state": entry["state"]}
                    for entry in build(self.core)["needs"]}
         known, self.known = self.known, current
         if known is None:
-            return {"count": len(current), "new": [], "removed": []}
-        new = [entry for key, entry in current.items() if key not in known]
-        removed = [key for key in known if key not in current]
-        return {"count": len(current), "new": new, "removed": removed} if new or removed else None
+            new, removed = [], []
+        else:
+            new = [entry for key, entry in current.items() if key not in known]
+            removed = [key for key in known if key not in current]
+            if not (new or removed or any(entry["state"] != known[key]["state"] for key, entry in current.items())):
+                return None
+        return {"count": len(current), "items": list(current.values()), "new": new, "removed": removed}
 
 
-def watch_queue(core: Core, write: Callable[[dict], None], stop: threading.Event, seconds: float) -> None:
+def watch_queue(core: Core, write: Callable[[dict], None], stop: threading.Event, seconds: float, lang: str) -> None:
     """Every ``seconds`` until ``stop`` is set: a ``queue`` event when the queue changed."""
-    watch = QueueWatch(core)
+    watch = QueueWatch(core, lang=lang)
     while True:
         try:
             body = watch.poll()
@@ -507,7 +559,7 @@ def _line(message: dict) -> bytes:
     return json.dumps(message, default=str, ensure_ascii=False).encode("utf-8") + b"\n"
 
 
-def serve(core: Core, stdin, stdout, *, workers: int = WORKERS, queue_seconds: float = 0) -> int:
+def serve(core: Core, stdin, stdout, *, workers: int = WORKERS, queue_seconds: float = 0, queue_lang: str = "en") -> int:
     """Answer protocol lines from ``stdin`` (bytes) on ``stdout`` (bytes) until end of input; returns 0.
     With ``queue_seconds`` > 0 a ``queue`` event follows the ready event, and again on every change."""
     lock = threading.Lock()
@@ -539,7 +591,7 @@ def serve(core: Core, stdin, stdout, *, workers: int = WORKERS, queue_seconds: f
 
     write({"event": "ready", "body": {**core.session_info(), "protocol": PROTOCOL}})
     if queue_seconds > 0:
-        threading.Thread(target=watch_queue, args=(core, write, stop, queue_seconds), daemon=True,
+        threading.Thread(target=watch_queue, args=(core, write, stop, queue_seconds, queue_lang), daemon=True,
                          name="aqt-core-queue").start()
     try:
         _answer_lines(stdin, write, answer, workers)
@@ -598,6 +650,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stdio", action="store_true", help="speak the protocol on stdin and stdout (required)")
     parser.add_argument("--read-only", action="store_true", help="never allow decisions from this core")
     parser.add_argument("--config", help="ui.toml to use (default: $XDG_CONFIG_HOME/aqt/ui.toml)")
+    parser.add_argument("--lang", choices=("en", "de"), default="en", help="language of queue titles (default: en)")
     parser.add_argument("--mode-check", action="store_true",
                         help="print the mode a core started here would have (JSON) and exit")
     args = parser.parse_args(argv)
@@ -618,6 +671,6 @@ def main(argv: list[str] | None = None) -> int:
     stdin, stdout = _protocol_streams()
     core.trail.verify_now()          # full verification once at start, in the background
     try:
-        return serve(core, stdin, stdout, queue_seconds=queue_seconds())
+        return serve(core, stdin, stdout, queue_seconds=queue_seconds(), queue_lang=args.lang)
     except KeyboardInterrupt:
         return 0
