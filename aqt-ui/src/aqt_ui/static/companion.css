@@ -479,3 +479,14 @@ dialog.sign-pad::backdrop { background: var(--scrim); }
 .copy-buffer { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
 @media (prefers-reduced-motion: reduce) { dialog.sign-pad { animation: none; } .toast { transition: none; } }
 .overview .row-title .subject { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+
+/* the desk's state when it is not about a case: what is true, and one signal key */
+.rec.off { color: var(--err); }
+.hero { margin: 0 0 14px; padding: 12px; border: 1px solid var(--attention-border); border-radius: var(--radius-m); background: var(--attention-bg); color: var(--attention-text); }
+.hero.setup { border-color: var(--warn-notice-line); background: var(--warn-notice); color: var(--text-1); }
+.hero-head { display: flex; align-items: flex-start; gap: 8px; margin: 0; }
+.hero-head .state { margin-top: 4px; }
+.hero .sentence { margin: 0; color: inherit; }
+.hero .calm-sub { margin: 6px 0 0; color: inherit; font: var(--type-body-m); }
+.hero .key.signal { margin-top: 12px; }
+.overview .calm-rows .row:not(button) { cursor: default; }

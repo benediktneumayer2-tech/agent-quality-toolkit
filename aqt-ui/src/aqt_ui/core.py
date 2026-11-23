@@ -19,8 +19,8 @@ Protocol 1 of ``--stdio``: newline-delimited UTF-8 JSON, one object per line.
 - Requests may overlap: a small thread pool answers them, each response is written as one line under a
   lock, so responses can arrive in another order than the requests; match them by ``id``.
 - Lines with ``"event"`` are messages the core sends unasked: ``ready``, then ``queue`` with
-  ``{"count": n, "items": [...], "new": [...], "removed": ["<id>", ...]}`` in its body. ``items`` is
-  the current queue. ``new`` lists newly appearing IDs after the first event using the same item shape:
+  ``{"count": n, "items": [...], "new": [...], "removed": ["<id>", ...]}`` in its body. ``count`` is the
+  number of cases in lane ``now``, the number the app shows; ``items`` is the current queue. ``new`` lists newly appearing IDs after the first event using the same item shape:
   ``{"id", "title", "kind", "key", "args", "lane", "state"}``. ``id`` names the case (at ``/case/<id>``),
   ``kind`` is its area, ``title`` is one line in the requested ``--lang`` (English by default), and
   ``key``, ``args``, ``lane`` and ``state`` come from the overview. The core looks every few seconds
@@ -529,7 +529,9 @@ class QueueWatch:
             removed = [key for key in known if key not in current]
             if not (new or removed or any(entry["state"] != known[key]["state"] for key, entry in current.items())):
                 return None
-        return {"count": len(current), "items": list(current.values()), "new": new, "removed": removed}
+        # count: the cases that need a person now, the number the app shows; items holds the whole queue
+        now = sum(1 for entry in current.values() if entry["lane"] == "now")
+        return {"count": now, "items": list(current.values()), "new": new, "removed": removed}
 
 
 def watch_queue(core: Core, write: Callable[[dict], None], stop: threading.Event, seconds: float, lang: str) -> None:

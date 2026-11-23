@@ -209,7 +209,8 @@ def test_queue_watch_counts_first_then_reports_new_and_removed_cases(trail, sign
     core = core_for()
     watch = QueueWatch(core)
     first = watch.poll()
-    assert first["new"] == [] and first["removed"] == [] and first["count"] == len(first["items"])
+    assert first["new"] == [] and first["removed"] == []
+    assert first["count"] == sum(1 for entry in first["items"] if entry["lane"] == "now")   # what the app shows
     assert watch.poll() is None                                       # nothing changed: no event
     case_id = held()
     change = watch.poll()
@@ -245,8 +246,8 @@ def test_queue_event_follows_the_ready_event_while_the_core_runs(env):
     lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
     assert [line.get("event") for line in lines[:2]] == ["ready", "queue"]
     body = lines[1]["body"]
-    assert body["new"] == [] and body["removed"] == [] and body["count"] >= 1     # a fresh HOME: no trail yet
-    assert body["count"] == len(body["items"])
+    assert body["new"] == [] and body["removed"] == [] and len(body["items"]) >= 1   # a fresh HOME: no trail yet
+    assert body["count"] == 0                                      # first run is setup's business, not a case
     assert {"id": "trail:trail_missing", "kind": "trail", "key": "trail_missing", "args": {},
             "title": "Audit Trail einrichten", "lane": "status", "state": "first_run"} in body["items"]
     assert all(line.get("event") == "queue" for line in lines[1:])               # nothing changed after that

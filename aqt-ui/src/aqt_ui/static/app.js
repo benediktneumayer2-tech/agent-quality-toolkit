@@ -6,6 +6,7 @@ import { DE, GLOSSARY, NEEDS, REASONS_DE, REFUSALS_DE, STEPS_DE } from "./i18n.j
 import { initMachines, machineLine, machineName, machinesPart, onMachine, pageLoaded, relabelMachines, remoteFolderLabel,
   setupPicker, unknownBox, unknownText } from "./machines.js";
 import { MESSAGES } from "./messages.js";
+import { deskState, laneOf } from "./state.js";
 import { vis } from "./text.js";
 
 // ---- language: English by default, German on request; the choice stays in this browser ------------
@@ -446,12 +447,18 @@ function renderBack() {
   $("mark").hidden = !home;
   $("back-label").textContent = vis(backTarget() === "/changes" ? t("Changes") : t("Overview"));
 }
-// The REC lamp: green while the recorder (the trail's writer) runs, red when recording is paused.
-function renderRec() {
-  const status = S.overview && S.overview.status;
-  const state = !status || status.state === "missing" ? "off" : status.writer && status.writer.running ? "finished" : "blocked";
-  const words = state === "finished" ? t("Recording runs") : state === "blocked" ? t("Recording is paused") : t("No trail yet");
-  $("rec-led").className = `led ${state}`;
+// The one state behind the readout, the headline, the REC lamp and the status rows (state.js).
+function desk() {
+  return deskState({ overview: S.overview, problems: setupProblems(), decisions: !!(S.mode && S.mode.decisions),
+    projects: (S.projects || []).length, app: !!APP });
+}
+// The REC lamp: lit green with "Rec" while recording runs, red with "Rec off" while it does not.
+function renderRec(d) {
+  const words = t(d.rec.title);
+  const known = d.kind !== "checking";
+  $("rec-led").className = `led ${!known ? "off" : d.rec.on ? "finished" : "blocked"}`;
+  $("rec-word").textContent = vis(t(d.rec.word));
+  $("rec").classList.toggle("off", known && !d.rec.on);
   $("rec").setAttribute("title", words);
   $("rec").setAttribute("aria-label", words);
 }
@@ -459,8 +466,9 @@ function renderRec() {
 // The header's readout, the REC lamp and the read-only note under the header. A broken trail or a stopped
 // writer shows as the one notice card on the Overview and as the red REC lamp, not as banners.
 function renderTopbar() {
-  renderReadout();
-  renderRec();
+  const d = desk();
+  renderReadout(d);
+  renderRec(d);
   const ribbon = clear($("ribbon"));
   if (S.mode) {
     ribbon.hidden = S.mode.decisions;
@@ -498,21 +506,16 @@ function pillState() {
   if (status.test_mode) return { kind: "warn", text: t("Test mode is on"), fix: t("See why"), path: "/case/trail:test_mode" };
   return { kind: "pass", text: t("Everything in order") };
 }
-// The one readout of the header: how many cases need you now, "Quiet" when none, "Read-only" in a window
-// that cannot decide.
-function renderReadout() {
+// The one readout of the header, from the desk state; on a case page its place in the queue ("1 of 2").
+function renderReadout(d = desk()) {
   const box = clear($("status-pill"));
-  let led = "off";
-  let words = t("Checking…");
-  if (S.overview && S.mode && !S.mode.decisions) words = t("Read-only");
-  else if (S.overview) {
-    const n = lanes(S.overview).now.length;
-    const list = S.page === "case" ? caseQueue() : [];
-    const at = list.findIndex((x) => x.id === S.caseId);
-    led = n ? "blocked" : "off";
-    words = at >= 0 ? t("{n} of {total}", { n: at + 1, total: list.length }) : n ? tn(n, "1 needs you", "{n} need you") : t("Quiet");
-  }
-  put(box, h("span", { class: `led ${led}` }), h("span", { text: words }));
+  const list = S.overview && S.page === "case" ? caseQueue() : [];
+  const at = list.findIndex((x) => x.id === S.caseId);
+  // a label with a count is translated without it, so "Not recording · 2" needs one dictionary entry
+  const [label, more] = d.readout.split(" · ");
+  const words = at >= 0 ? t("{n} of {total}", { n: at + 1, total: list.length })
+    : `${t(label, d.readoutVars)}${more ? ` · ${d.count}` : ""}`;
+  put(box, h("span", { class: `led ${d.lit ? "blocked" : "off"}` }), h("span", { text: words }));
 }
 // Apply one setup step (aqt setup's own) and show what happened; returns the answer.
 async function applyStep(id) {
@@ -931,23 +934,10 @@ function sinceText(item) {
 }
 // ---- Overview: what needs you now, what can wait, what your agents are doing ---------------------------
 // Each queue entry belongs to one lane: now (an agent or the evidence waits for a person), later (it can
-// wait) or status (work in progress, nothing to decide). The core sends item.lane; the table is only for an
-// older core that does not.
-const LATER_KEYS = new Set(["case_warned", "case_warned_tool", "capa_candidates", "capa_overdue", "qualification_expired",
-  "qualification_expiring", "qualification_triggered", "plan_error", "review_due", "review_params", "unanchored", "test_mode",
-  "refusals", "alcoa_fail", "spooled"]);
-function laneOf(item) {
-  if (["now", "later", "status"].includes(item.lane)) return item.lane;
-  const args = item.args || {};
-  if (item.key === "gate") return args.decision === "MANUAL_VERIFY_REQUIRED" ? "now" : "status";
-  if ((item.key === "case_warned" || item.key === "case_warned_tool") && args.suspicion === "high") return "now";
-  return LATER_KEYS.has(item.key) ? "later" : "now";
-}
+// wait) or status (work in progress, nothing to decide); see laneOf in state.js.
 function lanes(data) {
   const out = { now: [], later: [], status: [] };
-  const setupOpen = data.setup && data.setup.needed;
   (data.needs || []).forEach((item, index) => {
-    if (setupOpen && item.key === "trail_missing") return;          // the setup notice says it; setup is never a case
     const lane = laneOf(item);
     // status: only changes in progress are rows; a short writer or spool pause shows as the REC lamp
     if (lane === "status" && item.key !== "gate") return;
@@ -1006,48 +996,49 @@ function laterBlock(entries) {
   return h("section", { class: "later-block" }, toggle,
     h("ul", { class: "queue later-list", id: "later-list", hidden: !S.laterOpen }, entries.map((e) => caseRow(e, "later"))));
 }
-// The one notice above everything when AQT itself needs a hand (setup unfinished, the log does not verify,
-// recording paused ...), with its single fix.
-function noticeCard() {
-  const p = pillState();
-  if (p.kind === "pass" || p.kind === "info") return null;
+// What a desk action does: its fix in place, or the page that has it.
+async function runDeskAction(action, key) {
   const can = S.mode && S.mode.decisions;
-  const fix = p.fix && (p.path || can) ? h("button", { class: "key small", type: "button", text: p.fix }) : null;
-  if (fix) fix.addEventListener("click", async () => {
-    if (p.apply && can) { fix.disabled = true; await applyStep(p.apply); fix.disabled = false; }
-    else if (p.install && can) { fix.disabled = true; await installCommand(); fix.disabled = false; }
-    else if (p.path) go(p.path);
-  });
-  return h("div", { class: `notice ${p.kind}`, role: "status" }, icon(p.kind === "fail" ? "alert-circle" : "alert-triangle"),
-    h("p", { text: p.text }), fix);
+  if (key) key.disabled = true;
+  try {
+    if (action.apply && can) await applyStep(action.apply);
+    else if (action.install && can) await installCommand();
+    else if (action.verify) { await post("/api/trail/verify"); pollVerify(); toast(t("Verifying the log…")); await refresh().catch(() => null); }
+    else if (action.path) go(action.path);
+  } finally { if (key && key.isConnected) key.disabled = false; }
 }
-// Nothing needs you: three quiet lines that say AQT is doing its job.
-function calmRows(data) {
-  const status = data.status || {};
-  const line = (kind, words, end) => h("li", {}, h("div", { class: "row" }, stateMark(kind), h("span", { class: "row-main" }, h("span", { class: "row-title", text: words })),
-    h("span", { class: "row-end" }, end ? h("span", { class: "age", text: end }) : null)));
-  const running = status.state !== "missing" && status.writer && status.writer.running;
-  const projects = (S.projects || []).length;
-  const bad = ["broken", "changed", "problems"].includes(status.state);
-  const checked = status.check && status.check.checked_at;
-  return h("ul", { class: "plate calm-rows" },
-    line(running ? "finished" : "blocked", running ? t("Recording runs") : t("Recording is paused")),
-    line(projects ? "finished" : "later", projects ? tn(projects, "1 project connected", "{n} projects connected") : t("No project connected yet")),
-    line(status.state === "intact" ? "finished" : bad ? "blocked" : "later",
-      status.state === "intact" ? t("Log intact") : bad ? t("The log does not verify") : status.verifying ? t("Checking the log…") : t("Log not checked yet"),
-      checked ? t("checked {ago}", { ago: ago(checked) }) : ""));
+// When something other than a case is the state of the desk: what is true, and the one thing to do about it.
+function deskHero(d) {
+  const vars = d.headlineVars.what ? { what: t(CHECK_WORDS[d.headlineVars.what] || d.headlineVars.what) } : {};
+  const key = d.action ? h("button", { class: "key signal wide", type: "button" }, h("span", { class: "key-words", text: t(d.action.label) }), icon("chevron-right")) : null;
+  if (key) key.addEventListener("click", () => runDeskAction(d.action, key));
+  return h("section", { class: `hero ${d.kind}`, role: "status" },
+    h("p", { class: "hero-head" }, stateMark("blocked"), h("span", { class: "sentence", text: t(d.headline, vars) })),
+    h("p", { class: "calm-sub", text: t(d.sub) }), key);
+}
+// The status rows. A row with a problem is a key that opens its fix; a row that only informs is not a key.
+function statusRows(d) {
+  return h("ul", { class: "plate calm-rows" }, d.rows.map((row) => {
+    const parts = [stateMark(row.tone), h("span", { class: "row-main" }, h("span", { class: "row-title", text: t(row.words, row.vars) })),
+      h("span", { class: "row-end" }, row.checked ? h("span", { class: "age", text: t("checked {ago}", { ago: ago(row.checked) }) }) : null,
+        row.action ? icon("chevron-right") : null)];
+    if (!row.action) return h("li", {}, h("div", { class: "row" }, parts));
+    const key = h("button", { class: "row", type: "button", "data-id": `status:${row.id}` }, parts);
+    key.addEventListener("click", () => runDeskAction(row.action, key));
+    return h("li", {}, key);
+  }));
 }
 function homeView(data) {
+  const d = desk();
   const L = lanes(data);
+  const now = L.now.filter((e) => !d.covered.includes(e.item.key));      // the headline already speaks for these
   const out = h("div", { class: "col overview" });
-  put(out, noticeCard());
-  if (L.now.length) {
+  if (d.kind === "quiet") put(out, h("div", { class: "calm" }, h("p", { class: "sentence", text: t(d.headline) }), h("p", { class: "calm-sub", text: t(d.sub) })));
+  else if (d.headline) put(out, deskHero(d));
+  if (now.length) {
     put(out, h("h2", { class: "legend", text: t("Needs you now") }),
-      h("ul", { class: "plate queue", "aria-label": t("Needs you now") }, L.now.map((e) => caseRow(e, "now"))));
-  } else {
-    put(out, h("div", { class: "calm" }, h("p", { class: "sentence", text: t("Nothing needs you.") }),
-      h("p", { class: "calm-sub", text: t("AQT speaks up as soon as an agent waits for you.") })), calmRows(data));
-  }
+      h("ul", { class: "plate queue", "aria-label": t("Needs you now") }, now.map((e) => caseRow(e, "now"))));
+  } else put(out, statusRows(d));
   if (L.later.length) put(out, laterBlock(L.later));
   if (L.status.length) put(out, h("section", { class: "group" }, h("h2", { class: "legend", text: t("In progress") }),
     h("ul", { class: "queue", "aria-label": t("In progress") }, L.status.map((e) => caseRow(e, "status")))));
@@ -1560,7 +1551,10 @@ const CASES = {
         why: t("Records wait in a spool and are filed when the writer runs again; until then the log is not complete."),
         evidence: readings([[t("Writer"), status.writer.running ? t("Running") : t("Not running"), status.writer.running ? null : "hot"], [t("Waiting records"), num(status.writer.spooled)]]),
         details: [commandsPart([down ? [t("Start the writer in a terminal:"), "aqt-trail serve"] : [t("Append the spooled records to the trail:"), "aqt-trail drain"]]), linksPart([[t("Settings"), "/settings"]])] });
-      f.decide(t("What to do"), todo(down ? fixRow("writer", t("Restart recording")) : fixRow("spool", t("File them now")), againRow(() => checkAgain())));
+      const fix = down ? fixRow("writer", t("Restart recording")) : fixRow("spool", t("File them now"));
+      const prompt = t("Please start the AQT recorder: run aqt-trail serve, keep it running, and tell me when it is up.");
+      f.decide(t("What to do"), todo(fix || (down ? agentRow(prompt) : null), againRow(() => checkAgain())));
+      if (down && !fix) f.details(promptPart(prompt));
       return;
     }
     if (code === "alcoa") {
@@ -2728,12 +2722,13 @@ async function renderSettings(main) {
   if (setup) {
     const order = { fail: 0, warn: 1, info: 2, ok: 3, skip: 4 };
     const rows = setup.checks.filter((r) => visibleCheck(r, setup.checks)).sort((a, b) => order[a.result] - order[b.result]);
-    const open = rows.filter((r) => r.result === "fail" || r.result === "warn").length;
+    const counted = setupProblems();                 // the same list as the Overview's "n settings to check"
+    const open = counted.length;
     const onFix = async (row, out) => {
       const { data: answer } = await applyStep(row.id);
       if (!answer.ok) put(clear(out), h("div", { class: "result refused", text: `${t("Not done:")} ${answer.error || (answer.check && msgOf(answer.check, "explanation")) || answer.message || ""}` }));
     };
-    const problems = rows.filter((r) => r.result === "fail" || r.result === "warn");
+    const problems = rows.filter((r) => counted.includes(r));
     const fine = rows.filter((r) => !problems.includes(r));
     put(page, section(t("Is everything running?"),
       h("p", { class: "lede" }, open ? tn(open, "1 thing needs attention. It has its fix.", "{n} things need attention. Each has its fix.") : t("Everything in order."), " ",

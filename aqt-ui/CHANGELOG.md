@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The header readout, the Overview's headline, the REC lamp, the status rows and the count now come from one state
+  (`static/state.js`). "Quiet" and "Nothing needs you" appear only while recording works, setup is done, the log is
+  not in doubt and no case waits; otherwise the Overview says what is true and offers one primary action. REC reads
+  *Rec off* in red while nothing is recorded, every row with a problem opens its fix, and a row that only informs is
+  no longer a key.
+- `aqt core --stdio`: the `count` of a `queue` event is now the number of cases in lane `now`, the number the app
+  shows; `items` still holds the whole queue.
 - Every case opens in the same four blocks: its kind, subject and age with one sentence of what happened, *Why it
   matters*, the *Evidence* in a screen, and *Your options*, each an equal key with its consequence and a line saying
   whether it can be undone. A case without a decision in the app offers *Copy for the agent* (a request to paste into

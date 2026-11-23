@@ -51,7 +51,7 @@ Everything else (trail location, evidence sink, signer registry) comes from the 
 `detail_code` and `detail_args`. The overview's `title` and `detail` are English.
 
 The stdio core polls every five seconds by default and sends a `queue` event at startup and when case
-IDs or states change. Its body has `count`, `items` (the current queue), `new` (newly appearing IDs)
+IDs or states change. Its body has `count` (the cases in lane `now`), `items` (the current queue), `new` (newly appearing IDs)
 and `removed` (an array of IDs). Each entry in `items` and `new` has `id`, `key`, `lane`, `state`,
 `title`, `kind` (the overview's `view`) and `args`. Start the core with `--lang de` for German
 queue titles or `--lang en` for the default English titles. The first event provides the full
