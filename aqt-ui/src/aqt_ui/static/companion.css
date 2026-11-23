@@ -335,3 +335,147 @@ dialog.sign-sheet::backdrop { background: var(--scrim); }
   table.list { table-layout: fixed; }
   table.list td { overflow-wrap: anywhere; }
 }
+
+/* ---- a case: kind · subject · age, one sentence, why it matters, the evidence in a screen, the options ---- */
+.case-view { padding-bottom: 8px; }
+.kind { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 24px; font-family: var(--font-legend); font-variant-caps: all-small-caps; letter-spacing: var(--legend-tracking); font-weight: 600; font-size: var(--fs-legend-sub); color: var(--text-2); }
+.case-view .sentence { margin: 6px 0 2px; }
+.case-view .sentence:focus { outline: none; }
+.case-view .sentence:focus-visible { outline: var(--focus-w) solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+.block { margin-top: 16px; }
+.block > .legend { margin-bottom: 6px; }
+.prose { margin: 0; font: var(--type-body-l); max-width: 62ch; }
+.screen {
+  background: var(--screen-face);
+  border: var(--screen-rim-w) solid var(--screen-rim);
+  border-radius: var(--radius-m);
+  box-shadow: var(--screen-shadow);
+  padding: 12px 12px 10px;
+  color: var(--text-1);
+  min-width: 0;
+}
+.readings { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 14px; align-items: baseline; margin: 0; }
+.readings dt { font-family: var(--font-legend); font-variant-caps: all-small-caps; letter-spacing: var(--legend-tracking); font-weight: 600; font-size: var(--fs-legend-sub); color: var(--text-2); }
+.readings dd { margin: 0; font: 400 var(--fs-mono)/1.4 var(--font-mono); font-feature-settings: "tnum"; color: var(--text-1); overflow-wrap: anywhere; min-width: 0; }
+.readings dd.mono, .readings dd code { color: var(--screen-code); }
+.found-line { display: block; }
+.found-line + .found-line { margin-top: 4px; }
+.marked { background: var(--attention-bg); color: var(--attention-text); box-shadow: 0 0 0 1px var(--attention-border); border-radius: 2px; padding: 0 2px; }
+.hot { color: var(--err); }
+.screen-note { margin: 10px 0 0; font: var(--type-body-s); color: var(--text-1); overflow-wrap: anywhere; }
+.screen-list { margin: 10px 0 0; padding-left: 18px; font: var(--type-body-s); color: var(--text-1); }
+.screen-list li + li { margin-top: 3px; }
+.screen a { color: var(--accent); }
+.screen pre.spec, .screen pre.text {
+  margin: 10px 0 0; max-height: 320px; overflow: auto; padding: 10px 12px; white-space: pre-wrap; word-break: break-word;
+  font: 400 calc(12.5px * var(--density))/1.5 var(--font-mono); color: var(--screen-code);
+  background: var(--screen-sunk); border: 1px solid var(--screen-line); border-radius: var(--radius-s); border-top-width: 1px;
+}
+.screen pre.text mark { background: var(--screen-attention-bg); color: var(--screen-attention-text); box-shadow: inset 0 -2px 0 var(--screen-attention-border); }
+.screen .insp-section { padding: 10px 0 0; }
+.screen .insp-section h3 { display: none; }
+.screen .untrusted { margin: 0; font: var(--type-body-s); color: var(--warn); }
+.screen .pager { padding: 8px 0 0; }
+.screen-keys { display: flex; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.skey {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 12px 0 9px;
+  border-radius: var(--radius-s); border: 1px solid var(--rule-strong); box-shadow: 0 1px 0 var(--screen-rim);
+  background: linear-gradient(color-mix(in srgb, var(--screen-text) 10%, var(--screen-raised)) 0 1px, var(--screen-raised) 1px);
+  color: var(--text-1); cursor: pointer;
+  font-family: var(--font-legend); font-variant-caps: all-small-caps; letter-spacing: var(--legend-tracking); font-weight: 600; font-size: var(--fs-legend-sub);
+}
+.skey .ic { width: var(--icon-s); height: var(--icon-s); color: var(--text-2); }
+.skey.icon { width: 30px; padding: 0; justify-content: center; margin-left: auto; }
+.skey:focus-visible { outline: var(--focus-w) solid var(--accent); outline-offset: 2px; }
+
+/* the options: equal raised keys in one module, each with its consequence and whether it can be undone */
+.decision.bare { margin: 0; padding: 0; background: none; border: 0; box-shadow: none; }
+.module { background: var(--module, var(--surface-1)); border: 1px solid var(--border); border-radius: var(--radius-m); padding: 12px; }
+.decision:not(.bare) .module { background: none; border: 0; padding: 0; }
+.option + .option { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); box-shadow: inset 0 1px 0 var(--hilite); }
+.key.wide { width: 100%; justify-content: flex-start; padding: 0 14px; white-space: normal; text-align: left; min-height: var(--row); height: auto; }
+.key-words { overflow-wrap: anywhere; }
+.key.wide .key-words { flex: 1 1 auto; }
+.conseq { margin: 10px 0 0; font: 400 calc(14px * var(--density))/1.42 var(--font-ui); color: var(--text-1); }
+.rev { display: flex; gap: 6px; align-items: flex-start; margin: 5px 0 0; font: var(--type-body-s); color: var(--text-2); }
+.rev .ic { width: var(--icon-s); height: var(--icon-s); margin-top: 1px; }
+.blocked-line { margin: 8px 0 0; font: 500 var(--fs-body-s)/1.4 var(--font-ui); color: var(--warn); }
+.decide > * + * { margin-top: 10px; }
+.after { display: flex; gap: 18px; padding: 12px 0 4px; }
+.after .tbtn { margin: 0 -8px; }
+.case-details { padding: 4px 0 20px; }
+.case-details[hidden] { display: none; }
+.case-details .insp-section { padding: 12px 0; border-top: 1px solid var(--border); }
+.detail-part { padding: 12px 0; border-top: 1px solid var(--border); }
+.detail-part h3, .case-details .insp-section h3 { margin: 0 0 8px; font-family: var(--font-legend); font-variant-caps: all-small-caps; letter-spacing: var(--legend-tracking); font-weight: 600; font-size: var(--fs-legend-sub); color: var(--text-2); }
+.detail-part pre.text.plain { margin: 0; white-space: pre-wrap; border: 1px solid var(--screen-rim); border-top-width: 1px; border-radius: var(--radius-s); max-height: 260px; overflow: auto; }
+.detail-links { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 12px 0 0; margin: 0; border-top: 1px solid var(--border); }
+.detail-links a, .case-details a { color: var(--accent); }
+.case-details dl.kv { grid-template-columns: 110px minmax(0, 1fr); }
+
+/* after a decision: what was recorded, then one signal key */
+.recorded { max-width: none; margin: 0; padding: 12px; background: var(--module, var(--surface-1)); border: 1px solid var(--border); border-left: 1px solid var(--border); border-radius: var(--radius-m); }
+.recorded-title { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font: 600 var(--fs-title-m)/1.3 var(--font-ui); }
+.recorded .screen { margin-bottom: 4px; }
+.recorded .key.signal { margin-top: 14px; }
+
+/* the sign pad: a sheet from the bottom, the same for every signature */
+dialog.sign-pad {
+  margin: auto auto 0; width: 100%; max-width: var(--column-w); max-height: calc(100vh - 24px); overflow-y: auto;
+  padding: 16px var(--gutter) 14px;
+  color: var(--text-1); background: var(--surface-1);
+  border: 1px solid var(--border); border-bottom: 0; border-radius: var(--radius-l) var(--radius-l) 0 0;
+  box-shadow: var(--elev-modal);
+  animation: pad-in var(--dur-reveal) var(--ease-out-cubic);
+}
+dialog.sign-pad::backdrop { background: var(--scrim); }
+@keyframes pad-in { from { transform: translateY(28px); opacity: .6; } }
+.pad-title { margin: 0; font: var(--type-dialog-title); letter-spacing: -.1px; }
+.signs { margin-top: 12px; padding: 10px 12px 11px; }
+.signs .legend { min-height: 0; margin: 0 0 6px; }
+.signs .legend::after { display: none; }
+.signs-what { margin: 0; font: var(--type-body-m); color: var(--text-1); overflow-wrap: anywhere; }
+.signs .subject { margin: 4px 0 0; font: 400 calc(12.5px * var(--density))/1.4 var(--font-mono); color: var(--screen-code-accent); overflow-wrap: anywhere; }
+.sign-pad > .rev { margin-top: 8px; }
+.signer { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: center; margin-top: 14px; }
+.signer .ic { color: var(--text-2); }
+.signer .who { margin: 0; font: var(--type-body-m); }
+.signer .who b { font-weight: 600; }
+.signer code { display: block; font-size: calc(12.5px * var(--density)); color: var(--text-2); }
+.sign-pad .field { display: block; margin-top: 14px; }
+.sign-pad .field > .legend { display: block; min-height: 0; margin-bottom: 6px; }
+.sign-pad .field > .legend::after { display: none; }
+.sign-pad .hint { display: block; margin-top: 5px; font: var(--type-body-s); color: var(--text-2); }
+.sign-pad .well, .sign-pad select { display: block; width: 100%; min-height: var(--row); padding: 9px 12px; font: var(--type-body-m); resize: vertical; }
+.sign-pad textarea.well { min-height: 64px; line-height: 1.4; }
+.pass { position: relative; display: block; }
+.pass .well { padding-right: 46px; }
+.pass .eye { position: absolute; right: 4px; top: 4px; width: var(--hit); height: var(--hit); display: grid; place-items: center; border: 0; border-radius: var(--radius-s); background: none; color: var(--text-2); cursor: pointer; }
+.pass .eye:hover { background: var(--icon-hover); color: var(--text-1); }
+.pass .eye:focus-visible { outline: var(--focus-w) solid var(--accent); outline-offset: -2px; }
+.sign-pad .field-message { margin-top: 6px; }
+.sign-pad .what-signed { margin-top: 10px; }
+.sign-pad .what-signed > summary { list-style: none; display: inline-flex; margin: 0 -8px; }
+.sign-pad .what-signed > summary::-webkit-details-marker { display: none; }
+.sign-pad .what-signed[open] > summary .ic { transform: rotate(90deg); }
+.sign-pad .manifest { font-size: var(--fs-body-s); }
+.pad-actions {
+  position: sticky; bottom: -14px; display: flex; align-items: center; gap: 16px;
+  margin: 14px calc(-1 * var(--gutter)) -14px; padding: 12px var(--gutter) 14px;
+  background: var(--surface-1); border-top: 1px solid var(--border); box-shadow: inset 0 1px 0 var(--hilite);
+}
+.pad-actions .key.signal { flex: 1 1 auto; white-space: normal; min-height: var(--row); height: auto; padding: 6px 14px; }
+.sign-pad .result { margin-top: 10px; }
+
+/* a short note that confirms an act (Copied …): inverted, at the foot of the window */
+.toast {
+  position: fixed; z-index: 60; left: 50%; bottom: 16px; transform: translate(-50%, 12px);
+  width: max-content; max-width: calc(100vw - 2 * var(--gutter)); padding: 10px 14px;
+  border-radius: var(--radius-m); background: var(--text-1); color: var(--surface-1); box-shadow: var(--elev-float);
+  font: 500 var(--fs-body-s)/1.4 var(--font-ui); opacity: 0; pointer-events: none;
+  transition: opacity var(--dur-fast), transform var(--dur-fast);
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.copy-buffer { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
+@media (prefers-reduced-motion: reduce) { dialog.sign-pad { animation: none; } .toast { transition: none; } }
+.overview .row-title .subject { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Every case opens in the same four blocks: its kind, subject and age with one sentence of what happened, *Why it
+  matters*, the *Evidence* in a screen, and *Your options*, each an equal key with its consequence and a line saying
+  whether it can be undone. A case without a decision in the app offers *Copy for the agent* (a request to paste into
+  the agent's session; nothing is recorded) and *Check again*; terminal commands, IDs and hashes sit under *Details*.
+  Held content is *handed over*, plans and actions are *approved*, a finished change is *released*; handing over a
+  held page still needs the whole page on screen first. On open the case title has the focus, so Enter and Space do
+  nothing, and a read-only window explains itself where the options would be.
+- Every signature goes through one sign pad, a sheet from the bottom: what you sign, who signs, the reason, the
+  passphrase (with show and hide), *What exactly is signed?* and one *Sign* key. A wrong passphrase keeps the pad open.
+  After signing, a *Recorded* module shows the record and offers the next case, or *Hide* (back to the Overview in a
+  browser).
+- The Overview takes each case's lane from the core (`lane`), names rows by kind and subject, and opens a change in
+  progress on its change page.
 - The page is the AQT companion's Instrument shell: one header (back key or the AQT mark, one status readout,
   a REC lamp that is green while the trail's writer runs, and *More*), one fluid column of at most 760 px, no rail,
   no inspector column and no top-level tabs. The colouring follows the system (Studio grey or Night shift) or is

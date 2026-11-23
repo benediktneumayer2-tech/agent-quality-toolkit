@@ -2,7 +2,8 @@
    re-themed for the companion. The old palette names are mapped onto the Instrument tokens (tokens.css), so
    every view follows the chosen colouring; companion.css draws the shell, the Overview and the shared keys.
    Colour stays reserved for meaning: red stops, green passes, amber asks for a look. */
-:root, [data-theme] {
+/* .au-screen too: inside a screen the old names follow the screen palette */
+:root, [data-theme], .au-screen {
   --canvas: var(--bg);                /* page backdrop: the device body */
   --paper: var(--bg);                 /* work surfaces sit on the body */
   --paper-2: var(--surface-3);        /* inset blocks: stored records, untrusted text (a well) */
