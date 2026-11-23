@@ -9,6 +9,7 @@ fn main() {
         "window_state",
         "set_window_mode",
         "set_keep_on_top",
+        "hide_window",
         "pick_folder",
         "machines",
         "updates",

@@ -237,6 +237,7 @@ fn main() {
             window::window_state,
             window::set_window_mode,
             window::set_keep_on_top,
+            window::hide_window,
             pick_folder,
             machines::machines,
             updates::updates

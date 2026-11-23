@@ -808,7 +808,8 @@ function signSheet({ action, subject, signers, submit, note }) {
         sign.disabled = false;
       }
     });
-    pass.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); sign.click(); } });
+    // A signature is never a side effect of a key in the passphrase field: the signer moves to the button.
+    pass.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });
     cancel.addEventListener("click", () => finish(null));
     dlg.addEventListener("cancel", (event) => { event.preventDefault(); finish(null); });
     document.body.appendChild(dlg);

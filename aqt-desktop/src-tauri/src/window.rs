@@ -315,6 +315,12 @@ pub fn set_window_mode(window: WebviewWindow, mode: WindowMode) -> Result<(), St
     Ok(())
 }
 
+/// The page's Hide: to the tray, or minimised where there is none.
+#[tauri::command]
+pub fn hide_window(window: WebviewWindow) {
+    desktop::hide_or_minimize(&window);
+}
+
 #[tauri::command]
 pub fn set_keep_on_top(window: WebviewWindow, on: bool) -> Result<(), String> {
     let app = window.app_handle();
