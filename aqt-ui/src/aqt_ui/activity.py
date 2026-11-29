@@ -181,8 +181,9 @@ class SessionLog:
         what = ("tracer-lost" if state == "lost" else "stopped" if reason == "stopped" else "ended")
         self.emit("session", t=ended, what=what, detail_code=reason, detail_args={})
         rows, digest = self.read(sync=True)
+        observed = "none" if session.get("observed") == "none" else observation(coverage)
         session.update(state=state, ended=ended, end_reason=reason, coverage=coverage,
-                       observed=observation(coverage), counts=self.counts(rows), log_hash=digest)
+                       observed=observed, counts=self.counts(rows), log_hash=digest)
         self.save(session)
         self.anchor("ended", session, start_record=start_record)
 
@@ -222,7 +223,8 @@ class SessionLog:
                     fields = {"ended_by": "box"} if row.get("detached") else {}
                     self.update(seq, ended=ended, **fields)
             try:
-                self.finish("lost", "tracer_lost", ended, dict.fromkeys(COVERAGE, "off"))
+                state, reason = interrupted(self.metadata())
+                self.finish(state, reason, ended, dict.fromkeys(COVERAGE, "off"))
             finally:
                 self.clear_runtime()
 
@@ -244,8 +246,9 @@ class SessionLog:
             current = self.metadata()
             if current["state"] != "running":
                 return current
-            session.update(state="lost", ended=stamp(self.events.stat().st_mtime), end_reason="tracer_lost",
-                           coverage=dict.fromkeys(COVERAGE, "off"), observed="partial")
+            state, reason = interrupted(session)
+            session.update(state=state, ended=stamp(self.events.stat().st_mtime), end_reason=reason,
+                           coverage=dict.fromkeys(COVERAGE, "off"), observed="none" if state == "ended" else "partial")
         return session
 
     def page(self, query: dict) -> dict:
@@ -260,6 +263,10 @@ class SessionLog:
         events = [row for seq, row in self.read()[0].items()
                   if seq > after and not row.get("reverted") and (source is None or row["source"] == source)]
         return {"events": events[:limit], "next": events[limit - 1]["seq"] if len(events) > limit else None}
+
+
+def interrupted(session: dict) -> tuple[str, str]:
+    return ("ended", "launcher_closed") if session.get("observed") == "none" else ("lost", "tracer_lost")
 
 
 def observation(coverage: dict) -> str:
@@ -325,17 +332,18 @@ class Sessions:
     def states(self, *, repair: bool) -> dict[str, str]:
         states = {}
         for log in self._logs():
-            state = log.metadata()["state"]
+            session = log.metadata()
+            state = session["state"]
             if state == "running" and not log.launcher_alive():
                 if repair:
                     log.recover()
                 state = log.metadata()["state"]
                 if state == "running":
-                    state = "lost"
+                    state, _ = interrupted(session)
             states[log.directory.name] = state
         return states
 
-    def start(self, project, harness, connected) -> str:
+    def start(self, project, harness, connected, *, observe: bool = True) -> str:
         if not platform.IS_LINUX:
             raise ActivityProblem("activity_linux", 501)
         if harness not in ("claude", "codex"):
@@ -349,12 +357,13 @@ class Sessions:
             raise ActivityProblem("activity_project", 400) from None
         if selected not in configured or not selected.is_dir():
             raise ActivityProblem("activity_project", 400)
-        from .box_setup import box_status
-        if not box_status()["available"]:
-            raise ActivityProblem("activity_box_unavailable")
         try:
             from .activity_box import check_tools, harness_path
-            check_tools()
+            if observe:
+                from .box_setup import box_status
+                if not box_status()["available"]:
+                    raise ActivityProblem("activity_box_unavailable")
+                check_tools()
         except ImportError:
             raise ActivityProblem("activity_egress") from None
         harness_path(harness)
@@ -366,6 +375,8 @@ class Sessions:
         image = os.environ.get("APPIMAGE") if getattr(sys, "frozen", False) else None
         command = [image, "--cli"] if image else [sys.executable]
         command += ["-m", "aqt_ui.activity_box", session, str(selected), harness]
+        if not observe:
+            command.append("--unobserved")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(control_address(session, startup=True))
             listener.listen(1)

@@ -111,33 +111,41 @@ def recorder_completed() -> bool:
     return "recorder" in (_saved_steps() or ())
 
 
-def wizard_state(practice_done: Callable[[], bool]) -> dict:
+def wizard_state(practice_progress: Callable[[], tuple[str | None, bool]], *, connected: bool) -> dict:
     done = _saved_steps()
     if done is None:
         existing = state()
         done = list(WIZARD_STEPS) if not existing["needed"] else ["cover"] if existing["trail"] else []
     if done == ["cover", "recorder"] and state()["signer"]:
         done.append("you")
-    if done == ["cover", "recorder", "you", "project"] and practice_done():
-        done.append("try")
+    if done == ["cover", "recorder", "you"] and connected:
+        done.append("project")
+    case_id = None
+    if done == ["cover", "recorder", "you", "project"]:
+        case_id, signed = practice_progress()
+        if signed:
+            done.append("try")
     step = next((name for name in WIZARD_STEPS if name not in done), "done")
-    return {"step": step, "done": done, "resume": step not in ("cover", "done")}
+    return {"step": step, "done": done, "resume": step not in ("cover", "done"),
+            **({"practice_case": case_id} if step == "try" and case_id else {})}
 
 
-def wizard_complete(step, practice_done: Callable[[], bool]) -> dict:
-    """Record a completed screen. Signing a key or a practice case is enough for those two screens."""
+def wizard_complete(step, practice_progress: Callable[[], tuple[str | None, bool]], *,
+                    connected: bool, skip: bool = False) -> dict:
+    """Record a completed screen or an explicit choice to skip practice before opening a case."""
     with WIZARD_LOCK:
-        current = wizard_state(practice_done)
+        current = wizard_state(practice_progress, connected=connected)
         if step in current["done"]:
             return current
-        if step != current["step"] or step not in ("cover", "recorder", "project", "tray"):
+        may_skip_practice = step == "try" and skip and not current.get("practice_case")
+        if step != current["step"] or not (step in ("cover", "recorder", "project", "tray") or may_skip_practice):
             raise Stale(Text("ui.setup.continue_current", "Return to setup and finish the current step."))
         if step == "recorder":
             checks, _ = _cli()
             if not checks._writer_head(checks._trail(), timeout=0.3):
                 raise Stale(Text("ui.setup.start_recorder", "Choose Continue to set up the recorder first."))
         replace_text(_wizard_path(), json.dumps([*current["done"], step]) + "\n")
-        return wizard_state(practice_done)
+        return wizard_state(practice_progress, connected=connected)
 
 
 def command_info() -> dict:

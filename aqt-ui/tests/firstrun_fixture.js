@@ -20,14 +20,17 @@
   // a preset step: everything before it is in place
   const at = ORDER.indexOf(FR.at);
   if (at > 0) FR.done.push("cover");
-  if (at > 1) Object.assign(FR, { trail: true, writer: true });
+  if (at > 1) {
+    Object.assign(FR, { trail: true, writer: true });
+    FR.done.push("recorder");
+  }
   if (at > 2) FR.signer = FR.signer || "human:test-person";
   if (at > 3 && !FR.projects.length) Object.assign(FR, { projects: [FR.folder], command: true });
   if (at > 4) FR.practiceSigned = true;
   if (at > 5) FR.done.push("tray");
 
   function facts() {
-    return { cover: FR.done.includes("cover") || FR.trail, recorder: FR.writer, you: !!FR.signer,
+    return { cover: FR.done.includes("cover") || FR.trail, recorder: FR.done.includes("recorder"), you: !!FR.signer,
       project: FR.projects.length > 0 || FR.done.includes("project"), try: FR.practiceSigned || FR.done.includes("try"), tray: FR.done.includes("tray") };
   }
   function setupState() {
@@ -107,7 +110,16 @@
       case "GET /api/setup": return ok({ needed: !(FR.trail && FR.signer), trail: FR.trail, signer: !!FR.signer, signers: FR.signer ? [FR.signer] : [],
         passphrase_min: 12, checks: checks(), command: { on_path: FR.command ? "~/.local/bin/aqt" : null } });
       case "GET /api/setup/state": return ok(setupState());
-      case "POST /api/setup/state": if (body && ORDER.includes(body.done) && !FR.done.includes(body.done)) FR.done.push(body.done); return ok({ ok: true, ...setupState() });
+      case "POST /api/setup/state": {
+        const step = body?.step;
+        const state = setupState();
+        if (state.done.includes(step)) return ok(state);
+        if (step !== state.step || !["cover", "recorder", "project", "tray"].includes(step) && !(step === "try" && body.skip)) {
+          return refused(409, "", "Return to setup and finish the current step.");
+        }
+        FR.done.push(step);
+        return ok(setupState());
+      }
       case "GET /api/setup/signer-id": {
         const raw = q.get("id") || (q.get("name") || "").toLowerCase().normalize("NFKD").replace(/[^\w\s.-]/g, "").trim().replace(/\s+/g, "-");
         const id = raw ? `human:${raw.replace(/^human:/, "")}` : "";
@@ -133,12 +145,16 @@
         checks: [{ id: "project", result: FR.git ? "ok" : "warn", can_apply: false, fix: "git init" }, { id: "claude.hooks", result: "ok" }, { id: "ui.project", result: "ok" }] })),
         config: "~/.config/aqt/ui.toml", can_disconnect: false });
       case "GET /api/projects/preview": return ok(preview(q.get("path") || ""));
-      case "POST /api/projects/git-init": FR.git = true; return ok({ ok: true });
+      case "POST /api/projects/git-init":
+        if (!FR.projects.includes(body.project)) return refused(400, "", "Choose a connected project folder.");
+        FR.git = true;
+        return ok({ ok: true });
       case "POST /api/projects/connect":
         if (!FR.projects.includes(body.path)) FR.projects.push(body.path);
         return ok({ ok: true, root: body.path, errors: {}, done: body.items, backups: 1, backup_dir: "~/.local/state/aqt/backups/demo-shop", checks: [] });
       case "GET /api/setup/box": return ok(FR.box);
       case "POST /api/setup/box/fix":
+        if (body.allow !== true) return ok({ ok: false, reason_code: "permission_required" });
         if (FR.boxFix === "ok") { FR.box = { available: true, reason_code: "", fix: "none" }; return ok({ ok: true }); }
         return ok({ ok: false, reason_code: "admin_declined", message: "The password dialog was closed." });
       case "POST /api/sessions":

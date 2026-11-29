@@ -250,7 +250,8 @@ class Core:
         if route == ("POST", "sessions"):
             def start(body):
                 self.reload_config()
-                return {"id": self.activity.start(body.get("project"), body.get("harness"), self.config.projects)}
+                return {"id": self.activity.start(body.get("project"), body.get("harness"), self.config.projects,
+                                                  observe=body.get("observe") is not False)}
             return self._session_change(req, start)
         if req.method == "POST" and len(parts) == 3 and parts[0] == "sessions" and parts[2] == "stop":
             return self._session_change(req, lambda _body: self.activity.stop(parts[1]))
@@ -289,7 +290,7 @@ class Core:
             return Response(200, self.quarantine().cases(query.get("state")))
         if len(route) == 3 and route[:2] == ("GET", "quarantine"):
             page = query.get("page") or "0"
-            return Response(200, self.quarantine().case(route[2], full=query.get("full") == "1",
+            return Response(200, self.quarantine().case(unquote(route[2]), full=query.get("full") == "1",
                                                         page=int(page) if page.isdigit() else 0, shown=req.shown))
         if len(route) == 4 and route[:3] == ("POST", "quarantine", "sources") and route[3] in ("trust", "revoke"):
             return self._decide(req, lambda body, check: self.quarantine().trust(
@@ -299,7 +300,7 @@ class Core:
                 shown_record=str(body.get("record") or "") or None))
         if len(route) == 4 and route[:2] == ("POST", "quarantine") and route[3] in ("release", "threat"):
             return self._decide(req, lambda body, check: self.quarantine().decide(
-                route[2], route[3], reason=str(body.get("reason") or ""), passphrase=req.secret or "",
+                unquote(route[2]), route[3], reason=str(body.get("reason") or ""), passphrase=req.secret or "",
                 shown_sha256=str(body.get("content_sha256") or ""), signer_id=body.get("signer_id"),
                 human_check=check, overrule_threat=bool(body.get("overrule_threat")), shown=req.shown))
         if route == ("GET", "changes"):
@@ -382,9 +383,14 @@ class Core:
         if route == ("GET", "setup"):
             return Response(200, setup.status())
         if route == ("GET", "setup", "state"):
-            return Response(200, setup.wizard_state(self._practice_done))
+            self.reload_config()
+            return Response(200, setup.wizard_state(self._practice_progress, connected=bool(self.config.projects)))
         if route == ("POST", "setup", "state"):
-            return self._setup_step(req, lambda body: setup.wizard_complete(body.get("step"), self._practice_done))
+            def complete(body):
+                self.reload_config()
+                return setup.wizard_complete(body.get("step", body.get("done")), self._practice_progress,
+                                             connected=bool(self.config.projects), skip=body.get("skip") is True)
+            return self._setup_step(req, complete)
         if route == ("POST", "setup", "practice"):
             return self._setup_step(req, lambda _body: self.quarantine().practice())
         if route in (("GET", "setup", "box"), ("POST", "setup", "box", "fix")):
@@ -450,8 +456,8 @@ class Core:
             return self._setup_step(req, _authorize_autostart)
         return problem(404, "not found")
 
-    def _practice_done(self) -> bool:
-        return self.quarantine().practice_done()
+    def _practice_progress(self) -> tuple[str | None, bool]:
+        return self.quarantine().practice_progress()
 
     def reload_config(self) -> None:
         """Read ui.toml again (the Projects area and project init change it); keep the old one if it is broken."""

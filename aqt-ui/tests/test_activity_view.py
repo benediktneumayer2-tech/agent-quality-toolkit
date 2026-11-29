@@ -105,7 +105,7 @@ def test_partly_observed_names_what_each_incomplete_source_misses():
 def test_not_observed_is_the_agents_own_account_and_not_shown_is_always_there():
     words = act("[null, {observed: 'none'}, {observed: 'full', coverage: {programs: 'all', connections: 'all', files: 'all'}}].map(m.observedWords)")
     assert words[0]["level"] == words[1]["level"] == "none"
-    assert words[1]["title"] == "Not observed. Started outside AQT. This is the agent's own account."
+    assert words[1]["title"] == "Not observed. This is the agent's own account."
     assert words[1]["lamps"] == [] and words[1]["byAqt"] is None and words[1]["network"] is None
     for w in words:
         assert w["notShown"] == ("Not shown: what it read, what happens on other computers and services, "

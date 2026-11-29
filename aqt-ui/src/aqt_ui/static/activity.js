@@ -8,7 +8,7 @@ export const WORDS = {
   stampFull: "Fully observed", stampPartial: "Partly observed", stampNone: "Not observed", until: "until {time}",
   titleFull: "Observed by AQT, not reported by the agent.",
   titlePartial: "Partly observed by AQT, not reported by the agent.",
-  titleNone: "Not observed. Started outside AQT. This is the agent's own account.",
+  titleNone: "Not observed. This is the agent's own account.",
   whatFull: "This view shows every program the session started and every connection it opened outside the box.",
   whatFiles: "This view shows every file that differs from the start in the folders the agent could write to.",
   whatPartial: "Only the sources whose lamp says all were recorded completely.",
@@ -110,6 +110,7 @@ function span(from, to) { const a = ms(from), b = ms(to); return a === null || b
 // Why a session ended, in words; an unknown reason comes back as null and the page shows it as it came.
 const REASONS = {
   harness_exited: W.reason_harness, stopped: W.reason_you, aqt_quit: W.reason_aqt, tracer_lost: W.reason_tracer,
+  launcher_closed: "The session launcher closed.",
   "harness exited": W.reason_harness, "stopped by you": W.reason_you, "AQT quit": W.reason_aqt, "tracer lost": W.reason_tracer,
   "launcher lost": W.reason_tracer, "network recorder lost": W.network_recorder_lost,
 };

@@ -195,9 +195,10 @@ def build(app) -> dict:
             cases = app.quarantine().cases()
             for case in cases["cases"]:
                 if case.get("practice") and case["state"] == "held":
-                    needs.append(item("high", "quarantine", "Practice case", ref=case["case_id"],
-                                      code=case["state"], key="case_practice", page=f"quarantine:{case['case_id']}",
-                                      since=case["opened"], lane="now", state="held", case=case["case_id"]))
+                    entry = item("high", "quarantine", "Practice case", ref=case["case_id"],
+                                 code=case["state"], key="case_practice", page=f"quarantine:{case['case_id']}",
+                                 since=case["opened"], lane="now", state="held", case=case["case_id"])
+                    needs.append({**entry, "practice": True})
                     counts["quarantine"] += 1
                     continue
                 if case["state"] in ("held", "warned"):
@@ -297,7 +298,7 @@ def build(app) -> dict:
     activity = getattr(app, "activity", None)
     if activity is not None:
         for session in activity.list():
-            if session["state"] == "lost":
+            if session["state"] == "lost" and session.get("observed") != "none":
                 needs.append(item("high", "activity", "Observation interrupted",
                                   "Open Activity to see where observation stopped.",
                                   code="observation_interrupted", page=f"activity:{session['id']}",

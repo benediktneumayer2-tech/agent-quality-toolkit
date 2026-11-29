@@ -198,7 +198,7 @@ fn autostart_write(checked: Value, apply: impl FnOnce(bool) -> Result<(), String
 }
 
 /// The app's own settings and what it set up in the system, for the page's Settings. `change` may set
-/// `close_to_tray` and `autostart` (true or false), ask for `aqt_command: true` (macOS's
+/// `close_to_tray`, `autostart` and `notifications`, ask for `aqt_command: true` (macOS's
 /// `/usr/local/bin/aqt`) or `links: true` (register `aqt://` for the AppImage),
 /// and set the page's language and whether to send a daily digest. On Linux, the guarded core setup
 /// handles the AppImage's command. Async, so that the D-Bus
@@ -221,6 +221,9 @@ pub async fn desktop_settings(app: AppHandle, machines: State<'_, Machines>, cha
             return Err(answer["body"]["message"].as_str().unwrap_or("start at login failed").into());
         }
     }
+    if let Some(on) = change["notifications"].as_bool() {
+        notify::set_enabled(&app, on)?;
+    }
     #[cfg(target_os = "macos")]
     if change.get("aqt_command") == Some(&Value::Bool(true)) {
         install_command(&app)?;
@@ -236,6 +239,7 @@ pub async fn desktop_settings(app: AppHandle, machines: State<'_, Machines>, cha
     Ok(json!({
         "close_to_tray": close_to_tray(&app),
         "tray": tray::has_tray(),
+        "notifications": notify::enabled(&app),
         "later_digest": settings(&app)["later_digest"].as_bool().unwrap_or(false),
         "autostart": app.autolaunch().is_enabled().unwrap_or(false),
         "appimage": appimage,

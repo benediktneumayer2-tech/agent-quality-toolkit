@@ -113,9 +113,12 @@ def private_session(args):
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
         "HTTPS_PROXY": "http://127.0.0.1:1", "HTTP_PROXY": "http://127.0.0.1:1",
     }
+    # The app, writer and synthetic human signer share a process tree inside the test session.
+    sandbox = ["bwrap", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/",
+               "--bind", str(work), str(work), "--proc", "/proc", "--dev-bind", "/dev", "/dev"]
     return subprocess.call(["dbus-run-session", f"--config-file={bus}", "--",
                             "xvfb-run", "-a", "-n", "180", "-s", "-screen 0 1280x800x24 -nolisten tcp",
-                            sys.executable, str(HERE), "--app", str(args.app.resolve()),
+                            *sandbox, sys.executable, str(HERE), "--app", str(args.app.resolve()),
                             "--python", str(args.python.absolute()), "--inside", str(work)],
                            cwd=work, env=isolated(work / "session", env))
 
@@ -361,10 +364,7 @@ def run_tests(app, python, work):
             watcher.item = None
             log = run / "desktop.log"
             with log.open("w") as output:
-                # The app sees the process tree of this fixture session. Keep the real core's guard enabled.
-                sandbox = ["bwrap", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/",
-                           "--bind", str(work), str(work), "--proc", "/proc", "--dev-bind", "/dev", "/dev"]
-                proc = start([*sandbox, str(app), *args], output=output)
+                proc = start([str(app), *args], output=output)
             return proc, log
 
         return command, start, launch, writer

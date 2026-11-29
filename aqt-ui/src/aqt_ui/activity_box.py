@@ -1,4 +1,4 @@
-"""Terminal entry point for a Linux observed session, independent of the core."""
+"""Terminal entry point for a Linux session, independent of the core."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from aqt_egress.netns import PROXY_PORT, open_listeners, system_tool
 from aqt_evidence import platform, state_dir
 
 from .activity import (COVERAGE, SESSION_ID, ActivityProblem, SessionLog, _dump, _write_private,
-                       control_address, folder, local_peer, observation, words)
+                       control_address, folder, local_peer, observation, system_env, words)
 from .activity_events import GATE_NAME, TRACE_CALLS, Programs, file_changes, manifest, stamp
 from .activity_hooks import bind_commands, serve_hooks
 from .box_setup import box_path
@@ -544,9 +544,33 @@ def run(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, ex
             log.clear_runtime()
 
 
+def run_unobserved(log: SessionLog, project: Path, harness: str, sock: socket.socket) -> int:
+    with log.claim() as claimed, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        if not claimed or log.header.exists():
+            raise ActivityProblem("activity_start")
+        control = Control(log.directory.name, listener, sock)
+        coverage = dict.fromkeys(COVERAGE, "off")
+        command = [str(harness_path(harness))]
+        with subprocess.Popen(command, cwd=project, env=system_env()) as agent:
+            control.process = agent
+            try:
+                start_record = log.start({"id": log.directory.name, "project": str(project), "harness": harness,
+                                          "started": stamp(), "ended": None, "state": "running", "observed": "none",
+                                          "coverage": coverage, "counts": dict.fromkeys(COVERAGE, 0),
+                                          "end_reason": None})
+                control.reply(ready=True)
+                result = agent.wait()
+            finally:
+                if agent.poll() is None:
+                    agent.kill()
+            reason = "stopped" if control.stopped_at is not None else "harness_exited"
+            log.finish("ended", reason, stamp(), coverage, start_record=start_record)
+            return result
+
+
 def main() -> int:
-    session, project, harness = sys.argv[1:]
-    if not SESSION_ID.fullmatch(session) or harness not in ("claude", "codex"):
+    session, project, harness, *options = sys.argv[1:]
+    if not SESSION_ID.fullmatch(session) or harness not in ("claude", "codex") or options not in ([], ["--unobserved"]):
         return 2
     signal.signal(signal.SIGINT, lambda *_: None)     # leave Ctrl-C for the command in the terminal
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -555,7 +579,8 @@ def main() -> int:
             return 2
         log = SessionLog(folder() / session)
         try:
-            return run(log, Path(project).resolve(), harness, sock)
+            launch = run_unobserved if options else run
+            return launch(log, Path(project).resolve(), harness, sock)
         except Exception as error:
             code = error.code if isinstance(error, ActivityProblem) else "activity_start"
             try:

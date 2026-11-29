@@ -150,6 +150,10 @@ enum Notice {
 }
 
 impl Notice {
+    fn practice(&self) -> bool {
+        matches!(self, Self::Case(case) if case.key == "case_practice")
+    }
+
     fn critical(&self) -> bool {
         match self {
             Self::Case(case) => case.fault() == Some(Fault::Integrity),
@@ -414,6 +418,14 @@ fn language_ready(app: &AppHandle, lang: Option<Language>) {
     }
 }
 
+pub fn enabled(app: &AppHandle) -> bool {
+    desktop::settings(app)["notifications"].as_bool().unwrap_or(true)
+}
+
+pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    desktop::save(app, "notifications", json!(enabled))
+}
+
 pub fn set_digest(app: &AppHandle, enabled: bool) -> Result<(), String> {
     desktop::save(app, "later_digest", json!(enabled))?;
     on_main(app, move |app| {
@@ -537,7 +549,7 @@ fn tick(app: &AppHandle) {
         let count = attention.queues.get(&machine).map_or(0, Queue::unseen_later);
         attention.prefs.digest_due(now, count).then_some(count)
     };
-    if let Some(count) = unseen.filter(|_| !focused(app)) {
+    if let Some(count) = unseen.filter(|_| enabled(app) && !focused(app)) {
         let day = now.date_naive().num_days_from_ce();
         state.0.lock().unwrap().prefs.last_digest = Some(day);
         if let Err(error) = desktop::save(app, "later_digest_day", json!(day)) {
@@ -555,7 +567,7 @@ fn focused(app: &AppHandle) -> bool {
 }
 
 fn dispatch(app: &AppHandle, source: &Machine, mut notices: Vec<Notice>) {
-    if notices.is_empty() {
+    if notices.is_empty() || !enabled(app) {
         return;
     }
     let state = app.state::<State>();
@@ -580,11 +592,14 @@ fn dispatch(app: &AppHandle, source: &Machine, mut notices: Vec<Notice>) {
             if urgent {
                 let _ = window.eval("window.aqtBlink?.()");
             }
-            return;
-        }
-        if urgent && (!tray::has_tray() || window.is_visible().unwrap_or(false)) {
+            // A person explicitly requested the practice notification from this window.
+            notices.retain(Notice::practice);
+        } else if urgent && (!tray::has_tray() || window.is_visible().unwrap_or(false)) {
             let _ = window.request_user_attention(Some(UserAttentionType::Informational));
         }
+    }
+    if notices.is_empty() {
+        return;
     }
     let (app, source) = (app.clone(), source.clone());
     std::thread::spawn(move || {

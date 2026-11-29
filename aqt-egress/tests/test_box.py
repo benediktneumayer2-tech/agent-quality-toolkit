@@ -365,7 +365,7 @@ test ! -r "$HOME/.ssh/probe"
 test ! -S "/run/user/$(id -u)/bus"
 if touch /outside-the-grants 2>/dev/null; then exit 90; fi
 if /usr/bin/python3 -c 'import socket; socket.socket(socket.AF_UNIX)' 2>/dev/null; then exit 91; fi
-if command -v sudo >/dev/null && sudo -n true 2>/dev/null; then exit 92; fi
+grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status || exit 92
 printf 'observed file\n' > notes.txt
 if curl -fsS --noproxy "" --proxy "$HTTP_PROXY" --max-time 5 http://127.0.0.1:9 >/dev/null 2>&1; then exit 93; fi
 (setsid nohup sleep 300 >/dev/null 2>&1 &)

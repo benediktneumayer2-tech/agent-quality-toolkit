@@ -247,18 +247,21 @@ def test_project_preview_writes_nothing_and_connect_applies_only_the_chosen_item
     assert listed["can_disconnect"] is False
 
 
-def test_guided_setup_resumes_each_step_with_no_service_manager():
+def test_guided_setup_resumes_each_step_with_no_service_manager(tmp_path):
     route = "/api/setup/state"
     steps = ["cover", "recorder", "you", "project", "try", "tray"]
 
-    def expect(core, step):
+    def expect(core, step, case_id=None):
         done = steps if step == "done" else steps[:steps.index(step)]
-        assert get(core, route) == (200, {"step": step, "done": done, "resume": step not in ("cover", "done")})
+        expected = {"step": step, "done": done, "resume": step not in ("cover", "done")}
+        if case_id:
+            expected["practice_case"] = case_id
+        assert get(core, route) == (200, expected)
 
     first = core_for()
     expect(first, "cover")
     assert post(first, route, {"step": "tray"})[0] == 409
-    assert post(first, route, {"step": "cover"})[0] == 200
+    assert post(first, route, {"done": "cover"})[0] == 200
     expect(core_for(), "recorder")
     assert post(first, route, {"step": "recorder"})[0] == 409
 
@@ -276,10 +279,14 @@ def test_guided_setup_resumes_each_step_with_no_service_manager():
         assert second.recorder.hosted
         assert post(second, "/api/setup/enrol", enrol_body())[1]["ok"]
         expect(core_for(), "project")
-        assert post(second, route, {"step": "project"})[0] == 200  # Later
+        project = tmp_path / "project"
+        project.mkdir()
+        assert post(second, "/api/projects/connect", {"path": str(project), "items": ["ui.project"]})[1]["ok"]
         expect(core_for(), "try")
+        assert post(second, route, {"step": "try"})[0] == 409
         case_id = post(second, "/api/setup/practice", {})[1]["case_id"]
-        expect(core_for(), "try")
+        expect(core_for(), "try", case_id)
+        assert post(second, route, {"step": "try", "skip": True})[0] == 409
         case = f"/api/quarantine/{case_id}"
         shown = get(second, case)[1]
         status, result = post(second, f"{case}/release", {"reason": "Guided practice", "passphrase": PASSPHRASE,

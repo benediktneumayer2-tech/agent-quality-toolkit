@@ -142,6 +142,9 @@ CHECK = r"""
     await atTitle("AQT records what Claude Code reports.");
     check(get("main").textContent.includes("Not observed"), "A declined admin step says sessions are not observed");
     plain("not observed");
+    [...get("main").querySelectorAll("button")].find((b) => b.textContent.trim() === "Start Claude Code").click();
+    await atTitle("Claude Code opens in a terminal.");
+    check(FR.sessions[0]?.observed === "none", "The core started an unobserved session");
     get("main").querySelector(".fr-go").click();
 
     // 4 practice: the window hides, the notification opens the case, the sign pad records it, back to the setup

@@ -151,10 +151,11 @@ class QuarantineView:
                 case_id = Engine(self.config, decider.store).practice().case_id
             return {"case_id": case_id}
 
-    def practice_done(self) -> bool:
+    def practice_progress(self) -> tuple[str | None, bool]:
         cases, _ = self.decider().fold()
-        return any(case.data.get("practice") is True and case.state in ("released", "threat")
-                   for case in cases.values())
+        practice = [case for case in cases.values() if case.data.get("practice") is True]
+        case_id = next((case.case_id for case in practice if case.state == "held"), None)
+        return case_id, any(case.state in ("released", "threat") for case in practice)
 
     @staticmethod
     def original(decider, case) -> tuple[str | None, str | None]:
@@ -173,7 +174,7 @@ class QuarantineView:
         from aqt_quarantine.report import summary_lines, visible
         from aqt_quarantine.store import StoreError, normalise_case_id
         try:
-            case_id = normalise_case_id(case_id)
+            case_id = normalise_case_id(case_id.removeprefix("quarantine:"))
         except StoreError as error:
             raise UsageProblem(message(error)) from error
         decider = self.decider()
@@ -236,7 +237,7 @@ class QuarantineView:
         if not reason.strip():
             raise UsageProblem(Text("ui.quarantine.enter_reason", "Enter a reason for your decision."))
         try:
-            case_id = normalise_case_id(case_id)
+            case_id = normalise_case_id(case_id.removeprefix("quarantine:"))
         except StoreError as error:
             raise UsageProblem(message(error)) from error
         decider = self.decider(passphrase=passphrase, human_check=human_check)

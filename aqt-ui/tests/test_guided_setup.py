@@ -36,6 +36,9 @@ def test_practice_is_a_real_hold_and_signed_decision_without_a_capa_candidate(tr
     assert case_id != held_case and opened[1].body == {"case_id": case_id}
     case_path = f"/api/quarantine/{case_id}"
     shown = get(core, case_path)
+    assert get(core, f"/api/quarantine/quarantine%3A{case_id}")["practice"]
+    overview_item = next(item for item in get(core, "/api/overview")["needs"] if item["id"] == f"quarantine:{case_id}")
+    assert overview_item["practice"] and overview_item["lane"] == "now"
     assert shown["practice"] and shown["state"] == "held" and shown["reason_code"] == "practice"
     assert shown["can_release"] and shown["can_declare"]
     assert [notices[lang].poll()["new"][0]["title"] for lang in ("en", "de")] == ["Practice case", "Übungsfall"]
