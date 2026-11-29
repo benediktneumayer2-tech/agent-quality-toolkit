@@ -41,8 +41,9 @@ def _quiet(_text: str) -> None:
 
 def _row(checks, check, result) -> dict:
     """A check result as the page shows it: aqt status's fields plus whether the page can apply its step."""
+    can_host = check.id == "writer" and result.result == checks.FAIL
     return {**result.as_dict(), **coded_fields("explanation", result.explanation),
-            "can_apply": checks.needs_step(check, result) and not check.personal,
+            "can_apply": (can_host or checks.needs_step(check, result)) and not check.personal,
             "personal": check.personal, "does": check.describe(checks.Context(say=_quiet)) if check.step else ""}
 
 

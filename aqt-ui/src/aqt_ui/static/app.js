@@ -496,7 +496,7 @@ function pillState() {
   if (setup.needed) return { kind: "warn", text: t("Setup not finished"), fix: t("Continue setup"), path: "/welcome" };
   if (["broken", "changed", "problems"].includes(status.state)) return { kind: "fail", text: t("The audit trail does not verify"), fix: t("See why"), path: `/case/trail:trail_${status.state}` };
   if (status.state !== "missing" && status.writer && !status.writer.running) return { kind: "fail", text: t("Recording is paused: the background service (writer) stopped"),
-    ...(S.setup && S.setup.service ? { fix: t("Restart the writer"), apply: "writer" } : {}) };
+    ...(S.mode?.decisions ? { fix: t("Restart the writer"), apply: "writer" } : {}) };
   if (status.writer && status.writer.spooled) return { kind: "warn", text: tn(status.writer.spooled, "1 record waits outside the audit trail", "{n} records wait outside the audit trail"), fix: t("Move them in"), apply: "spool", path: "/settings" };
   const problem = setupProblems()[0];
   if (problem && problem.id === "command") return { kind: "warn", text: t("Agents can't reach AQT"), fix: t("Fix"),
@@ -517,13 +517,17 @@ function renderReadout(d = desk()) {
     : `${t(label, d.readoutVars)}${more ? ` · ${d.count}` : ""}`;
   put(box, h("span", { class: `led ${d.lit ? "blocked" : "off"}` }), h("span", { text: words }));
 }
-// Apply one setup step (aqt setup's own) and show what happened; returns the answer.
+function recorderProblem(data) {
+  return data.reason_code === "recorder_locked" ? t("The audit trail is locked and AQT cannot reach its recorder.") : t("AQT could not start the recorder.");
+}
+// Apply one setup step and show what happened; returns the answer.
 async function applyStep(id) {
   const { status, data } = await post("/api/setup/apply", { check: id });
   const ok = status === 200 && data.ok;
-  announce(ok ? t("Done: {what}", { what: t(CHECK_WORDS[id] || id) }) : `${t("Not done:")} ${data.error || (data.check && data.check.explanation) || data.message || ""}`);
+  announce(ok ? t("Done: {what}", { what: t(CHECK_WORDS[id] || id) }) : id === "writer" ? recorderProblem(data)
+    : `${t("Not done:")} ${data.error || (data.check && data.check.explanation) || data.message || ""}`);
   await Promise.all([refresh().catch(() => null), loadSetup().catch(() => null)]);
-  if (!ok && location.pathname !== "/settings") go(`/settings#check-${id}`);
+  if (!ok && id !== "writer" && location.pathname !== "/settings") go(`/settings#check-${id}`);
   else if (S.view === "settings") route();
   return { status, data };
 }
@@ -1552,10 +1556,19 @@ const CASES = {
         why: t("Records wait in a spool and are filed when the writer runs again; until then the log is not complete."),
         evidence: readings([[t("Writer"), status.writer.running ? t("Running") : t("Not running"), status.writer.running ? null : "hot"], [t("Waiting records"), num(status.writer.spooled)]]),
         details: [commandsPart([down ? [t("Start the writer in a terminal:"), "aqt-trail serve"] : [t("Append the spooled records to the trail:"), "aqt-trail drain"]]), linksPart([[t("Settings"), "/settings"]])] });
-      const fix = down ? fixRow("writer", t("Restart recording")) : fixRow("spool", t("File them now"));
       const prompt = t("Please start the AQT recorder: run aqt-trail serve, keep it running, and tell me when it is up.");
-      f.decide(t("What to do"), todo(fix || (down ? agentRow(prompt) : null), againRow(() => checkAgain())));
-      if (down && !fix) f.details(promptPart(prompt));
+      if (down && can) {
+        const outcome = h("p", { class: "small", "aria-live": "polite" });
+        const retry = wideKey(t("Try again"), "refresh", async () => {
+          const { data } = await applyStep("writer");
+          if (data.ok) await checkAgain();
+          else outcome.textContent = vis(recorderProblem(data));
+        });
+        f.decide(t("What to do"), todo([retry, outcome]));
+      } else {
+        f.decide(t("What to do"), todo(down ? agentRow(prompt) : fixRow("spool", t("File them now")), againRow(() => checkAgain())));
+        if (down) f.details(promptPart(prompt));
+      }
       return;
     }
     if (code === "alcoa") {
@@ -2681,7 +2694,8 @@ function checkRow(row, { words, fixes, onFix, onAdd } = {}) {
   const problem = row.result === "warn" || row.result === "fail";
   const fix = (fixes || FIX_WORDS)[row.id];
   const out = h("div", { "aria-live": "polite" });
-  const explanation = msgOf(row, "explanation");
+  const explanation = row.id === "writer" && row.explanation_code === "cli.check.writer.down" && S.mode?.decisions
+    ? t("The recorder is stopped.") : msgOf(row, "explanation");
   const developer = words === PROJECT_WORDS && DEVELOPER_ITEMS.has(row.id);
   let action = null;
   if (row.id === "command" && problem && APP && row.data && row.data.in_app === "aqt_command" && S.mode && S.mode.decisions) {
@@ -2727,7 +2741,8 @@ async function renderSettings(main) {
     const open = counted.length;
     const onFix = async (row, out) => {
       const { data: answer } = await applyStep(row.id);
-      if (!answer.ok) put(clear(out), h("div", { class: "result refused", text: `${t("Not done:")} ${answer.error || (answer.check && msgOf(answer.check, "explanation")) || answer.message || ""}` }));
+      if (!answer.ok) put(clear(out), h("div", { class: "result refused", text: row.id === "writer" ? recorderProblem(answer)
+        : `${t("Not done:")} ${answer.error || (answer.check && msgOf(answer.check, "explanation")) || answer.message || ""}` }));
     };
     const problems = rows.filter((r) => counted.includes(r));
     const fine = rows.filter((r) => !problems.includes(r));
@@ -3011,7 +3026,7 @@ const WIZARD_HINT_DELAY = 150;
 const W = { step: 1, reached: 1, name: "", role: "", other: "", custom: "", customOpen: false, id: "", check: null };
 let pendingPass = "";      // the passphrase between step 3 and the signing key in step 4: page memory only
 const ROLES = [["developer", "Developer"], ["quality-manager", "Quality manager"]];
-const SUBSTEPS = [["trail.init", "Create the audit trail"], ["service", "Install the background service"], ["writer", "Start the background service (writer)"],
+const SUBSTEPS = [["writer", "Start recording"],
   ["spool", "Move waiting records into the trail"], ["enrol", "Create your signing key"], ["signoff.config", "Save your signing settings"],
   ["trail.config", "Save the settings for the audit-trail review"]];
 
@@ -3179,67 +3194,74 @@ async function renderWelcome(main) {
   function trailStep() {
     const rows = Object.fromEntries((S.setup.checks || []).map((c) => [c.id, c]));
     const subs = SUBSTEPS.filter(([id]) => id !== "spool" || (rows.spool && rows.spool.result !== "ok")).map(([id, label]) => {
-      const row = rows[id];
-      // done when its check is in order; everything else is applied (a step that does not apply here, such as a
-      // service without systemd, answers "skip" then)
-      const state = id === "enrol" ? (enrolled() ? "done" : "todo") : row && row.result === "ok" ? "done" : "todo";
-      return { id, label, state, detail: "", fix: "" };
+      const done = id === "enrol" ? enrolled() : id !== "writer" && rows[id]?.result === "ok";
+      return { id, label, state: done ? "done" : "todo", detail: "", fix: "" };
     });
-    const listEl = h("ol", { class: "substeps", "aria-live": "polite" });
+    const line = h("p", { class: "lede", "aria-live": "polite", text: t("AQT keeps a tamper-evident log of what you and your agents do.") });
+    const listEl = h("ol", { class: "substeps" });
+    const details = h("details", { class: "as-command-box" }, h("summary", { text: t("Details") }), listEl);
     const drawSubs = () => put(clear(listEl), subs.map((x) => h("li", { class: `sub ${x.state}` },
       h("span", { class: "sub-mark", "aria-hidden": "true", text: { done: "✓", skipped: "–", failed: "✕", running: "…", todo: "○" }[x.state] }),
       h("div", {}, h("strong", { text: t(x.label) }), h("span", { class: "sr-only", text: ` ${t({ done: "done", skipped: "not used here", failed: "failed", running: "running", todo: "to do" }[x.state])}` }),
         x.detail ? h("p", { class: "small muted break", text: x.detail }) : null,
-        x.fix ? h("div", { class: "fix" }, h("span", { class: "small muted", text: t("In a terminal:") }), commandLine(x.fix)) : null,
-        x.extra || null))));
-    const allDone = () => subs.every((x) => x.state === "done" || x.state === "skipped");
-    const go4 = h("button", { class: "btn primary", type: "button", text: allDone() ? t("Continue") : t("Set up and start") });
+        x.fix ? commandLine(x.fix) : null))));
+    const go4 = h("button", { class: "btn primary", type: "button", text: t("Continue") });
+    let editStep;
     const run = async () => {
-      if (allDone()) { goStep(5); return; }
+      if (editStep) { goStep(editStep); return; }
       go4.disabled = true;
+      line.textContent = vis(t("Setting up recording…"));
       for (const x of subs) {
         if (x.state === "done" || x.state === "skipped") continue;
-        Object.assign(x, { state: "running", detail: "", fix: "", extra: null });
+        Object.assign(x, { state: "running", detail: "", fix: "" });
         drawSubs();
-        if (x.id === "enrol") {
-          if (!pendingPass) {
-            Object.assign(x, { state: "failed", detail: t("Type your passphrase first: it is not kept after a reload."), extra: h("button", { class: "btn small", type: "button", text: t("Back to the passphrase"), onclick: () => goStep(3) }) });
-            break;
+        if (x.id === "enrol" && !pendingPass) {
+          line.textContent = vis(t("Type your passphrase first: it is not kept after a reload."));
+          go4.textContent = vis(t("Back to the passphrase"));
+          editStep = 3;
+        } else {
+          let answer;
+          try {
+            answer = x.id === "enrol" ? await post("/api/setup/enrol", { name: W.name.trim(), role: W.role.trim(), signer_id: W.id, passphrase: pendingPass })
+              : await post("/api/setup/apply", { check: x.id });
+          } catch (error) {
+            answer = { status: 0, data: { error: String(error.message || error) } };
           }
-          const { status, data } = await post("/api/setup/enrol", { name: W.name.trim(), role: W.role.trim(), signer_id: W.id, passphrase: pendingPass });
+          const { status, data } = answer;
+          const row = data.check || {};
           if (status === 200 && data.ok) {
-            pendingPass = "";
-            Object.assign(x, { state: "done", detail: data.counts ? t("{id}: your key is active now.", { id: data.signer_id }) : t("{id}: your key counts once another enrolled signer approves it.", { id: data.signer_id }) });
+            if (x.id === "enrol") pendingPass = "";
+            if (x.id === "writer") W.hostedRecorder = !!data.hosted;
+            x.state = row.result === "skip" ? "skipped" : "done";
             continue;
           }
-          const back2 = status === 400 ? h("button", { class: "btn small", type: "button", text: t("Change name or ID"), onclick: () => goStep(2) }) : null;
-          Object.assign(x, { state: "failed", detail: `${refusalWords(data.reason_code, data.reason_text) ? refusalWords(data.reason_code, data.reason_text) + ". " : ""}${msgOf(data, "message")}`, extra: back2 });
-          break;
+          if (x.id === "enrol" && status === 400) editStep = 2;
+          go4.textContent = vis(editStep ? t("Change name or ID") : t("Try again"));
+          line.textContent = vis(x.id === "writer" ? recorderProblem(data) : t("AQT could not finish this setup step."));
+          x.detail = x.id === "writer" ? [data.socket, data.error].filter(Boolean).join(" · ")
+            : [data.error, msgOf(row, "explanation") || msgOf(data, "message")].filter(Boolean).join(" · ");
+          x.fix = x.id === "writer" ? "" : row.fix || "";
         }
-        const { status, data } = await post("/api/setup/apply", { check: x.id });
-        const row = data.check || {};
-        if (status === 200 && data.ok) { Object.assign(x, { state: row.result === "skip" ? "skipped" : "done", detail: row.result === "skip" ? msgOf(row, "explanation") : "" }); continue; }
-        Object.assign(x, { state: "failed", detail: [data.error, msgOf(row, "explanation") || msgOf(data, "message")].filter(Boolean).join(". "), fix: row.fix || "" });
-        break;
+        x.state = "failed";
+        drawSubs();
+        go4.disabled = false;
+        go4.focus();
+        return;
       }
       drawSubs();
       await Promise.all([loadSetup().catch(() => null), refresh().catch(() => null)]);
-      go4.disabled = false;
-      go4.textContent = vis(allDone() ? t("Continue") : t("Try again"));
-      drawList();
-      if (allDone()) { announce(t("The audit trail runs and your signing key is ready.")); go4.focus(); }
+      if (go4.isConnected) goStep(5);
     };
     go4.addEventListener("click", run);
     drawSubs();
-    return [title(t("Audit trail")),
-      h("p", { class: "lede", text: t("AQT keeps a tamper-evident record (audit trail) of what agents and people do. A small background service (writer) writes it, even when the app is closed.") }),
-      S.setup.service ? null : h("p", { class: "note-box", text: onMachine("no-service") || t("This computer has no systemd user session, so AQT cannot install the background service here. Start the writer yourself when the step asks for it; it must keep running.") }),
-      listEl, nav(go4, back(enrolled() ? 1 : 3))];
+    return [title(t("Audit trail")), line, nav(go4), details];
   }
   function projectStep() {
     const box = h("div", { class: "connect-box" });
     setTimeout(() => connectFlow(box, { onDone: () => goStep(6), onLater: () => goStep(6), laterLabel: t("Later") }), 0);
     return [title(t("First project")),
+      W.hostedRecorder ? h("p", { class: "note-box", text: machineName() ? t("AQT records on {machine} while connected.", { machine: machineName() })
+        : APP ? t("AQT records while it runs and starts with your computer.") : t("AQT records while the browser server runs.") }) : null,
       h("p", { class: "lede", text: t("Choose the folder of a project your agents work in. AQT shows, file by file, what it adds before anything is written.") }),
       box];
   }

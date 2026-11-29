@@ -99,7 +99,7 @@ def cmd_serve(args, config):
     if sys.stderr is None:    # started without a console (the Windows logon task): messages go to writer.log
         log = open(config.state / "writer.log", "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = log
-    return run_service(config)
+    return run_service(config, parent_fd=sys.stdin.fileno() if args.parent_stdin else None)
 
 
 def _test_mode(args, config) -> bool:
@@ -545,7 +545,8 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     add("init", cmd_init, "create the state directory and the service key").add_argument("--log-id")
-    add("serve", cmd_serve, "run the writer service on the Unix socket")
+    add("serve", cmd_serve, "run the writer service on the Unix socket").add_argument(
+        "--parent-stdin", action="store_true", help=argparse.SUPPRESS)
     add("status", cmd_status, "writer, head, spool, anchor and review status").add_argument(
         "--test-tsa", action="store_true", help="count anchors from the TEST ONLY authority")
     add("append", cmd_append, "append records (JSON or JSONL) from a file or stdin").add_argument("file", nargs="?", default="-")

@@ -275,7 +275,7 @@ fn main() {
             if !smoke_mode {
                 updates::start(app.handle()); // an agreed update installs here, before the core starts
             }
-            // this computer's core, or the core of the machine chosen in Settings, started over SSH
+            // This computer's core and, when selected, the core of a machine over SSH.
             let machines = Machines::start(app.handle(), core_command(app.handle(), read_only), read_only);
             app.manage(machines);
             let (nav, popup) = (app.handle().clone(), app.handle().clone());
@@ -329,7 +329,7 @@ fn main() {
             if let Some(main) = app.get_webview_window("main") {
                 window::save_geometry(&main);
             }
-            app.state::<Machines>().core().stop();
+            app.state::<Machines>().stop();
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => desktop::show(app), // a click on the Dock icon

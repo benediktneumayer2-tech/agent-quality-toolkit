@@ -11,6 +11,7 @@ STATIC = Path(__file__).resolve().parents[1] / "src" / "aqt_ui" / "static"
 
 CORE = r"""
 window.verificationDone = false;
+window.recorderAttempts = 0;
 window.__TAURI__ = {
   event: { listen: async () => () => {} },
   core: { invoke: async (command, args) => {
@@ -25,6 +26,14 @@ window.__TAURI__ = {
     else if (args.path === "/api/setup") body = { needed: true, signer: false, checks: [] };
     else if (args.path === "/api/projects") body = { projects: [] };
     else if (args.path.startsWith("/api/setup/signer-id?")) body = { id: "human:test-person", valid: true };
+    else if (args.path === "/api/setup/enrol") body = { ok: true };
+    else if (args.path === "/api/setup/apply") {
+      const failures = [
+        { ok: false, reason_code: "recorder_locked", socket: "/tmp/test-trail.sock", error: "/tmp/test-trail.lock" },
+        { ok: false, reason_code: "recorder_failed", socket: "/tmp/test-trail.sock" },
+      ];
+      body = args.body.check === "writer" ? failures[window.recorderAttempts++] ?? { ok: true, hosted: true } : { ok: true };
+    }
     else throw new Error("Unexpected request " + args.path);
     return { status: 200, body };
   } }
@@ -79,6 +88,22 @@ CHECK = r"""
     pass.blur();
     window.dispatchEvent(new PopStateEvent("popstate"));
     check(pass === get("ob-pass") && pass.value === "test-passphrase!", "Reloaded a wizard step with no focused input");
+    await type(get("ob-pass2"), "test-passphrase!", 0);
+    const keys = () => [...document.querySelectorAll(".step-body button")];
+    document.querySelector(".step-body .primary").click();
+    check(keys().length === 1 && keys()[0].textContent === "Continue", "The recorder needs one Continue key");
+    keys()[0].click();
+    await until(() => keys()[0]?.textContent === "Try again", "recorder retry");
+    check(keys().length === 1, "The unreachable recorder needs one fix key");
+    check(document.querySelector(".step-body .lede").textContent === "The audit trail is locked and AQT cannot reach its recorder.", "The failure needs one plain sentence");
+    const details = document.querySelector(".step-body details");
+    check(!details.open && details.textContent.includes("/tmp/test-trail.lock"), "Put the lock path in collapsed details");
+    keys()[0].click();
+    await until(() => document.querySelector(".step-body .lede").textContent === "AQT could not start the recorder.", "recorder could not start");
+    check(keys().length === 1 && keys()[0].textContent === "Try again", "A failed start also needs one fix key");
+    keys()[0].click();
+    await until(() => get("step-title").textContent === "First project", "the next step after recording starts");
+    check(document.querySelector(".step-body .note-box").textContent === "AQT records while it runs and starts with your computer.", "Explain hosted recording");
     history.pushState(null, "", "/projects");
     window.dispatchEvent(new PopStateEvent("popstate"));
     (await until(() => document.querySelector(".projects .primary"), "projects page")).click();

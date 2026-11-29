@@ -5,12 +5,14 @@ HOME and XDG folders and a fake ``systemctl --user`` (conftest.env)."""
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 from aqt_evidence import platform
 from aqt_signoff.settings import load_settings
 from aqt_trail.config import load_config
+from aqt_trail.state import init_state, open_writer
 
 from aqt_cli import checks
 from aqt_ui.config import UiConfig
@@ -51,6 +53,58 @@ def set_up_machine(core, systemd, start_writer):
     for step in ("trail.init", "service", "writer"):
         status, body = post(core, "/api/setup/apply", {"check": step})
         assert status == 200 and body["ok"], (step, body)
+
+
+@LINUX_SYSTEMD
+def test_recorder_reuses_the_socket_before_touching_the_service_manager(systemd, start_writer):
+    init_state(load_config())
+    start_writer()
+    systemd.available = True
+    status, answer = post(core_for(), "/api/setup/apply", {"check": "writer"})
+    assert status == 200 and answer["ok"] and not answer["hosted"] and not answer["applied"]
+    assert systemd.calls == []
+
+
+@LINUX_SYSTEMD
+def test_recorder_still_installs_and_starts_with_systemd(systemd, start_writer):
+    systemd.available = True
+    systemd.on_start = start_writer
+    status, answer = post(core_for(), "/api/setup/apply", {"check": "writer"})
+    assert status == 200 and answer["ok"] and answer["applied"] and not answer["hosted"]
+    assert checks.unit_path().is_file() and ("enable", "--now", "aqt-trail") in systemd.calls
+
+
+def test_recorder_is_hosted_restarted_and_stopped_without_a_service_manager():
+    core = core_for()
+    config = load_config()
+    try:
+        status, answer = post(core, "/api/setup/apply", {"check": "writer"})
+        assert status == 200 and answer["ok"] and answer["hosted"]
+        first = core.recorder._child
+        assert first is not None and checks._writer_head(config)
+        first.kill()  # this test owns the child
+        first.wait(timeout=5)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not checks._writer_head(config, timeout=0.2):
+            time.sleep(0.05)
+        assert core.recorder._child is not first and checks._writer_head(config)
+    finally:
+        core.recorder.close()
+    assert not checks._writer_head(config)
+    last = json.loads(config.trail_path.read_text().splitlines()[-1])
+    assert last["action"] == "service.stop"
+
+
+def test_recorder_reports_the_lock_when_its_socket_is_unreachable():
+    config = load_config()
+    init_state(config)
+    writer = open_writer(config)  # owns the lock without listening on this socket
+    try:
+        status, answer = post(core_for(), "/api/setup/apply", {"check": "writer"})
+        assert status == 200 and not answer["ok"] and answer["reason_code"] == "recorder_locked"
+        assert answer["socket"] == str(config.socket_path) and answer["error"] == str(config.state / "trail.lock")
+    finally:
+        writer.close()
 
 
 def home_text() -> str:
@@ -134,7 +188,8 @@ def test_read_only_and_agent_cores_refuse_every_setup_change(tmp_path, systemd, 
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     for core in (core_for(Mode(False, "started with --read-only", explicit=True)), core_for(parent=AGENT)):
-        for path, body in (("/api/setup/apply", {"check": "trail.init"}), ("/api/setup/enrol", enrol_body()),
+        for path, body in (("/api/setup/apply", {"check": "trail.init"}), ("/api/setup/apply", {"check": "writer"}),
+                           ("/api/setup/enrol", enrol_body()),
                            ("/api/projects/connect", {"path": str(repo), "items": ["instructions", "ui.project"]})):
             status, answer = post(core, path, body)
             assert status == 403 and answer["ok"] is False, (path, answer)

@@ -65,6 +65,7 @@ from aqt_evidence import HumanCheckError
 from . import __version__
 from .config import UiConfig, load_config
 from .guard import Guard, Mode, parent_peer, startup_mode
+from .recorder import Recorder
 from .views import (NotInstalled, UsageProblem, ViewProblem, coded_fields, install_command, installed, message,
                     refusal_text)
 from .views.trail import PAGE
@@ -163,9 +164,14 @@ class Core:
         self.guard = guard or Guard(mode, peer_lookup=parent_peer)     # the HTTP server passes its own
         self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
         self.trail = TrailView()
+        self.recorder = Recorder()
         self.trail_attention = TrailAttention(clock)
         self.changes = ChangesView(config.projects)
         self.shown: dict = {}       # quarantine pages sent; the core has one session, the HTTP server one per browser
+
+    def start_recorder(self) -> None:
+        if self.mode.decisions:
+            threading.Thread(target=self.recorder.resume, daemon=True, name="aqt-recorder-start").start()
 
     # fresh adapters per request: they read the tools' configuration each time
     def quarantine(self):
@@ -354,8 +360,11 @@ class Core:
             return Response(200, setup.signer_id(str(query.get("name") or ""), str(query.get("id") or "")))
         if route == ("POST", "setup", "apply"):
             def apply(body):
-                result = setup.apply(str(body.get("check") or ""))
-                if result.get("applied") and body.get("check") == "trail.config":
+                check = str(body.get("check") or "")
+                if check == "writer":
+                    return self.recorder.ensure()
+                result = setup.apply(check)
+                if result.get("applied") and check == "trail.config":
                     # the setup wrote trail.toml with this computer's time zone: the person keeps those values, on record
                     differs = self.trail.review_profile()["differs_from_builtin"]
                     if differs:
@@ -671,8 +680,11 @@ def main(argv: list[str] | None = None) -> int:
     print("aqt core: decisions are on (each one asks for your passphrase)" if mode.decisions
           else f"aqt core: READ-ONLY. {mode.reason}", file=sys.stderr, flush=True)
     stdin, stdout = _protocol_streams()
-    core.trail.verify_now()          # full verification once at start, in the background
     try:
+        core.start_recorder()
+        core.trail.verify_now()      # full verification once at start, in the background
         return serve(core, stdin, stdout, queue_seconds=queue_seconds(), queue_lang=args.lang)
     except KeyboardInterrupt:
         return 0
+    finally:
+        core.recorder.close()

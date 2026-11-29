@@ -254,9 +254,8 @@ class PipeTrailServer(_TrailService):
 
     def shutdown(self) -> None:
         """Stop ``serve_forever`` and wait until it has returned."""
-        if not self._stopped.is_set():
-            self._stop.set()
-            self._stopped.wait()
+        self._stop.set()
+        self._stopped.wait()
 
     def server_close(self) -> None:
         self._listener.close()
@@ -281,7 +280,7 @@ def start_event(config: Config, writer: TrailWriter) -> dict:
         "socket": str(config.socket_path), "config_sha256": bytes_hash(json.dumps(config.values, sort_keys=True, default=str).encode())})
 
 
-def run_service(config: Config, *, ready=None) -> int:
+def run_service(config: Config, *, ready=None, parent_fd: int | None = None) -> int:
     writer = open_writer(config)
     try:
         server = build_server(config, writer)
@@ -294,6 +293,12 @@ def run_service(config: Config, *, ready=None) -> int:
         stop_reason["value"] = signal.Signals(signum).name
         threading.Thread(target=server.shutdown, daemon=True).start()
 
+    def watch_parent():
+        # The hosting core holds the other end, including while the app is hidden in the tray.
+        os.read(parent_fd, 1)
+        stop_reason["value"] = "host stopped"
+        server.shutdown()
+
     # Windows: Ctrl+C and Ctrl+Break (SIGBREAK, what a console or a parent sends a process group) stop the writer
     # with its service.stop record; SIGTERM there is TerminateProcess, which ends it without one
     for which in (signal.SIGTERM, signal.SIGINT, *([signal.SIGBREAK] if hasattr(signal, "SIGBREAK") else [])):
@@ -303,6 +308,8 @@ def run_service(config: Config, *, ready=None) -> int:
         drain_local_spool(writer)
         if ready:
             ready(server)
+        if parent_fd is not None:
+            threading.Thread(target=watch_parent, daemon=True).start()
         server.serve_forever(poll_interval=0.5)
     finally:
         server.server_close()

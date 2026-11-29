@@ -127,8 +127,7 @@ class FakeLaunchctl:
 def env(tmp_path, monkeypatch):
     """Isolated HOME/XDG dirs, a short runtime dir (AF_UNIX path limit), a fixed time zone, no
     AQT_* overrides, and fake systemctl, launchctl and schtasks: the real ones are never called."""
-    runtime = Path(tempfile.mkdtemp(prefix="aqt", dir="/tmp" if os.name == "posix" and len(str(tmp_path)) > 60
-                                    else None))
+    runtime = Path(tempfile.mkdtemp(prefix="aqt"))
     (tmp_path / "home").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     if os.name == "nt":

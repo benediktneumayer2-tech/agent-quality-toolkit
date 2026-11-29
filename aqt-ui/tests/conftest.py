@@ -49,7 +49,7 @@ def fast_keys(monkeypatch):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    runtime = Path(tempfile.mkdtemp(prefix="aqtui", dir="/tmp" if os.name == "posix" and len(str(tmp_path)) > 60 else None))
+    runtime = Path(tempfile.mkdtemp(prefix="aqtui"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     if os.name == "nt":
         monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))

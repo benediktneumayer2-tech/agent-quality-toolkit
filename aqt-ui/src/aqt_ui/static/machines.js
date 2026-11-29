@@ -60,8 +60,6 @@ export const MACHINE_DE = {
   "The app could not save its settings: {message}": "Die App konnte ihre Einstellungen nicht speichern: {message}",
   "Setting up takes about five minutes: who you are, your passphrase, the audit trail and your first project. Nothing leaves {machine}; this app only shows it, over SSH.":
     "Die Einrichtung dauert etwa fünf Minuten: wer du bist, deine Passphrase, der Audit Trail und dein erstes Projekt. Nichts verlässt {machine}; diese App zeigt es nur an, über SSH.",
-  "{machine} has no systemd user session, so AQT cannot install the background service there. Start the writer there yourself when the step asks for it; it must keep running.":
-    "{machine} hat keine systemd-Benutzersitzung, daher kann AQT den Hintergrunddienst dort nicht einrichten. Starte den Schreibdienst dort selbst, wenn der Schritt danach fragt; er muss weiterlaufen.",
 };
 
 let ui = null;            // the helpers of app.js: APP, h, t, put, clear, announce, commandLine, onBack
@@ -101,7 +99,6 @@ export function onMachine(which) {
   if (!current) return null;
   const v = { machine: current.name };
   if (which === "setup") return t("Setting up takes about five minutes: who you are, your passphrase, the audit trail and your first project. Nothing leaves {machine}; this app only shows it, over SSH.", v);
-  if (which === "no-service") return t("{machine} has no systemd user session, so AQT cannot install the background service there. Start the writer there yourself when the step asks for it; it must keep running.", v);
   return null;
 }
 /** The rail's line under the product name on another machine, else null. */

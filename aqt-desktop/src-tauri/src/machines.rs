@@ -338,32 +338,54 @@ pub fn remote_name() -> Option<String> {
 }
 
 struct Now {
-    machine: Option<Machine>,
-    core: Arc<Core>,
+    local: Arc<Core>,
+    remote: Option<(Machine, Arc<Core>)>,
+}
+
+impl Now {
+    fn core(&self) -> &Arc<Core> {
+        self.remote.as_ref().map_or(&self.local, |(_, core)| core)
+    }
+
+    fn machine(&self) -> Option<&Machine> {
+        self.remote.as_ref().map(|(machine, _)| machine)
+    }
 }
 
 pub struct Machines {
     local: Vec<String>,
     read_only: bool,
     generation: Arc<AtomicU64>,
+    local_count: Arc<AtomicU64>,
     now: Mutex<Now>,
 }
 
 impl Machines {
-    /// The core of the machine chosen last (this computer when none is).
+    /// Keep the local core (and its recorder) running even when the window shows a remote core.
     pub fn start(app: &AppHandle, local: Vec<String>, read_only: bool) -> Machines {
         let machine = selected(app);
         let generation = Arc::new(AtomicU64::new(0));
-        let core = launch(app, &generation, &machine, &local, read_only);
-        Machines { local, read_only, generation, now: Mutex::new(Now { machine, core }) }
+        let local_count = Arc::new(AtomicU64::new(0));
+        *REMOTE.lock().unwrap() = machine.as_ref().map(|m| m.name.clone());
+        let core = start_local(app, &local, local_count.clone());
+        let remote = machine.map(|m| launch_remote(app, &generation, m, &local, read_only));
+        Machines { local, read_only, generation, local_count, now: Mutex::new(Now { local: core, remote }) }
     }
 
     pub fn core(&self) -> Arc<Core> {
-        self.now.lock().unwrap().core.clone()
+        self.now.lock().unwrap().core().clone()
     }
 
     pub fn machine(&self) -> Option<Machine> {
-        self.now.lock().unwrap().machine.clone()
+        self.now.lock().unwrap().machine().cloned()
+    }
+
+    pub fn stop(&self) {
+        let now = self.now.lock().unwrap();
+        now.local.stop();
+        if let Some((_, core)) = &now.remote {
+            core.stop();
+        }
     }
 
     /// The core's ready body for the page. On another machine whose core was opened read-only because no person
@@ -377,37 +399,61 @@ impl Machines {
         body
     }
 
-    /// Another machine (or the same again): a new core there; the old one is stopped. Its requests still waiting
-    /// fail as sent (their outcome is unknown); nothing is sent again.
+    /// Replace the remote connection or return to the local core. Selecting the local core again restarts it.
     fn connect(&self, app: &AppHandle, machine: Option<Machine>) {
         let mut now = self.now.lock().unwrap();
-        let core = launch(app, &self.generation, &machine, &self.local, self.read_only);
-        let old = std::mem::replace(&mut *now, Now { machine, core });
-        thread::spawn(move || old.core.stop());
-        desktop::queue(app, &json!({"count": 0})); // not the count of the machine before; the new core's first event sets it
+        self.generation.fetch_add(1, Ordering::SeqCst); // ignore events from the previous remote connection
+        *REMOTE.lock().unwrap() = machine.as_ref().map(|m| m.name.clone());
+        if let Some(machine) = machine {
+            desktop::queue(app, &json!({"count": 0}));
+            let remote = launch_remote(app, &self.generation, machine, &self.local, self.read_only);
+            if let Some((_, old)) = now.remote.replace(remote) {
+                thread::spawn(move || old.stop());
+            }
+        } else {
+            if now.remote.is_none() || now.local.status()["state"] == "failed" {
+                now.local.stop();
+                self.local_count.store(0, Ordering::SeqCst);
+                now.local = start_local(app, &self.local, self.local_count.clone());
+            }
+            desktop::queue(app, &json!({"count": self.local_count.load(Ordering::SeqCst)}));
+            if let Some((_, old)) = now.remote.take() {
+                thread::spawn(move || old.stop());
+            }
+        }
     }
 }
 
-fn launch(app: &AppHandle, generation: &Arc<AtomicU64>, machine: &Option<Machine>, local: &[String], read_only: bool) -> Arc<Core> {
-    let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
-    *REMOTE.lock().unwrap() = machine.as_ref().map(|m| m.name.clone());
+fn start_local(app: &AppHandle, command: &[String], count: Arc<AtomicU64>) -> Arc<Core> {
+    let app = app.clone();
+    Core::start(Launch::local(command.to_vec()), move |event, body| {
+        if event == "queue" {
+            count.store(body["count"].as_u64().unwrap_or(0), Ordering::SeqCst);
+        }
+        if remote_name().is_none() {
+            forward_event(&app, event, body);
+        }
+    })
+}
+
+fn launch_remote(app: &AppHandle, generation: &Arc<AtomicU64>, machine: Machine, local: &[String],
+                 read_only: bool) -> (Machine, Arc<Core>) {
+    let mine = generation.load(Ordering::SeqCst);
     let (events, current) = (app.clone(), generation.clone());
-    let on_event = move |event: &str, body: &Value| {
-        if current.load(Ordering::SeqCst) != mine {
-            return; // a core of the machine before
+    eprintln!("[aqt desktop] machine {} ({})", machine.name, machine.destination);
+    let core = Core::start(remote_launch(machine.clone(), local.to_vec(), read_only, 1), move |event, body| {
+        if current.load(Ordering::SeqCst) == mine {
+            forward_event(&events, event, body);
         }
-        match event {
-            "queue" => desktop::queue(&events, body),
-            "connection" => tell_page(&events, body),
-            _ => {}
-        }
-    };
-    match machine {
-        None => Core::start(Launch::local(local.to_vec()), on_event),
-        Some(machine) => {
-            eprintln!("[aqt desktop] machine {} ({})", machine.name, machine.destination);
-            Core::start(remote_launch(machine.clone(), local.to_vec(), read_only, 1), on_event)
-        }
+    });
+    (machine, core)
+}
+
+fn forward_event(app: &AppHandle, event: &str, body: &Value) {
+    match event {
+        "queue" => desktop::queue(app, body),
+        "connection" => tell_page(app, body),
+        _ => {}
     }
 }
 
@@ -422,8 +468,8 @@ fn view(app: &AppHandle, machines: &Machines) -> Value {
     let now = machines.now.lock().unwrap();
     json!({
         "machines": list(app).iter().map(|m| json!({"name": m.name, "destination": m.destination})).collect::<Vec<_>>(),
-        "current": now.machine.as_ref().map(|m| json!({"name": m.name, "destination": m.destination})),
-        "state": now.core.status(),
+        "current": now.machine().map(|m| json!({"name": m.name, "destination": m.destination})),
+        "state": now.core().status(),
     })
 }
 
