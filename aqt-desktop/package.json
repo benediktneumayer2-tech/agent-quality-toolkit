@@ -7,6 +7,7 @@
     "sync": "node scripts/sync-frontend.mjs",
     "build": "tauri build --config src-tauri/tauri.bundle.conf.json",
     "build:debug": "tauri build --debug --no-bundle",
+    "icons": "node scripts/icons.mjs",
     "tauri": "tauri"
   },
   "devDependencies": {

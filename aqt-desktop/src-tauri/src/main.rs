@@ -5,6 +5,7 @@
 mod core;
 mod desktop;
 mod machines;
+mod tray_icons;
 mod updates;
 mod window;
 

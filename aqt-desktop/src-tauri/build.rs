@@ -14,5 +14,6 @@ fn main() {
         "machines",
         "updates",
     ]);
+    println!("cargo:rerun-if-changed=icons/tray"); // built into the app by src/tray_icons.rs
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).expect("tauri-build failed");
 }
