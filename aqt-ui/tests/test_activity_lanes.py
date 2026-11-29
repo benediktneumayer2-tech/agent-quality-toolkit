@@ -15,20 +15,12 @@ from pathlib import Path
 
 import pytest
 from activity_fixture import ALLOWED, PROJECT, REFUSED, MockSessions, build, fake_data, needs
+from test_activity_view import act, node
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE.parent / "src" / "aqt_ui" / "static"
 NOW = datetime(2026, 11, 29, 14, 30, tzinfo=timezone.utc)
 LANES, OUTSIDE = "s-lanes-ij90", "s-outside-mn34"
-node = pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
-
-
-def act(script: str, value=None):
-    source = (f'import * as m from {json.dumps((STATIC / "activity.js").as_uri())};\nconst input = {json.dumps(value)};\n'
-              f'console.log(JSON.stringify({script}));')
-    done = subprocess.run(["node", "--input-type=module", "-e", source], capture_output=True, text=True, timeout=30)
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
 
 
 def fixture():
