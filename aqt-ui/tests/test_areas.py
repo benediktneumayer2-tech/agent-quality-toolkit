@@ -150,7 +150,7 @@ def test_record_the_outcome_of_an_action_that_ran_unseen(trail, signer, ui_facto
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
 def test_the_page_scripts_parse_as_modules(tmp_path):
     """The browser loads app.js as an ES module; a syntax error there leaves an empty window."""
-    for name in ("app.js", "i18n.js", "messages.js", "text.js", "theme.js", "icons.js", "state.js"):
+    for name in ("app.js", "i18n.js", "messages.js", "text.js", "theme.js", "icons.js", "state.js", "activity.js"):
         copy = tmp_path / (Path(name).stem + ".mjs")
         copy.write_text((STATIC / name).read_text(encoding="utf-8"), encoding="utf-8")
         done = subprocess.run(["node", "--check", str(copy)], capture_output=True, text=True, timeout=60)

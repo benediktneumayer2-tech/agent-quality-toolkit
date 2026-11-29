@@ -45,14 +45,25 @@ export function recordingOf(status) {
 
 const IN_DOUBT = ["broken", "changed", "problems"];
 
+// The observed sessions that run now, newest first: each is a row under In progress that opens its Activity.
+// sessions: GET /api/sessions, or null when the core has no sessions (an older core): then nothing can be observed.
+export function runningSessions(sessions) {
+  return (Array.isArray(sessions) ? sessions : []).filter((s) => s && s.state === "running")
+    .sort((a, b) => String(b.started || "").localeCompare(String(a.started || "")));
+}
+
 // overview: GET /api/overview. problems: the setup checks that need a look (id, result, can_apply, data).
 // Returns kind (checking, fault, setup, paused, none, health, now, quiet), count (cases in lane now, the number
 // the desktop app shows), recording, the readout, headline and sub with its one action, the keys the headline
-// already speaks for (covered), and the status rows. An action leads somewhere: path, apply, install or verify.
-export function deskState({ overview, problems = [], decisions = true, projects = 0, app = false }) {
+// already speaks for (covered), the status rows, the running sessions (In progress) and whether this core can
+// start observed sessions at all (observe). An action leads somewhere: path, apply, install or verify.
+export function deskState({ overview, problems = [], decisions = true, projects = 0, app = false, sessions = null }) {
+  const running = runningSessions(sessions);
+  const observe = Array.isArray(sessions);
   if (!overview) {
     return { kind: "checking", count: 0, recording: "unknown", readout: W.checking, readoutVars: {}, lit: false, headline: null,
-      headlineVars: {}, sub: null, action: null, covered: [], rows: [], rec: { word: W.recOn, title: W.checking, on: false } };
+      headlineVars: {}, sub: null, action: null, covered: [], rows: [], rec: { word: W.recOn, title: W.checking, on: false },
+      sessions: running, observe };
   }
   const status = overview.status || {};
   const count = (overview.needs || []).filter((x) => laneOf(x) === "now").length;
@@ -113,6 +124,7 @@ export function deskState({ overview, problems = [], decisions = true, projects 
   if (toLook) rows.push({ id: "settings", tone: "later", words: toLook === 1 ? W.oneSetting : W.manySettings, vars: { n: toLook }, action: { path: "/settings" } });
 
   return { kind, count, recording, readout, readoutVars: { n: count }, lit: kind !== "quiet", headline, headlineVars, sub, action, covered, rows,
+    sessions: running, observe,
     rec: { on: recording === "on", word: recording === "on" ? W.recOn : W.recOff,
       title: recording === "on" ? W.recordingRuns : recording === "paused" ? W.recordingPaused : W.notRecording } };
 }
