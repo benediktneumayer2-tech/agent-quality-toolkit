@@ -191,6 +191,15 @@ has the owner's steps.
   "<version>"}}` agrees, `{"change": {"cancel": true}}` drops it. The app also hands each check's result to the
   page (`window.aqtUpdate`).
 
+## Icons
+
+One object everywhere: a key cap with an engraved tick and one LED in its corner. The SVG masters are in
+`icons-src/`: `app-icon.svg` (32-unit grid) and `tray/<state>.svg` (16 px grid), one per tray state: `quiet`,
+`needs-you`, `later`, `paused`, `fault`, `unreachable` and `read-only`. Each state has its own shape, so none
+depends on colour. `npm run icons` (after `npm ci`) renders them with the Tauri CLI into `src-tauri/icons/`: the
+app set, and in `tray/` each state in colour at 16 and 32 px (Linux, Windows) and as a black macOS template at
+18 and 36 px. `src-tauri/src/tray_icons.rs` builds the tray pictures into the app.
+
 ## Build (Linux)
 
 You need Docker. No sudo, and no `-dev` packages on the host.

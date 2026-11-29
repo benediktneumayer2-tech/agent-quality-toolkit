@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+<!-- AQT tray icon, state "fault". Recording is paused or the log does not verify: the key shows ! instead of the tick (red in colour).
+     Drawn on a 16 px grid. Its colour style is swapped for a black one to make the macOS template;
+     regenerate the PNGs with `npm run icons` in aqt-desktop. -->
+<style>.cap{fill:#efede8;stroke:#24231f}.cap-fault{fill:#efede8;stroke:#e0301e}.ink{fill:none;stroke:#24231f}.led-off,.calm{fill:#7d786f}.led-on{fill:#ff5a1f;stroke:#b0380b}.fault{fill:#e0301e}</style>
+<rect class="cap-fault" x=".5" y="2.5" width="13" height="13" rx="3"/>
+<rect class="fault" x="6" y="5" width="2" height="5"/>
+<rect class="fault" x="6" y="11" width="2" height="2"/>
+</svg>

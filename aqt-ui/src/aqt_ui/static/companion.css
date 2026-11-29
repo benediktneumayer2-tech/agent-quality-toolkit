@@ -68,8 +68,11 @@ kbd { font: 500 var(--fs-mono)/1 var(--font-mono); padding: 2px 6px; border-radi
 .mark-cap { width: 24px; height: 24px; display: block; overflow: visible; }
 .mark-cap .cap-skirt { fill: var(--key-skirt); }
 .mark-cap .cap-face { fill: var(--surface-2); stroke: var(--key-edge); stroke-width: 1; }
-.mark-cap .cap-dish { fill: var(--key-latch); stroke: var(--border); stroke-width: .8; }
-.mark-cap .cap-led { fill: var(--signal); stroke: var(--screen-rim); stroke-width: .8; }
+/* the engraved tick: a dark groove whose lower wall catches the light (the app and tray icon's mark) */
+.mark-cap .cap-tick, .mark-cap .cap-tick-hi { fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.mark-cap .cap-tick { stroke: var(--text-1); }
+.mark-cap .cap-tick-hi { stroke: var(--hilite); }
+.mark-cap .cap-led { fill: var(--signal); stroke: var(--screen-rim); stroke-width: .7; }
 .mark-word { font-weight: 600; font-size: var(--fs-legend); letter-spacing: 1.6px; }
 .readout {
   display: inline-flex; align-items: center; gap: 8px;
