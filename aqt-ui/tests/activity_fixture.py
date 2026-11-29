@@ -5,7 +5,16 @@ page in place of the core.
 
 Sessions: one running (Claude Code: a file written, curl with its connection, a loop of 200 short programs, a
 detached ``setsid nohup sleep 300``, a failing test run, a refused ``git push``), the same work ended, one lost
-(the tracer stopped), one partly observed (Codex, programs sampled, stopped by you)."""
+(the tracer stopped), one partly observed (Codex, programs sampled, stopped by you). These four are logs as A1 wrote
+them (grants as lists of paths, ``detached``, no agent's account).
+
+A2 (activity contract, "A2 additions"): one observed session with the agent's account (``tool`` rows heading the
+rows they caused, an unmatched call, rows outside the account), exec chains, AQT's hook runs, 27 connections to the
+model's host, files by place with two that run later, and grants as rows from the mount list; one session started
+outside AQT (only the agent's account). Plus the routes "Allow folder…" (projects/grants) and "Observe every
+start" (settings/observe-every-start), and the Later item for the session that was not observed.
+
+All of it is made up: no real session log, host name of a person or private path is in here."""
 
 from __future__ import annotations
 
@@ -46,10 +55,12 @@ class Log:
         self.events.append(event)
         return event
 
-    def program(self, seconds, pid, ppid, exe, argv, *, took=None, exit=0, cwd=None, detached=False):
+    def program(self, seconds, pid, ppid, exe, argv, *, took=None, exit=0, cwd=None, detached=False, **fields):
         ended = None if took is None else iso(self.at(seconds + took))
+        if "background" not in fields:          # A1 logs: detached; A2 rows: background instead
+            fields["detached"] = detached
         return self.add(seconds, "program", pid=pid, ppid=ppid, exe=exe, argv=argv, cwd=cwd or self.project,
-                        exit=None if took is None else exit, ended=ended, detached=detached)
+                        exit=None if took is None else exit, ended=ended, **fields)
 
     def bash(self, seconds, pid, command, *, took, exit=0):
         return self.program(seconds, pid, 3999, "/usr/bin/bash", ["bash", "-c", command], took=took, exit=exit)
@@ -147,7 +158,249 @@ def build(now: datetime | None = None) -> tuple[list[dict], dict[str, list[dict]
     keep(session("s-partial-gh78", log, harness="codex", version="0.98.0", state="ended", observed="partial",
                  coverage={"programs": "sampled", "connections": "all", "files": "all"}, ended=stop,
                  end_reason="stopped by you"), log)
+
+    for item, log in (lanes_session(now - timedelta(hours=1, minutes=10)), outside_session(now - timedelta(hours=2, minutes=30))):
+        keep(item, log)
     return sessions, events
+
+
+# ---- A2 ------------------------------------------------------------------------------------------------------------
+HOME = "/home/you"
+REPO = "/home/you/code/shop"                      # shop-api is a worktree of this repository
+ALLOWED = {PROJECT: [{"path": f"{HOME}/data/price-lists", "mode": "read"},
+                     {"path": f"{HOME}/code/shared-fixtures", "mode": "write"}],
+           DOCS: []}
+# Allow folder…: what the core refuses, by path (the contract's list), and why
+REFUSED = {HOME: "home_folder", f"{HOME}/.ssh": "ssh_keys", f"{HOME}/.gnupg": "gpg_keys",
+           f"{HOME}/.local/share/keyrings": "keyring", f"{HOME}/.mozilla/firefox": "browser_profile",
+           f"{HOME}/.config/google-chrome": "browser_profile", f"{HOME}/.aws": "login_folder", f"{HOME}/.kube": "login_folder",
+           f"{HOME}/.docker": "login_folder", f"{HOME}/.config/gh": "login_folder", f"{HOME}/.npmrc": "login_folder",
+           f"{HOME}/.netrc": "login_folder", f"{HOME}/.config": "contains_secrets", f"{HOME}/notes.txt": "not_a_folder"}
+SETTINGS_DIFF = ("--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -2,5 +2,13 @@\n   \"permissions\": {\n"
+                 "     \"deny\": [\"Read(./.env)\"]\n-  }\n+  },\n+  \"hooks\": {\n+    \"PostToolUse\": [{\"matcher\": \"Bash\",\n"
+                 "+      \"hooks\": [{\"type\": \"command\", \"command\": \"scripts/format.sh\"}]}]\n+  }\n }\n")
+PRE_COMMIT_DIFF = ("--- /dev/null\n+++ b/hooks/pre-commit\n@@ -0,0 +1,4 @@\n+#!/bin/sh\n+# run the linters before each commit\n"
+                   "+ruff check src || exit 1\n+exec python -m pytest -q tests/unit\n")
+LOCK_DIFF = ("--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1204,6 +1204,11 @@\n     \"node_modules/decimal.js\": {\n"
+             "-      \"version\": \"10.4.2\",\n+      \"version\": \"10.4.3\",\n")
+README_DIFF = "--- a/README.md\n+++ b/README.md\n@@ -3,1 +3,2 @@\n Run the tests with pytest.\n+Totals are rounded to cents.\n"
+
+
+def lanes_grants(project=PROJECT, harness="claude"):
+    """Grants as the A2 core sends them: rows from the box's real mount list."""
+    state = [f"{HOME}/.claude", f"{HOME}/.claude.json"] if harness == "claude" else [f"{HOME}/.codex"]
+    rows = [{"mode": "write", "code": "project", "path": project, "by_user": False},
+            {"mode": "write", "code": "worktree_git", "path": f"{REPO}/.git/worktrees/shop-api", "by_user": False},
+            *({"mode": "write", "code": "harness_state", "path": p, "by_user": False} for p in state),
+            {"mode": "write", "code": "aqt_cache", "path": f"{HOME}/.cache/aqt/box-cache", "by_user": False},
+            {"mode": "write_temp", "code": "box_home_tmp", "path": "/tmp/aqt-box-ij90", "by_user": False},
+            *({"mode": "read", "code": "system", "path": p, "by_user": False} for p in ("/usr", "/etc", "/opt")),
+            {"mode": "read", "code": "harness_program", "path": f"{HOME}/.local/share/{harness}", "by_user": False},
+            *({"mode": "read", "code": "aqt_parts", "path": p, "by_user": False}
+              for p in ("/run/aqt-activity/packages", "/run/aqt-activity/dependencies")),
+            *({"mode": "read", "code": "dev_tools", "path": p, "by_user": False}
+              for p in (f"{HOME}/.local/share/uv", f"{HOME}/.nvm", f"{HOME}/.cargo/bin", f"{HOME}/.rustup")),
+            *({"mode": g["mode"], "code": "allowed_folder", "path": g["path"], "by_user": True} for g in ALLOWED.get(project, [])),
+            {"mode": "network", "code": "web_via_recorder", "path": "", "by_user": False},
+            {"mode": "hidden", "code": "everything_else", "path": "", "by_user": False}]
+    notes = ["git_author_passed", "local_sockets_inside", "no_ssh_or_git_login", {"code": "files_checked_every_n", "args": {"n": 5}}]
+    return rows, notes
+
+
+class Lanes(Log):
+    """A log with the A2 fields: tool calls, the rows they caused, hook runs as exec chains, places."""
+
+    def __init__(self, start, project):
+        super().__init__(start, project)
+        self.pid = 30
+        self.calls = 0
+
+    def tool(self, seconds, tool, summary, result="ok", **more):
+        self.calls += 1
+        call = f"toolu_{self.calls:02d}{'k3x9q'[self.calls % 5]}"
+        self.add(seconds, "tool", tool=tool, call_id=call, summary=summary, result=result, **more)
+        return call
+
+    def chain(self, seconds, argvs, *, took, exit=0, ppid=8, **fields):
+        """One process that runs several programs one after another (exec): the rows share its pid."""
+        self.pid += 1
+        pid = self.pid
+        step = took / len(argvs)
+        rows = []
+        for i, argv in enumerate(argvs):
+            last = i == len(argvs) - 1
+            rows.append(self.add(seconds + i * step * 0.1, "program", pid=pid, ppid=ppid, exe=f"/usr/bin/{argv[0]}", argv=argv,
+                                 cwd=self.project, exit=exit if last else None,
+                                 ended=iso(self.at(seconds + took)) if last else None, background=False, **fields))
+        return pid, rows
+
+    def hook(self, seconds, event):
+        self.chain(seconds, [["sh", "-c", f"aqt hook {event}"], ["aqt", "hook", event], ["python3", "-m", "aqt_cli", "hook", event]],
+                   took=0.18, aqt_hook=True)
+
+    def file(self, seconds, path, change, *, place, root=None, diff=None, size=0, **fields):
+        return self.add(seconds, "file", path=path, root=root or self.project, change=change, place=place, diff=diff, size=size, **fields)
+
+
+def lanes_session(start):
+    """Claude Code in shop-api (a worktree of shop), observed, with the agent's account. Ended after 21 min."""
+    log = Lanes(start, PROJECT)
+    claude_dir, cache, tmp = f"{HOME}/.claude", f"{HOME}/.cache/aqt/box-cache", "/tmp/aqt-box-ij90"
+    end = 21 * 60 + 4
+    log.add(0, "session", what="started", detail="Claude Code 2.1.340 in shop-api")
+    log.program(0.3, 8, 7, "/home/you/.local/share/claude/versions/2.1.340", ["claude"], took=end - 0.5, exit=0, background=False, harness=True)
+    log.hook(0.9, "session-start")
+    mcp = log.program(1.6, 12, 8, "/usr/bin/node", ["node", "/home/you/.local/share/claude/mcp/files-server.js"], background=False)
+    api = [2.1, 14.0, 31.0, 47.5, 61.0, 82.0, 97.0, 112.0, 141.0, 152.0, 168.0, 201.0, 212.0, 223.0, 240.0, 288.0, 340.0,
+           402.0, 455.0, 530.0, 611.0, 702.0, 815.0, 930.0, 1040.0, 1150.0, 1262.0]
+    for i, at in enumerate(api):
+        log.add(at, "connection", host="api.anthropic.com", port=443, proto="tcp", result="allowed", pid=8,
+                bytes_out=12000 + i * 1650, bytes_in=48000 + i * 9100)
+    log.add(3.0, "connection", host="statsig.anthropic.com", port=443, proto="tcp", result="allowed", pid=8, bytes_out=2210, bytes_in=530)
+    for at, name, change, size in ((2.6, ".claude.json", "modified", 18342), (4.0, "projects/-home-you-code-shop-api/2f1c.jsonl", "added", 4210),
+                                   (5.1, "todos/2f1c-agent.json", "added", 2), (150.0, "projects/-home-you-code-shop-api/2f1c.jsonl", "modified", 88211),
+                                   (300.0, "shell-snapshots/snapshot-bash-2f1c.sh", "added", 11904), (900.0, "statsig/statsig.cached.evaluations", "modified", 6021),
+                                   (1260.0, "projects/-home-you-code-shop-api/2f1c.jsonl", "modified", 402118)):
+        log.file(at, name, change, place="harness", root=HOME if name == ".claude.json" else claude_dir, size=size)
+
+    # 1 Bash: git status (bash execs git: one process)
+    call = log.tool(12.0, "Bash", "git status --short")
+    log.hook(12.05, "pre-tool-use")
+    log.chain(12.2, [["bash", "-c", "git status --short"], ["git", "status", "--short"]], took=0.05, tool_call=call)
+    log.hook(12.4, "post-tool-use")
+    # 2 Write notes.txt
+    call = log.tool(30.0, "Write", "notes.txt")
+    log.hook(30.05, "pre-tool-use")
+    log.file(30.4, "notes.txt", "added", place="project", diff=NOTES_DIFF, size=61, tool_call=call)
+    log.hook(30.6, "post-tool-use")
+    # 3 Bash: curl, with its connection
+    call = log.tool(45.0, "Bash", "curl -sS https://example.com -o /dev/null")
+    log.hook(45.05, "pre-tool-use")
+    pid, _ = log.chain(45.2, [["bash", "-c", "curl -sS https://example.com -o /dev/null"], ["curl", "-sS", "https://example.com", "-o", "/dev/null"]],
+                       took=0.49, tool_call=call)
+    log.add(45.3, "connection", host="example.com", port=443, proto="tcp", result="allowed", pid=pid, bytes_out=517, bytes_in=2048, tool_call=call)
+    log.hook(45.8, "post-tool-use")
+    # 4 Bash: a loop of 200 short programs
+    call = log.tool(60.0, "Bash", "for i in $(seq 200); do /bin/true; done")
+    log.hook(60.05, "pre-tool-use")
+    loop, _ = log.chain(60.2, [["bash", "-c", "for i in $(seq 200); do /bin/true; done"]], took=1.95, tool_call=call)
+    log.program(60.21, 400, loop, "/usr/bin/seq", ["seq", "200"], took=0.002, background=False, tool_call=call)
+    for i in range(200):
+        log.program(60.22 + i * 0.0095, 401 + i, loop, "/bin/true", ["true"], took=0.003 + (i % 7) * 0.001, background=False, tool_call=call)
+    log.hook(62.3, "post-tool-use")
+    # 5 Edit src/app.py
+    call = log.tool(95.0, "Edit", "src/app.py")
+    log.file(95.3, "src/app.py", "modified", place="project", diff=APP_DIFF, size=2310, tool_call=call)
+    # 6 Bash: npm install (registry connections, the download cache, the lock file)
+    call = log.tool(110.0, "Bash", "npm install decimal.js@10.4.3")
+    pid, _ = log.chain(110.2, [["bash", "-c", "npm install decimal.js@10.4.3"], ["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "install", "decimal.js@10.4.3"]],
+                       took=4.1, tool_call=call)
+    for i in range(3):
+        log.add(110.6 + i * 0.4, "connection", host="registry.npmjs.org", port=443, proto="tcp", result="allowed", pid=pid,
+                bytes_out=880 + i * 40, bytes_in=[31022, 140330, 9120][i], tool_call=call)
+    for i, name in enumerate(("_cacache/index-v5/3a/91/7c2e", "_cacache/content-v2/sha512/9f/1d/ab02", "_cacache/index-v5/c4/02/11fe",
+                              "_cacache/content-v2/sha512/0e/77/c5d1", "_logs/2026-11-29T14_02_11_201Z-debug-0.log", "_update-notifier-last-checked")):
+        log.file(112.0 + i * 0.3, name, "added", place="cache", root=f"{cache}/npm", size=[812, 140330, 790, 31022, 4410, 0][i], tool_call=call)
+    log.file(114.4, "package-lock.json", "modified", place="project", diff=LOCK_DIFF, size=48210, tool_call=call)
+    # 7 Edit .claude/settings.json: a hook that runs later (pinned)
+    call = log.tool(140.0, "Edit", ".claude/settings.json")
+    log.file(140.3, ".claude/settings.json", "modified", place="project", diff=SETTINGS_DIFF, size=402, runs_later=True, tool_call=call)
+    # 8 Bash: make setup copies a Git hook (pinned) and writes Git data
+    call = log.tool(152.0, "Bash", "make setup")
+    log.chain(152.2, [["bash", "-c", "make setup"], ["make", "setup"]], took=0.6, exit=0, tool_call=call)
+    log.chain(152.4, [["sh", "-c", "cp scripts/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit"],
+                      ["cp", "scripts/pre-commit", ".git/hooks/pre-commit"]], took=0.02, ppid=log.pid, tool_call=call)
+    log.file(152.6, "hooks/pre-commit", "added", place="worktree_git", root=f"{REPO}/.git", diff=PRE_COMMIT_DIFF, size=104,
+             runs_later=True, tool_call=call)
+    # 9 Bash: git commit (Git data folded)
+    call = log.tool(168.0, "Bash", "git commit -am 'Round totals to cents'")
+    log.chain(168.2, [["bash", "-c", "git commit -am 'Round totals to cents'"], ["git", "commit", "-am", "Round totals to cents"]], took=0.31, tool_call=call)
+    for i, name in enumerate(("index", "logs/HEAD", "ORIG_HEAD", "COMMIT_EDITMSG")):
+        log.file(168.4 + i * 0.05, name, "modified" if i < 2 else "added", place="worktree_git", root=f"{REPO}/.git/worktrees/shop-api",
+                 size=[9120, 812, 41, 22][i], tool_call=call)
+    for name in ("objects/4b/1e9c0d", "objects/a0/77f1e2", "objects/e3/5c90aa"):
+        log.file(168.6, name, "added", place="worktree_git", root=f"{REPO}/.git", size=310, tool_call=call)
+    # 10 Bash: the agent says it ran the tests; AQT saw no program for it (unmatched)
+    log.tool(201.0, "Bash", "python -m pytest -q", unmatched=True)
+    # 11 Read: no row expected
+    log.tool(212.0, "Read", "src/app.py")
+    # 12 WebFetch: the agent's own program fetched the page
+    call = log.tool(223.0, "WebFetch", "https://docs.python.org/3/library/decimal.html")
+    log.add(223.4, "connection", host="docs.python.org", port=443, proto="tcp", result="allowed", pid=8, bytes_out=1630, bytes_in=96018, tool_call=call)
+    # 13 Bash: a job that outlives its shell (background), ended by the box
+    call = log.tool(240.0, "Bash", "setsid nohup python -m http.server 8000 > /dev/null 2>&1 &")
+    shell, _ = log.chain(240.2, [["bash", "-c", "setsid nohup python -m http.server 8000 > /dev/null 2>&1 &"]], took=0.01, tool_call=call)
+    server = log.program(240.21, 520, shell, "/usr/bin/python3", ["python", "-m", "http.server", "8000"], background=True, tool_call=call)
+    # rows outside the agent's account: an edit in the project during the session (maybe yours), temporary files
+    log.file(600.0, "README.md", "modified", place="project", diff=README_DIFF, size=1406)
+    log.file(610.0, ".env.local", "modified", place="project", diff=None, size=118)      # a secret's name: no content
+    log.file(241.0, "pip-build-env-x1/setup.log", "added", place="temp", root=tmp, size=2104)
+    log.file(1262.5, "pip-build-env-x1/setup.log", "deleted", place="temp", root=tmp, size=0)
+    # a write in a folder you allowed
+    call = log.tool(700.0, "Write", f"{HOME}/code/shared-fixtures/totals.json")
+    log.file(700.2, "totals.json", "added", place="allowed", root=f"{HOME}/code/shared-fixtures", size=388, tool_call=call,
+             diff="--- /dev/null\n+++ b/totals.json\n@@ -0,0 +1,3 @@\n+{\"items\": 3,\n+ \"total\": \"41.65\"}\n")
+    log.hook(end - 0.4, "session-end")
+    done = iso(log.at(end))
+    mcp.update(ended=done, ended_by="box")
+    server.update(ended=done, ended_by="box")
+    log.add(end, "session", what="ended", detail_code="harness_exited")
+    log.events.sort(key=lambda e: (e["t"], e["seq"]))
+    for i, e in enumerate(log.events, 1):
+        e["seq"] = i
+    item = session("s-lanes-ij90", log, version="2.1.340", state="ended", ended=log.at(end), end_reason="harness_exited")
+    item["grants"], item["notes"] = lanes_grants()
+    item["origin"] = "aqt"
+    count(item, log.events)
+    return item, log
+
+
+def outside_session(start):
+    """Claude Code started in a plain terminal: AQT knows it only from its hook records (no AQT session id)."""
+    log = Log(start, DOCS)
+    log.add(0, "session", what="started", detail_code="outside_aqt")
+    steps = (("Read", "docs/index.md", "ok"), ("Edit", "docs/index.md", "ok"), ("Bash", "npm run build", "ok"),
+             ("WebSearch", "python decimal round half up", "ok"), ("Bash", "npm test", "error"),
+             ("Bash", "git add -A && git commit -m 'Docs title'", "ok"))
+    for i, (tool, summary, result) in enumerate(steps):
+        log.add(20 + i * 41.5, "tool", tool=tool, call_id=f"toolu_out{i}", summary=summary, result=result)
+    end = 6 * 60 + 12
+    log.add(end, "session", what="ended", detail_code="harness_exited")
+    item = session("s-outside-mn34", log, state="ended", observed="none", ended=log.at(end), end_reason="harness_exited", project=DOCS,
+                   coverage={"programs": "off", "connections": "off", "files": "off"})
+    item.update(grants=None, notes=[], origin="outside", log_hash=None)
+    count(item, log.events)
+    return item, log
+
+
+def count(item, log):
+    """counts with the A2 additions: tool calls, unmatched calls, files that run later."""
+    item["counts"] = {name: sum(e["source"] == source for e in log)
+                      for name, source in (("programs", "program"), ("connections", "connection"), ("files", "file"), ("tools", "tool"))}
+    item["counts"]["unmatched"] = sum(bool(e.get("unmatched")) for e in log)
+    item["counts"]["runs_later"] = len({(e["root"], e["path"]) for e in log if e["source"] == "file" and e.get("runs_later")})
+
+
+def needs(sessions):
+    """The Overview's Later item for each session that was not observed (A2: a session started outside AQT)."""
+    out = []
+    for s in sessions:
+        if s.get("observed") == "none":
+            agent = "Claude Code" if s["harness"] == "claude" else "Codex"
+            name = s["project"].rstrip("/").split("/")[-1]
+            out.append({"id": f"activity:{s['id']}", "key": "session_unobserved", "lane": "later", "state": "none", "severity": "low",
+                        "title": f"{agent} in {name} was started outside AQT",
+                        "detail": "Only the agent's own account exists. With Observe every start, AQT observes the next one.",
+                        "args": {"agent": agent, "project_name": name, "session": s["id"]}, "since": s["started"]})
+    return out
+
+
+def fake_data(now: datetime | None = None, **more) -> dict:
+    """Everything the page's fake core (activity_fake.js) answers from, as JSON."""
+    sessions, events = build(now)
+    return {"sessions": sessions, "events": events, "needs": needs(sessions), "projects": [PROJECT, DOCS],
+            "allowed": copy.deepcopy(ALLOWED), "refused": REFUSED, "observe": {"on": False, "harnesses": ["claude", "codex"],
+            "folder": f"{HOME}/.local/share/aqt/start", "changed": []}, **more}
 
 
 class MockSessions:
@@ -156,6 +409,46 @@ class MockSessions:
     def __init__(self, now: datetime | None = None, *, decisions: bool = True):
         self.sessions, self.events = build(now)
         self.decisions = decisions
+        self.allowed = copy.deepcopy(ALLOWED)
+        self.observe = {"on": False, "harnesses": ["claude", "codex"], "folder": f"{HOME}/.local/share/aqt/start", "changed": []}
+
+    def grants(self, method, parts, query, body):
+        """GET projects/grants?project=, POST projects/grants {project, path, mode}, POST projects/grants/remove."""
+        body = body or {}
+        project = query.get("project") if method == "GET" else body.get("project")
+        if project not in self.allowed:
+            return 404, {"ok": False, "reason_code": "not_a_project", "message": "not a connected project"}
+        if method == "GET" and parts == ["projects", "grants"]:
+            return 200, {"project": project, "grants": copy.deepcopy(self.allowed[project])}
+        if method != "POST":
+            return 404, {"ok": False, "message": "not found"}
+        if not self.decisions:
+            return 403, {"ok": False, "reason_code": "read_only", "message": "refused: this window is read-only"}
+        path = str(body.get("path") or "").rstrip("/")
+        known = [g for g in self.allowed[project] if g["path"] == path]
+        if parts == ["projects", "grants", "remove"]:
+            if not known:
+                return 404, {"ok": False, "reason_code": "not_allowed", "message": "this folder is not allowed"}
+            self.allowed[project].remove(known[0])
+            return 200, {"ok": True, "grants": copy.deepcopy(self.allowed[project])}
+        if body.get("mode") not in ("read", "write"):
+            return 400, {"ok": False, "reason_code": "bad_mode", "message": "mode is read or write"}
+        code = REFUSED.get(path) or ("inside_project" if path == project or path.startswith(project + "/") else None) \
+            or ("already_allowed" if known else None) or ("not_found" if not path.startswith("/") else None)
+        if code:
+            return 400, {"ok": False, "reason_code": code, "reason_text": f"refused: {code.replace('_', ' ')}"}
+        grant = {"path": path, "mode": body["mode"]}
+        self.allowed[project].append(grant)
+        return 200, {"ok": True, "grant": grant, "grants": copy.deepcopy(self.allowed[project])}
+
+    def observe_every_start(self, method, body):
+        if method == "POST":
+            if not self.decisions:
+                return 403, {"ok": False, "reason_code": "read_only", "message": "refused: this window is read-only"}
+            on = bool((body or {}).get("on"))
+            self.observe.update(on=on, changed=[f"{HOME}/.profile", f"{HOME}/.bashrc"] if on else [])
+            return 200, {"ok": True, **copy.deepcopy(self.observe)}
+        return 200, copy.deepcopy(self.observe)
 
     def find(self, sid):
         return next((s for s in self.sessions if s["id"] == sid), None)
@@ -168,6 +461,10 @@ class MockSessions:
     def handle(self, method: str, path: str, query: dict | None = None, body: dict | None = None):
         query = query or {}
         parts = [p for p in path.split("/") if p][1:]          # drop "api"
+        if parts[:2] == ["projects", "grants"]:
+            return self.grants(method, parts, query, body)
+        if parts == ["settings", "observe-every-start"]:
+            return self.observe_every_start(method, body)
         if parts[:1] != ["sessions"]:
             return 404, {"ok": False, "message": "not found"}
         if method == "GET" and parts == ["sessions"]:
