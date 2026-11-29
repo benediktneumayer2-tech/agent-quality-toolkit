@@ -450,7 +450,7 @@ function renderBack() {
 // The one state behind the readout, the headline, the REC lamp and the status rows (state.js).
 function desk() {
   return deskState({ overview: S.overview, problems: setupProblems(), decisions: !!(S.mode && S.mode.decisions),
-    projects: (S.projects || []).length, app: !!APP });
+    projects: S.overview?.project_count ?? (S.projects || []).length, app: !!APP });
 }
 // The REC lamp: lit green with "Rec" while recording runs, red with "Rec off" while it does not.
 function renderRec(d) {
@@ -531,11 +531,21 @@ async function applyStep(id) {
   else if (S.view === "settings") route();
   return { status, data };
 }
-// The app installs the aqt command (AppImage: ~/.local/bin/aqt), then checks again.
+function commandProblem(data) {
+  return msgOf(data, "error") || refusalWords(data.reason_code, data.reason_text) || t("AQT could not install its launcher.");
+}
+// Use the same guarded setup step from Overview, Settings and the wizard.
 async function installCommand() {
-  try { await desktopSettings({ aqt_command: true }); announce(t("Done: {what}", { what: t("Install the aqt command") })); }
-  catch (error) { announce(`${t("Not done:")} ${String(error.message || error)}`); }
-  await loadSetup().catch(() => null);
+  try {
+    const { status, data } = await post("/api/setup/apply", { check: "command" });
+    S.commandFailure = status === 200 && data.ok ? null : data;
+  } catch (error) {
+    S.commandFailure = {};
+  }
+  if (!S.commandFailure) {
+    toast(t("The AQT launcher is ready."));
+    await loadSetup().catch(() => null);
+  } else if (S.homeShown) drawHome();
   if (S.view === "settings") route();
 }
 // The setup checks (aqt status). Kept in S.setup for the pill and Settings.
@@ -855,7 +865,7 @@ async function route(keepInspector) {
   // Background refreshes already update the status and data. Preserve the wizard and focused forms
   // until navigation. The welcome step's language choice can redraw its own labels.
   const changeLanguage = LANG !== renderedLanguage && (area === WELCOME ? W.step === 1 : active?.id === "lang");
-  if (address === currentAddress && (area === WELCOME || editing) && !changeLanguage) return;
+  if (address === currentAddress && ((area === WELCOME && W.step !== 6) || editing) && !changeLanguage) return;
   currentAddress = address;
   renderedLanguage = LANG;
   const changed = S.path !== path;
@@ -1006,8 +1016,8 @@ async function runDeskAction(action, key) {
   const can = S.mode && S.mode.decisions;
   if (key) key.disabled = true;
   try {
-    if (action.apply && can) await applyStep(action.apply);
-    else if (action.install && can) await installCommand();
+    if ((action.install || action.apply === "command") && can) await installCommand();
+    else if (action.apply && can) await applyStep(action.apply);
     else if (action.verify) { await post("/api/trail/verify"); pollVerify(); toast(t("Verifying the log…")); await refresh().catch(() => null); }
     else if (action.path) go(action.path);
   } finally { if (key && key.isConnected) key.disabled = false; }
@@ -1015,11 +1025,12 @@ async function runDeskAction(action, key) {
 // When something other than a case is the state of the desk: what is true, and the one thing to do about it.
 function deskHero(d) {
   const vars = d.headlineVars.what ? { what: t(CHECK_WORDS[d.headlineVars.what] || d.headlineVars.what) } : {};
+  const failedInstall = S.commandFailure && (d.action?.install || d.action?.apply === "command");
   const key = d.action ? h("button", { class: "key signal wide", type: "button" }, h("span", { class: "key-words", text: t(d.action.label) }), icon("chevron-right")) : null;
   if (key) key.addEventListener("click", () => runDeskAction(d.action, key));
   return h("section", { class: `hero ${d.kind}`, role: "status" },
     h("p", { class: "hero-head" }, stateMark("blocked"), h("span", { class: "sentence", text: t(d.headline, vars) })),
-    h("p", { class: "calm-sub", text: t(d.sub) }), key);
+    h("p", { class: "calm-sub", text: failedInstall ? commandProblem(S.commandFailure) : t(d.sub) }), key);
 }
 // The status rows. A row with a problem is a key that opens its fix; a row that only informs is not a key.
 function statusRows(d) {
@@ -1068,7 +1079,8 @@ function overviewKey(data) {
   if (!data) return "";
   const s = data.status || {};
   return JSON.stringify([(data.needs || []).map((n) => [n.id, n.key, n.lane, n.severity, n.detail, n.args]), s.state, s.verifying,
-    !!(s.writer && s.writer.running), s.check && s.check.checked_at, data.setup && data.setup.needed, Math.floor(Date.now() / 60000)]);
+    !!(s.writer && s.writer.running), s.check && s.check.checked_at, data.setup && data.setup.needed, data.project_count,
+    Math.floor(Date.now() / 60000)]);
 }
 async function renderHome(main) {
   if (!S.overview) await refresh();
@@ -1136,6 +1148,7 @@ async function refresh(force) {
   renderTopbar();
   if (S.homeShown && (force || overviewKey(data) !== shownKey)) drawHome();
   else if (force && S.view === "settings" && !S.page) route();
+  if (data.status.verifying) pollVerify();
   return data;
 }
 let verifyTimer = null;
@@ -1538,7 +1551,15 @@ const CASES = {
       ? [wideKey(label, "refresh", async () => { await applyStep(step); await checkAgain(); }), t(FIX_WORDS[step][1])] : null;
     const base = { kind: null, subject: "", notice, details: [] };
     if (["trail_broken", "trail_changed", "trail_problems", "trail_missing"].includes(code)) {
-      const missing = code === "trail_missing";
+      if (status.state === "intact" || status.state === "unverified") {
+        const intact = status.state === "intact";
+        const f = caseAnatomy(main, null, { ...base, kind: t("Audit trail"), settled: intact,
+          sentence: intact ? t("Log intact") : status.verifying ? t("Verifying the log…") : t("Not verified yet."),
+          evidence: integrity(), details: linksPart([trailLink]) });
+        f.decide(t("What to do"), todo(intact ? [wideKey(t("Back to the Overview"), "chevron-right", () => go("/"))] : verifyRow()));
+        return;
+      }
+      const missing = status.state === "missing";
       const f = caseAnatomy(main, item, { ...base,
         sentence: missing ? t("There is no audit trail on this computer yet.") : t("The audit trail does not verify."),
         why: missing ? t("Without it, nothing your agents or you do is recorded.") : t("Records may have been changed or lost since the last check. Do not edit the log; find the cause first."),
@@ -2694,14 +2715,16 @@ function checkRow(row, { words, fixes, onFix, onAdd } = {}) {
   const problem = row.result === "warn" || row.result === "fail";
   const fix = (fixes || FIX_WORDS)[row.id];
   const out = h("div", { "aria-live": "polite" });
-  const explanation = row.id === "writer" && row.explanation_code === "cli.check.writer.down" && S.mode?.decisions
-    ? t("The recorder is stopped.") : msgOf(row, "explanation");
+  const install = row.id === "command" && problem && row.can_apply && S.mode?.decisions;
+  const explanation = install && S.commandFailure ? commandProblem(S.commandFailure)
+    : row.id === "writer" && row.explanation_code === "cli.check.writer.down" && S.mode?.decisions
+      ? t("The recorder is stopped.") : msgOf(row, "explanation");
   const developer = words === PROJECT_WORDS && DEVELOPER_ITEMS.has(row.id);
   let action = null;
-  if (row.id === "command" && problem && APP && row.data && row.data.in_app === "aqt_command" && S.mode && S.mode.decisions) {
-    const button = h("button", { class: "btn small primary", type: "button", text: t("Install the aqt command") });
+  if (install) {
+    const button = h("button", { class: "btn small primary", type: "button", text: S.commandFailure ? t("Try again") : t("Install the aqt command") });
     button.addEventListener("click", async () => { button.disabled = true; await installCommand(); button.disabled = false; });
-    action = h("div", { class: "fix" }, button, h("span", { class: "small muted", text: t("Agents report to AQT through the aqt command. Without it, your projects' hooks can't reach AQT.") }));
+    action = h("div", { class: "fix" }, button);
   } else if (row.id === "command" && problem) {
     action = h("div", { class: "fix-words" }, h("p", { class: "small", text: t("Agents report to AQT through the aqt command. Without it, your projects' hooks can't reach AQT.") }),
       row.fix ? commandLine(row.fix) : null);
@@ -2801,7 +2824,7 @@ function commandSection(setup) {
     commandLine("aqt status"), commandLine("aqt project init <folder>"), commandLine("aqt --help")];
 }
 // ---- the app's own settings, kept by the desktop shell (desktop_settings): start at login, the tray, the aqt
-// command (AppImage, macOS) and aqt:// links (AppImage). They act at once and can be switched back.
+// command (macOS) and aqt:// links (AppImage). They act at once and can be switched back.
 async function desktopSettings(change) {
   return APP.invoke("desktop_settings", change ? { change } : {});
 }
@@ -2822,7 +2845,7 @@ function appSettingRows(d, { keys, onChange }) {
     });
     rows.push(h("div", { class: "check" }, input, h("label", { for: input.id }, words[key][0], words[key][1] ? h("span", { class: "small muted", text: ` ${words[key][1]}` }) : null)));
   }
-  // something to install: the aqt command where the shell offers it (AppImage, macOS), aqt:// links in an AppImage
+  // something to install: the macOS command or aqt:// links in an AppImage
   const install = (key, done, button) => {
     const offered = key === "aqt_command" ? d.aqt_command != null : !!d.appimage;
     if (!keys.includes(key) || !offered) return null;
@@ -2837,7 +2860,7 @@ function appSettingRows(d, { keys, onChange }) {
   rows.push(mac
     ? said(install("aqt_command", t("The aqt command is installed in /usr/local/bin."), t("Install 'aqt' command")),
       `${reach} ${t("Links aqt and aqt-toolkit in /usr/local/bin to this app's command, so that agents and terminals find it. macOS asks for an administrator's password. An aqt of another program there is never replaced.")}`)
-    : said(install("aqt_command", t("The aqt command is installed in ~/.local/bin."), t("Install the aqt command")), reach),
+    : null,
   said(install("links", t("aqt:// links open this app."), t("Register aqt:// links")),
     t("Links in notifications and in the terminal (aqt://…) then open the matching page in this app.")));
   return [...rows, can ? null : h("p", { class: "small muted", text: t("Read-only: these settings cannot be changed here.") }), out];
@@ -3026,7 +3049,7 @@ const WIZARD_HINT_DELAY = 150;
 const W = { step: 1, reached: 1, name: "", role: "", other: "", custom: "", customOpen: false, id: "", check: null };
 let pendingPass = "";      // the passphrase between step 3 and the signing key in step 4: page memory only
 const ROLES = [["developer", "Developer"], ["quality-manager", "Quality manager"]];
-const SUBSTEPS = [["writer", "Start recording"],
+const SUBSTEPS = [["command", "Install the aqt command"], ["writer", "Start recording"],
   ["spool", "Move waiting records into the trail"], ["enrol", "Create your signing key"], ["signoff.config", "Save your signing settings"],
   ["trail.config", "Save the settings for the audit-trail review"]];
 
@@ -3062,7 +3085,12 @@ async function renderWelcome(main) {
   const readOnly = !S.mode || !S.mode.decisions;
   const enrolled = () => !!(S.setup && S.setup.signer);
   const doneStep = (n) => (n === 2 || n === 3 ? enrolled() || W.reached > n : n === 4 ? !(S.setup && S.setup.needed) : W.reached > n);
-  const goStep = (n) => { W.step = n; W.reached = Math.max(W.reached, n); draw(); document.getElementById("step-title")?.focus(); };
+  const goStep = (n) => {
+    W.step = n;
+    W.reached = Math.max(W.reached, n);
+    draw();
+    (body.querySelector("#ob-name") || body.querySelector("#ob-pass") || body.querySelector("#step-title"))?.focus();
+  };
   const title = (words) => h("h2", { id: "step-title", tabindex: "-1", text: words });
   const nav = (...buttons) => h("div", { class: "actions step-actions" }, ...buttons);
   const back = (n) => h("button", { class: "btn ghost", type: "button", text: t("Back"), onclick: () => goStep(n) });
@@ -3103,15 +3131,22 @@ async function renderWelcome(main) {
       return h("label", { class: "radio" }, h("input", { type: "radio", name: "ob-role", value, checked, onchange: () => { W.role = value || other.value.trim(); if (!value) other.focus(); update(); } }), value ? roleWord(value) : t(words));
     });
     other.addEventListener("input", () => { W.other = other.value; roleRadios[2].querySelector("input").checked = true; W.role = other.value.trim(); update(); });
-    const idCode = h("code", { class: "id-big", text: W.id || "human:…" });
-    const custom = h("input", { id: "ob-custom", type: "text", spellcheck: "false", value: W.custom || W.id, "aria-describedby": "ob-id-msg" });
+    const idText = document.createTextNode(vis(W.id || "human:…"));
+    const idCode = h("code", { class: "id-big" }, idText);
+    const custom = h("input", { id: "ob-custom", type: "text", spellcheck: "false", value: W.custom, "aria-describedby": "ob-id-msg" });
     const customBox = h("div", { class: "field", hidden: !W.customOpen }, h("label", { for: "ob-custom", text: t("Your ID (lower case letters, digits, . _ or -)") }), custom);
     const customize = h("button", { class: "btn small ghost", type: "button", "aria-expanded": String(W.customOpen), text: t("Customise") });
     const message = h("p", { id: "ob-id-msg", class: "small", "aria-live": "polite" });
     const showHint = wizardHint(message);
     showHint("muted", t("Type your name: the ID is made from it."));
     const next = h("button", { class: "btn primary", type: "button", text: t("Continue"), disabled: true, onclick: () => goStep(3) });
-    customize.addEventListener("click", () => { W.customOpen = !W.customOpen; customBox.hidden = !W.customOpen; customize.setAttribute("aria-expanded", String(W.customOpen)); if (W.customOpen) { custom.value = W.custom || W.id.replace(/^human:/, ""); custom.focus(); } else { W.custom = ""; update(); } });
+    customize.addEventListener("click", () => {
+      W.customOpen = !W.customOpen;
+      customBox.hidden = !W.customOpen;
+      customize.setAttribute("aria-expanded", String(W.customOpen));
+      if (W.customOpen) { custom.value = W.id.replace(/^human:/, ""); custom.focus(); }
+      update();
+    });
     let timer = null;
     let asked = 0;
     async function check() {
@@ -3126,7 +3161,8 @@ async function renderWelcome(main) {
       if (ticket !== asked || !message.isConnected) return;
       W.check = answer;
       W.id = answer.id;
-      idCode.textContent = vis(answer.id || "human:…");
+      const idWords = vis(answer.id || "human:…");
+      if (idText.data !== idWords) idText.data = idWords;
       if (!answer.id) showHint("muted", t("Type your name: the ID is made from it."));
       else if (answer.taken) showHint("fail", t("This ID is already used. IDs are never reused: change it under Customise."));
       else if (!answer.valid) showHint("warn", t("Only lower case letters, digits, . _ and - after human:. For example {id}.", { id: answer.suggestion || "human:alice" }));
@@ -3135,15 +3171,15 @@ async function renderWelcome(main) {
     }
     function update() {
       W.name = name.value;
-      W.custom = custom.value;
-      next.disabled = true;
+      W.custom = W.customOpen ? custom.value : "";
+      if (!next.disabled) next.disabled = true;
       ++asked; // an in-flight check is stale as soon as the fields change
       clearTimeout(timer);
       timer = setTimeout(() => { if (message.isConnected) check(); }, WIZARD_HINT_DELAY);
     }
     name.addEventListener("input", update);
     custom.addEventListener("input", update);
-    setTimeout(() => { if (name.isConnected) { name.focus(); if (W.name) check(); } }, 0);
+    if (W.name) update();
     return [title(t("Who are you?")),
       h("p", { class: "lede", text: t("Your name and role appear with every signature you make.") }),
       h("div", { class: "field" }, h("label", { for: "ob-name", text: t("Your name, as it appears on signatures") }), name,
@@ -3182,7 +3218,6 @@ async function renderWelcome(main) {
     next.addEventListener("click", proceed);
     two.addEventListener("keydown", (e) => { if (e.key === "Enter") proceed(); });
     updateHint();
-    setTimeout(() => { if (one.isConnected) one.focus(); }, 0);
     return [title(t("Your passphrase")),
       h("p", { class: "lede", text: t("It unlocks your signing key. AQT asks for it at every signature.") }),
       h("div", { class: "field" }, h("label", { for: "ob-pass", text: t("Passphrase") }), one),
@@ -3193,11 +3228,15 @@ async function renderWelcome(main) {
   }
   function trailStep() {
     const rows = Object.fromEntries((S.setup.checks || []).map((c) => [c.id, c]));
-    const subs = SUBSTEPS.filter(([id]) => id !== "spool" || (rows.spool && rows.spool.result !== "ok")).map(([id, label]) => {
+    const subs = SUBSTEPS.filter(([id]) => id === "command" ? rows.command?.can_apply
+      : id !== "spool" || (rows.spool && rows.spool.result !== "ok")).map(([id, label]) => {
       const done = id === "enrol" ? enrolled() : id !== "writer" && rows[id]?.result === "ok";
       return { id, label, state: done ? "done" : "todo", detail: "", fix: "" };
     });
     const line = h("p", { class: "lede", "aria-live": "polite", text: t("AQT keeps a tamper-evident log of what you and your agents do.") });
+    const recorderNote = h("p", { id: "recorder-note", class: "small muted", hidden: !W.hostedRecorder,
+      text: machineName() ? t("AQT records on {machine} while connected.", { machine: machineName() })
+        : APP ? t("AQT records while it runs and starts with your computer.") : t("AQT records while the browser server runs.") });
     const listEl = h("ol", { class: "substeps" });
     const details = h("details", { class: "as-command-box" }, h("summary", { text: t("Details") }), listEl);
     const drawSubs = () => put(clear(listEl), subs.map((x) => h("li", { class: `sub ${x.state}` },
@@ -3231,16 +3270,19 @@ async function renderWelcome(main) {
           const row = data.check || {};
           if (status === 200 && data.ok) {
             if (x.id === "enrol") pendingPass = "";
-            if (x.id === "writer") W.hostedRecorder = !!data.hosted;
+            if (x.id === "writer") { W.hostedRecorder = !!data.hosted; recorderNote.hidden = !W.hostedRecorder; }
             x.state = row.result === "skip" ? "skipped" : "done";
             continue;
           }
           if (x.id === "enrol" && status === 400) editStep = 2;
           go4.textContent = vis(editStep ? t("Change name or ID") : t("Try again"));
-          line.textContent = vis(x.id === "writer" ? recorderProblem(data) : t("AQT could not finish this setup step."));
-          x.detail = x.id === "writer" ? [data.socket, data.error].filter(Boolean).join(" · ")
-            : [data.error, msgOf(row, "explanation") || msgOf(data, "message")].filter(Boolean).join(" · ");
-          x.fix = x.id === "writer" ? "" : row.fix || "";
+          if (x.id === "command") line.textContent = vis(commandProblem(data));
+          else {
+            line.textContent = vis(x.id === "writer" ? recorderProblem(data) : t("AQT could not finish this setup step."));
+            x.detail = x.id === "writer" ? [data.socket, data.error].filter(Boolean).join(" · ")
+              : [msgOf(data, "error"), msgOf(row, "explanation") || msgOf(data, "message")].filter(Boolean).join(" · ");
+            x.fix = x.id === "writer" ? "" : row.fix || "";
+          }
         }
         x.state = "failed";
         drawSubs();
@@ -3254,14 +3296,12 @@ async function renderWelcome(main) {
     };
     go4.addEventListener("click", run);
     drawSubs();
-    return [title(t("Audit trail")), line, nav(go4), details];
+    return [title(t("Audit trail")), line, recorderNote, nav(go4), details];
   }
   function projectStep() {
     const box = h("div", { class: "connect-box" });
     setTimeout(() => connectFlow(box, { onDone: () => goStep(6), onLater: () => goStep(6), laterLabel: t("Later") }), 0);
     return [title(t("First project")),
-      W.hostedRecorder ? h("p", { class: "note-box", text: machineName() ? t("AQT records on {machine} while connected.", { machine: machineName() })
-        : APP ? t("AQT records while it runs and starts with your computer.") : t("AQT records while the browser server runs.") }) : null,
       h("p", { class: "lede", text: t("Choose the folder of a project your agents work in. AQT shows, file by file, what it adds before anything is written.") }),
       box];
   }
@@ -3350,7 +3390,5 @@ async function start() {
   loadSetup().catch(() => null);
   setInterval(() => { loadSetup().catch(() => null); }, 300000);
   setInterval(() => { refresh().catch(() => {}); }, 15000);
-  const status = S.overview && S.overview.status;
-  if (status && status.verifying) pollVerify();
 }
 start();

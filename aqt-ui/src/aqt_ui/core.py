@@ -228,7 +228,8 @@ class Core:
             return Response(200, self.session_info())
         if route == ("GET", "overview"):
             from .views.overview import build
-            return Response(200, build(self))
+            self.reload_config()
+            return Response(200, {**build(self), "project_count": sum(p.is_dir() for p in self.config.projects)})
         if route == ("POST", "trail", "verify"):
             started = self.trail.verify_now()
             return Response(202, {"ok": True, "started": started})
@@ -362,8 +363,13 @@ class Core:
             def apply(body):
                 check = str(body.get("check") or "")
                 if check == "writer":
-                    return self.recorder.ensure()
+                    result = self.recorder.ensure()
+                    if self.trail.check is None or self.trail.check.get("missing"):
+                        self.trail.verify_now()
+                    return result
                 result = setup.apply(check)
+                if result.get("applied") and check == "trail.init":
+                    self.trail.verify_now()
                 if result.get("applied") and check == "trail.config":
                     # the setup wrote trail.toml with this computer's time zone: the person keeps those values, on record
                     differs = self.trail.review_profile()["differs_from_builtin"]
@@ -400,6 +406,8 @@ class Core:
             fresh = load_config(self.config.path)
         except (OSError, ValueError) as error:
             self.log(f"aqt-ui: ui.toml cannot be read again: {error}")
+            return
+        if fresh.path is None:
             return
         if fresh.projects != self.config.projects:
             self.changes = ChangesView(fresh.projects)

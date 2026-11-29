@@ -21,6 +21,7 @@ use crate::window::{self, WindowState};
 
 #[cfg(not(target_os = "macos"))]
 pub const SCHEME: &str = "aqt"; // macOS: the app bundle declares the scheme
+#[cfg(unix)]
 pub const COMMAND_NAMES: [&str; 2] = ["aqt", "aqt-toolkit"]; // the toolkit's command and its second name
 const TRAY: &str = "main";
 const SUMMARY_FROM: usize = 4; // this many new cases at once: one notification for all of them
@@ -487,10 +488,10 @@ pub(crate) fn save(app: &AppHandle, key: &str, value: Value) -> Result<(), Strin
 }
 
 /// The app's own settings and what it set up in the system, for the page's Settings. `change` may set
-/// `close_to_tray` and `autostart` (true or false), ask for `aqt_command: true` (the AppImage's
-/// `~/.local/bin/aqt`, the macOS app's `/usr/local/bin/aqt`) or `links: true` (register `aqt://` for the AppImage),
+/// `close_to_tray` and `autostart` (true or false), ask for `aqt_command: true` (macOS's
+/// `/usr/local/bin/aqt`) or `links: true` (register `aqt://` for the AppImage),
 /// and give the tray menu's words in the page's language (`menu`: `{"open", "needs", "on_top", "mode", "quit"}`, kept until the app
-/// ends). `aqt_command` is null where there is nothing to install (the .deb has `/usr/bin/aqt`). Async, so that the D-Bus
+/// ends). On Linux, the guarded core setup handles the AppImage's command. Async, so that the D-Bus
 /// and `xdg-mime` calls run off the main thread.
 #[tauri::command]
 pub async fn desktop_settings(app: AppHandle, change: Option<Value>) -> Result<Value, String> {
@@ -507,6 +508,7 @@ pub async fn desktop_settings(app: AppHandle, change: Option<Value>) -> Result<V
             if on { launcher.enable() } else { launcher.disable() }.map_err(|e| format!("start at login: {e}"))?;
         }
     }
+    #[cfg(target_os = "macos")]
     if change.get("aqt_command") == Some(&Value::Bool(true)) {
         install_command(&app)?;
     }
@@ -514,12 +516,16 @@ pub async fn desktop_settings(app: AppHandle, change: Option<Value>) -> Result<V
         register_links(&app)?;
     }
     let appimage = std::env::var("APPIMAGE").ok();
+    #[cfg(target_os = "macos")]
+    let aqt_command = command_links(&app).map(|links| links.iter().any(|(_, ours)| *ours));
+    #[cfg(not(target_os = "macos"))]
+    let aqt_command: Option<bool> = None;
     Ok(json!({
         "close_to_tray": close_to_tray(&app),
         "tray": has_tray(),
         "autostart": app.autolaunch().is_enabled().unwrap_or(false),
         "appimage": appimage,
-        "aqt_command": command_links(&app).map(|links| links.iter().any(|(_, ours)| *ours)),
+        "aqt_command": aqt_command,
         "aqt_command_folder": COMMAND_FOLDER,
         "links": appimage.is_none() || links_registered(&app),
     }))
@@ -531,57 +537,6 @@ pub async fn desktop_settings(app: AppHandle, change: Option<Value>) -> Result<V
 const COMMAND_FOLDER: &str = "~/.local/bin";
 #[cfg(target_os = "macos")]
 const COMMAND_FOLDER: &str = "/usr/local/bin";
-
-/// `~/.local/bin/aqt` and `~/.local/bin/aqt-toolkit` (the second name, for systems where another aqt comes
-/// first on PATH), each with whether it is a link to this AppImage.
-#[cfg(not(target_os = "macos"))]
-fn command_links(app: &AppHandle) -> Option<Vec<(PathBuf, bool)>> {
-    let dir = app.path().home_dir().ok()?.join(".local").join("bin");
-    let image = std::env::var_os("APPIMAGE")?;
-    Some(
-        COMMAND_NAMES
-            .iter()
-            .map(|name| {
-                let link = dir.join(name);
-                let ours = std::fs::read_link(&link).is_ok_and(|target| target.as_os_str() == image);
-                (link, ours)
-            })
-            .collect(),
-    )
-}
-
-/// The AppImage's `aqt` command: links `~/.local/bin/aqt` and `~/.local/bin/aqt-toolkit` to the AppImage file,
-/// which runs the bundled `aqt` when it is called by either name. Another program under one of these names
-/// (an `aqt` from pip or uv, or aqtinstall's) is never replaced; it fails only when neither name is free.
-#[cfg(not(target_os = "macos"))]
-fn install_command(app: &AppHandle) -> Result<(), String> {
-    let links = command_links(app).ok_or("only the AppImage needs this: the .deb package installs /usr/bin/aqt")?;
-    let mut taken = Vec::new();
-    for (link, ours) in &links {
-        if *ours {
-            continue;
-        }
-        if link.symlink_metadata().is_ok() {
-            taken.push(link.display().to_string());
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            std::fs::create_dir_all(link.parent().unwrap()).map_err(|e| e.to_string())?;
-            std::os::unix::fs::symlink(std::env::var_os("APPIMAGE").unwrap(), link)
-                .map_err(|e| format!("{}: {e}", link.display()))?;
-        }
-        #[cfg(not(unix))]
-        return Err("not on this system".into());
-    }
-    if taken.len() == links.len() {
-        return Err(format!(
-            "{} exist already (other programs, e.g. an aqt from pip or uv); remove one first if agents should run this app's aqt",
-            taken.join(" and ")
-        ));
-    }
-    Ok(())
-}
 
 // -- macOS: the aqt command in /usr/local/bin, as an editor installs its command ---------------------------------
 

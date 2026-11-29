@@ -671,6 +671,8 @@ export const DE = {
   "Agent session": "Agenten-Sitzung",
   "Agents can reach AQT": "Agenten erreichen AQT",
   "Agents can't reach AQT": "Agenten erreichen AQT nicht",
+  "AQT could not install its launcher.": "AQT konnte seinen Aufruf nicht installieren.",
+  "The AQT launcher is ready.": "Der AQT-Aufruf ist einsatzbereit.",
   "Agents report to AQT through the aqt command. Without it, your projects' hooks can't reach AQT.": "Agenten melden sich über den Befehl aqt bei AQT. Ohne ihn erreichen die Hooks deiner Projekte AQT nicht.",
   "All events": "Alle Ereignisse",
   "All refused decisions": "Alle abgewiesenen Entscheidungen",

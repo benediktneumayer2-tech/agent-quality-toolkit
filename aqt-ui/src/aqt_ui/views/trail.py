@@ -295,9 +295,10 @@ class TrailView:
 
     # -- verification ----------------------------------------------------------------------------------
     def verify_now(self, wait: bool = False) -> bool:
-        """Start a full verification in the background; False if one is already running."""
+        """Start verifying an existing trail in the background."""
+        self.fresh_config()
         with self._lock:
-            if self.running:
+            if self.running or not self.config.trail_path.exists():
                 return False
             self.running = True
         thread = threading.Thread(target=self._verify, daemon=True, name="aqt-ui-verify")
@@ -380,7 +381,7 @@ class TrailView:
         rows = self.index.refresh()
         if not self.config.trail_path.exists():
             state = "missing"
-        elif check is None or check.get("error"):
+        elif check is None or check.get("error") or check.get("missing"):
             state = "unverified"
         elif changed:
             state = "changed"

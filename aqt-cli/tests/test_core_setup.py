@@ -4,7 +4,9 @@ HOME and XDG folders and a fake ``systemctl --user`` (conftest.env)."""
 
 import json
 import os
+import shlex
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from aqt_signoff.settings import load_settings
 from aqt_trail.config import load_config
 from aqt_trail.state import init_state, open_writer
 
-from aqt_cli import checks
+from aqt_cli import checks, project
 from aqt_ui.config import UiConfig
 from aqt_ui.core import Core
 from aqt_ui.guard import Guard, Mode
@@ -78,8 +80,18 @@ def test_recorder_is_hosted_restarted_and_stopped_without_a_service_manager():
     core = core_for()
     config = load_config()
     try:
+        core.trail.verify_now(wait=True)  # the desktop starts before any trail exists
         status, answer = post(core, "/api/setup/apply", {"check": "writer"})
         assert status == 200 and answer["ok"] and answer["hosted"]
+        deadline = time.monotonic() + 5
+        while True:
+            overview = get(core, "/api/overview")[1]
+            assert overview["status"]["state"] in ("unverified", "intact")
+            if not overview["status"]["verifying"]:
+                assert overview["status"]["state"] == "intact"
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
         first = core.recorder._child
         assert first is not None and checks._writer_head(config)
         first.kill()  # this test owns the child
@@ -188,7 +200,8 @@ def test_read_only_and_agent_cores_refuse_every_setup_change(tmp_path, systemd, 
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     for core in (core_for(Mode(False, "started with --read-only", explicit=True)), core_for(parent=AGENT)):
-        for path, body in (("/api/setup/apply", {"check": "trail.init"}), ("/api/setup/apply", {"check": "writer"}),
+        for path, body in (("/api/setup/apply", {"check": "command"}), ("/api/setup/apply", {"check": "trail.init"}),
+                           ("/api/setup/apply", {"check": "writer"}),
                            ("/api/setup/enrol", enrol_body()),
                            ("/api/projects/connect", {"path": str(repo), "items": ["instructions", "ui.project"]})):
             status, answer = post(core, path, body)
@@ -227,10 +240,85 @@ def test_project_preview_writes_nothing_and_connect_applies_only_the_chosen_item
     rows = {row["id"]: row for row in done["checks"]}
     assert rows["claude.hooks"]["result"] == "ok" and rows["claude.deny"]["result"] == "warn"
 
+    assert get(core, "/api/overview")[1]["project_count"] == 1
     status, listed = get(core, "/api/projects")
     assert status == 200 and [p["root"] for p in listed["projects"]] == [str(repo.resolve())]
     assert core.config.projects and core.changes is not None                       # the core read ui.toml again
     assert listed["can_disconnect"] is False
+
+
+@LINUX_SYSTEMD
+def test_appimage_setup_records_from_the_saved_hook_without_path(tmp_path, monkeypatch, start_writer):
+    core = core_for()
+    assert post(core, "/api/setup/apply", {"check": "trail.init"})[1]["ok"]
+    start_writer()
+
+    # Stand in for the AppImage's CLI entry point, using the real toolkit and writer.
+    image = tmp_path / "AQT.AppImage"
+    image.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m aqt_cli.cli "$@"\n')
+    image.chmod(0o755)
+    monkeypatch.setenv("APPIMAGE", str(image))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("HOME", str(tmp_path / "home with spaces"))
+    assert post(core, "/api/setup/apply", {"check": "command"})[1]["ok"]
+    command_check = next(row for row in get(core, "/api/setup")[1]["checks"] if row["id"] == "command")
+    assert command_check["result"] == "ok" and Path(command_check["data"]["path"]).is_absolute()
+
+    repo = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    status, done = post(core, "/api/projects/connect",
+                        {"path": str(repo), "items": ["claude.hooks", "ui.project", "git.hook"]})
+    assert status == 200 and done["ok"], done
+    assert {"claude.hooks", "ui.project", "git.hook"} <= set(done["done"])
+    settings = json.loads((repo / ".claude/settings.json").read_text())
+    command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert shlex.split(command) == [command_check["data"]["path"], "trail", "hook", "claude-code"]
+    payload = {"hook_event_name": "PreToolUse", "session_id": "setup-test", "tool_name": "Read",
+               "tool_input": {"file_path": "example.txt"}, "cwd": str(repo)}
+    subprocess.run(command, shell=True, cwd=repo, input=json.dumps(payload), text=True, check=True)
+    records = [json.loads(line) for line in load_config().trail_path.read_text().splitlines()]
+    assert any(row["action"] == "tool.call" and row["data"]["source"]["session"] == "setup-test" for row in records)
+
+
+@LINUX_SYSTEMD
+def test_launcher_install_failure_is_coded_and_leaves_existing_commands_alone(tmp_path, monkeypatch):
+    image = tmp_path / "AQT.AppImage"
+    image.touch(mode=0o755)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("APPIMAGE", str(image))
+    bin_dir = Path.home() / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    for name in checks.NAMES:
+        (bin_dir / name).write_text("other program")
+    status, answer = post(core_for(), "/api/setup/apply", {"check": "command"})
+    assert status == 200 and not answer["ok"]
+    assert answer["error_code"] == "cli.check.command.names_taken"
+    assert answer["error_args"] == {"folder": str(bin_dir)}
+    assert all((bin_dir / name).read_text() == "other program" for name in checks.NAMES)
+
+
+@LINUX_SYSTEMD
+def test_reconnecting_updates_existing_project_hooks_in_place(tmp_path, monkeypatch):
+    repo = tmp_path / "project"
+    repo.mkdir()
+    core = core_for()
+    selection = {"path": str(repo), "items": ["claude.hooks"]}
+    assert post(core, "/api/projects/connect", selection)[1]["ok"]  # the old, PATH-based hooks
+    path = repo / ".claude/settings.json"
+    before = json.loads(path.read_text())
+    image = tmp_path / "AQT.AppImage"
+    image.touch(mode=0o755)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("APPIMAGE", str(image))
+    assert post(core, "/api/setup/apply", {"check": "command"})[1]["ok"]
+    assert post(core, "/api/projects/connect", selection)[1]["backups"] == 1
+    after = json.loads(path.read_text())
+    assert {event: len(groups) for event, groups in before["hooks"].items()} == \
+        {event: len(groups) for event, groups in after["hooks"].items()}
+    assert all(shlex.split(handler["command"])[0] == str(checks.bundled_hook_launcher())
+               for groups in after["hooks"].values() for group in groups for handler in group["hooks"])
+    assert project.check_hooks(project.ProjectContext(root=repo)).result == checks.OK
 
 
 @pytest.mark.parametrize("path", ["", "relative/dir", "/does/not/exist"])

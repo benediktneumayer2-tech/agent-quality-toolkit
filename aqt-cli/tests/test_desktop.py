@@ -121,21 +121,22 @@ def test_command_check_without_aqt_on_path(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="AppImages exist only on Linux")
-def test_frozen_appimage_runtime_counts_the_link_to_its_appimage(tmp_path, monkeypatch):
+def test_frozen_appimage_uses_its_launcher_outside_path(tmp_path, monkeypatch):
     image = fake_aqt(tmp_path / "Apps", "AQT.AppImage")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "aqt").symlink_to(image)
+    bin_dir = Path.home() / ".local/bin"
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setenv("APPIMAGE", str(image))
-    monkeypatch.setenv("PATH", str(bin_dir))
-    assert check_command(Context()).result == "ok"
-    assert trail_command() == [str(bin_dir / "aqt"), "trail"]             # the systemd unit's stable command
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     result = check_command(Context())
     assert result.result == "warn" and result.fix == f"ln -s {image} ~/.local/bin/aqt"
-    assert result.data["in_app"] == "aqt_command"                       # the app's Settings install it
+    assert result.can_apply and result.data["in_app"] == "aqt_command"
     assert trail_command() == [str(image), "--cli", "trail"]
+    other = fake_aqt(bin_dir, version="another program")
+    checks.step_command(Context())
+    result = check_command(Context())
+    assert result.result == "ok" and other.is_file() and not other.is_symlink()
+    assert (bin_dir / "aqt-toolkit").resolve() == image
+    assert trail_command() == [str(bin_dir / "aqt-toolkit"), "trail"]
 
 
 def test_the_command_check_is_in_aqt_status():

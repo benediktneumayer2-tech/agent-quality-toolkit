@@ -454,6 +454,12 @@ export const MESSAGES = {
   "ui.trail.unlock_failed": {"en": "could not unlock the key: {error}", "de": "der Schlüssel ließ sich nicht entsperren: {error}"},
   // aqt-cli: the checks of aqt status and aqt project status (Settings, Projects, the first-run setup)
   "cli.check.command.missing": {"en": "no {name} command on PATH{other}: the hooks aqt project init writes cannot run", "de": "kein Befehl {name} im Suchpfad{other}: Die Hooks, die AQT in deine Projekte schreibt, können nicht laufen"},
+  "cli.check.command.launcher_ok": {"en": "Agents can run AQT at {path}.", "de": "Agenten können AQT unter {path} aufrufen."},
+  "cli.check.command.launcher_missing": {"en": "Install the AQT launcher so agents can report.", "de": "Installiere den AQT-Aufruf, damit Agenten ihre Aktivitäten melden können."},
+  "cli.check.command.image_missing": {"en": "AQT could not find an executable AppImage at {path}.", "de": "AQT konnte unter {path} kein ausführbares AppImage finden."},
+  "cli.check.command.write_denied": {"en": "AQT does not have permission to write its launcher in {folder}.", "de": "AQT hat keine Berechtigung, seinen Aufruf in {folder} anzulegen."},
+  "cli.check.command.write_failed": {"en": "AQT could not write its launcher in {folder} (system error {number}).", "de": "AQT konnte seinen Aufruf in {folder} nicht anlegen (Systemfehler {number})."},
+  "cli.check.command.names_taken": {"en": "AQT could not install its launcher because both aqt and aqt-toolkit already exist in {folder}.", "de": "AQT konnte seinen Aufruf nicht installieren, weil aqt und aqt-toolkit in {folder} bereits vorhanden sind."},
   "cli.check.command.ok": {"en": "agents run this AQT as {name} ({path}){other}", "de": "Agenten nutzen dieses AQT als {name} ({path}){other}"},
   "cli.check.command.other": {"en": "agents run another {name}: {path} comes first on PATH, not this one ({mine}){other}", "de": "Agenten nutzen ein anderes {name}: {path} steht im Suchpfad vorn, nicht dieses ({mine}){other}"},
   "cli.check.command.other_aqt": {"en": "; the first aqt on PATH ({aqt}) is another program", "de": "; das erste aqt im Suchpfad ({aqt}) ist ein anderes Programm"},

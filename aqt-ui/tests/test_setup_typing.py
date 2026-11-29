@@ -12,6 +12,11 @@ STATIC = Path(__file__).resolve().parents[1] / "src" / "aqt_ui" / "static"
 CORE = r"""
 window.verificationDone = false;
 window.recorderAttempts = 0;
+window.recorderStarted = false;
+window.launcherAttempts = 0;
+window.enrolled = false;
+window.projectCount = 0;
+window.trailProblem = false;
 window.__TAURI__ = {
   event: { listen: async () => () => {} },
   core: { invoke: async (command, args) => {
@@ -20,19 +25,55 @@ window.__TAURI__ = {
     if (command !== "core_request") return {};
     let body;
     if (args.path === "/api/overview") body = {
-      setup: { needed: true }, status: { state: "unverified", verifying: !window.verificationDone, writer: {} },
-      needs: [], checked_at: new Date().toISOString(),
+      setup: { needed: !window.enrolled },
+      status: { state: window.trailProblem ? "problems" : window.recorderStarted ? "intact" : "unverified",
+                verifying: !window.verificationDone, records: window.recorderStarted ? 3 : 0,
+                writer: { running: window.recorderStarted } },
+      needs: window.trailProblem ? [{ id: "trail:trail_problems", key: "trail_problems", severity: "high",
+                                    lane: "now", title: "Trail problem", args: {} }] : [],
+      alcoa: [], tools: [], refusals: [],
+      checked_at: new Date().toISOString(), project_count: window.projectCount,
     };
-    else if (args.path === "/api/setup") body = { needed: true, signer: false, checks: [] };
+    else if (args.path === "/api/setup") body = {
+      needed: !window.enrolled, signer: window.enrolled, signers: [],
+      checks: [{ id: "command", result: window.launcherAttempts > 1 ? "ok" : "warn",
+                 can_apply: window.launcherAttempts <= 1, data: { in_app: "aqt_command" } }],
+    };
     else if (args.path === "/api/projects") body = { projects: [] };
-    else if (args.path.startsWith("/api/setup/signer-id?")) body = { id: "human:test-person", valid: true };
-    else if (args.path === "/api/setup/enrol") body = { ok: true };
+    else if (args.path.startsWith("/api/projects/preview?")) body = {
+      items: [{ id: "ui.project", can_apply: true }], root: "/fake/project", git: true, backup_dir: "/fake/backups",
+    };
+    else if (args.path === "/api/projects/connect") {
+      window.projectCount = 1;
+      body = { ok: true, root: "/fake/project", done: ["ui.project"] };
+    }
+    else if (args.path.startsWith("/api/setup/signer-id?")) {
+      const q = new URLSearchParams(args.path.split("?")[1]);
+      const id = q.get("id") || q.get("name").toLowerCase().replaceAll(" ", "-");
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      body = { id: id ? "human:" + id : "", valid: !!id };
+    }
+    else if (args.path === "/api/setup/enrol") {
+      window.enrolled = true;
+      body = { ok: true };
+    }
     else if (args.path === "/api/setup/apply") {
       const failures = [
         { ok: false, reason_code: "recorder_locked", socket: "/tmp/test-trail.sock", error: "/tmp/test-trail.lock" },
         { ok: false, reason_code: "recorder_failed", socket: "/tmp/test-trail.sock" },
       ];
-      body = args.body.check === "writer" ? failures[window.recorderAttempts++] ?? { ok: true, hosted: true } : { ok: true };
+      if (args.body.check === "command") {
+        body = ++window.launcherAttempts > 1 ? { ok: true }
+          : { ok: false, error: "AQT does not have permission to write its launcher in /fake/bin.",
+              error_code: "cli.check.command.write_denied", error_args: { folder: "/fake/bin" } };
+      } else if (args.body.check === "writer") {
+        body = failures[window.recorderAttempts++] ?? { ok: true, hosted: true };
+        window.recorderStarted = body.ok;
+      } else body = { ok: true };
+    }
+    else if (args.path === "/api/trail/verify") {
+      window.trailProblem = false;
+      body = { ok: true };
     }
     else throw new Error("Unexpected request " + args.path);
     return { status: 200, body };
@@ -54,22 +95,36 @@ CHECK = r"""
   };
   const get = (id) => document.getElementById(id);
   const check = (condition, description) => { if (!condition) throw new Error(description); };
-  const type = async (input, text, delay) => {
+  const type = async (input, text, delay, native = false) => {
     input.focus();
     for (const letter of text) {
-      input.value += letter;
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+      if (native) check(document.execCommand("insertText", false, letter), "WebKit could not insert text");
+      else {
+        input.value += letter;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
       await wait(delay);
     }
     check(input.value === text && document.activeElement === input, "Typing changed the value or focus");
   };
   try {
     (await until(() => document.querySelector(".step-body .primary"), "setup wizard")).click();
-    const name = await until(() => get("ob-name"), "name field");
+    const name = get("ob-name");
+    document.querySelector(".id-line button").click();
+    const custom = get("ob-custom");
+    await type(custom, "testperson", 0, true);
+    await until(() => document.querySelector(".id-big").textContent === "human:testperson", "first custom ID");
+    custom.setSelectionRange(4, 4);
+    check(document.execCommand("insertText", false, "-"), "WebKit could not edit the middle of the ID");
     const idHint = get("ob-id-msg").firstChild;
+    await until(() => document.querySelector(".id-big").textContent === "human:test-person", "edited custom ID");
+    check(custom === get("ob-custom") && custom.value === "test-person" && custom.selectionStart === 5
+      && document.activeElement === custom, "Checking the ID changed the field or the caret");
     document.querySelector('input[name="ob-role"][value="developer"]').click();
-    await type(name, "Test Person", 10);
+    await type(name, "Test Person", 0, true);
     const next = await until(() => document.querySelector(".step-body .primary:not(:disabled)"), "signer ID");
+    check(name === get("ob-name") && name.value === "Test Person" && name.selectionStart === 11
+      && document.activeElement === name, "Checking the name changed the field or the caret");
     check(get("ob-id-msg").firstChild === idHint && idHint.textContent.includes("This ID can be used."), "Replaced the ID hint");
     next.click();
     const pass = await until(() => get("ob-pass"), "passphrase field");
@@ -93,7 +148,12 @@ CHECK = r"""
     document.querySelector(".step-body .primary").click();
     check(keys().length === 1 && keys()[0].textContent === "Continue", "The recorder needs one Continue key");
     keys()[0].click();
-    await until(() => keys()[0]?.textContent === "Try again", "recorder retry");
+    await until(() => keys()[0]?.textContent === "Try again", "launcher retry");
+    check(keys().length === 1 && window.recorderAttempts === 0, "The installer needs one retry key");
+    check(document.querySelector(".step-body .lede").textContent.includes("permission to write its launcher"),
+      "Show the reason the launcher could not be installed");
+    keys()[0].click();
+    await until(() => keys()[0]?.textContent === "Try again" && !keys()[0].disabled, "recorder retry");
     check(keys().length === 1, "The unreachable recorder needs one fix key");
     check(document.querySelector(".step-body .lede").textContent === "The audit trail is locked and AQT cannot reach its recorder.", "The failure needs one plain sentence");
     const details = document.querySelector(".step-body details");
@@ -103,14 +163,39 @@ CHECK = r"""
     check(keys().length === 1 && keys()[0].textContent === "Try again", "A failed start also needs one fix key");
     keys()[0].click();
     await until(() => get("step-title").textContent === "First project", "the next step after recording starts");
-    check(document.querySelector(".step-body .note-box").textContent === "AQT records while it runs and starts with your computer.", "Explain hosted recording");
-    history.pushState(null, "", "/projects");
-    window.dispatchEvent(new PopStateEvent("popstate"));
-    (await until(() => document.querySelector(".projects .primary"), "projects page")).click();
+    check(window.launcherAttempts === 2 && !get("recorder-note"), "The recorder notice must stay off the project step");
+    document.querySelector(".steps li:nth-child(4) button").click();
+    check(!get("recorder-note").hidden && get("recorder-note").classList.contains("muted")
+      && get("recorder-note").textContent === "AQT records while it runs and starts with your computer.", "Explain hosted recording on its own step");
+    document.querySelector(".steps li:nth-child(5) button").click();
     const folder = await until(() => get("project-path"), "project path field");
-    await type(folder, "sample/workspace", 10);
+    await type(folder, "/fake/project", 0);
     window.dispatchEvent(new PopStateEvent("popstate"));
-    check(folder === get("project-path") && folder.value === "sample/workspace", "Reloaded a focused form");
+    check(folder === get("project-path") && folder.value === "/fake/project", "Reloaded a focused form");
+    folder.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    (await until(() => document.querySelector(".preview .btn.primary"), "project preview")).click();
+    (await until(() => document.querySelector(".preview .result + .actions .btn.primary"), "project result")).click();
+    await until(() => get("step-title").textContent === "All set", "setup completed with an intact trail");
+    document.querySelector(".step-body .btn.primary").click();
+    await until(() => get("main").textContent.includes("1 project connected"), "project on Overview before visiting Projects");
+    window.trailProblem = true;
+    history.pushState(null, "", "/case/trail:trail_problems");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await until(() => get("case-sentence")?.textContent === "The audit trail does not verify.", "trail case");
+    [...document.querySelectorAll(".decide button")].find((key) => key.textContent === "Verify again").click();
+    await until(() => get("case-sentence")?.textContent === "Log intact", "resolved trail case on the same page");
+    check(get("case-sentence").closest("article").querySelector(".state.finished") && get("status-pill").textContent === "Quiet",
+      "Verification must update the case and the status readout together");
+    window.launcherAttempts = 0;
+    history.pushState(null, "", "/settings");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    (await until(() => get("check-command")?.querySelector("button"), "Settings install key")).click();
+    await until(() => get("check-command")?.textContent.includes("permission to write its launcher"), "visible install failure");
+    check(get("check-command").querySelectorAll("button").length === 1, "The failed install needs one fix key");
+    history.pushState(null, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    (await until(() => document.querySelector(".hero.health button"), "Overview fix key")).click();
+    await until(() => get("status-pill").textContent === "Quiet" && window.launcherAttempts === 2, "launcher installed from Overview");
     report("");
   } catch (error) {
     report(String(error));

@@ -20,10 +20,10 @@ import unicodedata
 from pathlib import Path
 from typing import Callable
 
-from . import UsageProblem, coded_fields, require
+from . import UsageProblem, coded_fields, message, require
 
 # The machine steps the page may apply (aqt setup's steps without the personal one, enrolling a signer).
-MACHINE_STEPS = ("trail.init", "service", "writer", "spool", "signoff.config", "trail.config")
+MACHINE_STEPS = ("command", "trail.init", "service", "writer", "spool", "signoff.config", "trail.config")
 # The project items the preview lists and Connect may apply, in the order aqt project init applies them.
 PROJECT_ITEMS = ("claude.hooks", "claude.deny", "instructions", "change.settings", "ui.project", "git.hook")
 GERMAN = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"}
@@ -63,9 +63,11 @@ def state() -> dict:
 
 def command_info() -> dict:
     """Where the ``aqt`` command is: on PATH, and the one this process runs as (when it is one)."""
+    checks, _ = _cli()
+    launcher = checks.bundled_hook_launcher()
     own = os.path.abspath(sys.argv[0]) if sys.argv and os.path.basename(sys.argv[0]).split(".")[0] in (
         "aqt", "aqt-toolkit") else None
-    return {"on_path": shutil.which("aqt"), "this": own}
+    return {"on_path": shutil.which("aqt"), "this": str(launcher) if launcher else own}
 
 
 def status() -> dict:
@@ -95,8 +97,9 @@ def apply(check_id: str) -> dict:
     applied = checks.needs_step(check, checks.run_check(ctx, check))
     error = _apply(checks, ctx, check)
     result = checks.run_check(ctx, check)
-    return {"ok": error is None and result.result != checks.FAIL, "check": _row(checks, check, result),
-            "error": error, "said": said, "applied": applied and error is None}
+    ok = error is None and (result.result == checks.OK if check_id == "command" else result.result != checks.FAIL)
+    return {"ok": ok, "check": _row(checks, check, result),
+            "error": error, **coded_fields("error", error), "said": said, "applied": applied and error is None}
 
 
 def _apply(checks, ctx, check, step: Callable | None = None) -> str | None:
@@ -108,7 +111,7 @@ def _apply(checks, ctx, check, step: Callable | None = None) -> str | None:
     except checks.StepSkipped as skipped:
         return f"skipped: {skipped}"
     except Exception as error:  # noqa: BLE001 - reported to the page, as aqt setup reports it
-        return str(error) or type(error).__name__
+        return message(error) or type(error).__name__
     return None
 
 
@@ -210,7 +213,7 @@ def _preview_text(project, ctx, check_id: str, result) -> tuple[str | None, str]
             hook = _shown(project, ctx, project._commit_msg_hook(ctx))
         except Exception:  # noqa: BLE001 - no aqt-change or no git: the check says so
             hook = ".git/hooks/commit-msg"
-        return hook, 'aqt-change hook commit-msg "$1"'
+        return hook, f'{project.agent_command()} change hook commit-msg "$1"'
     return None, ""
 
 
