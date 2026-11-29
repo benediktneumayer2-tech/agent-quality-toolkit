@@ -446,7 +446,7 @@ async function loadWindowState() {
 // The back key: up one level (a case or a pushed page goes to the Overview, a change page to Changes, a session
 // to where it was opened from, else to Activity).
 function backTarget() { return S.page === "change" ? S.changeFrom || "/changes" : S.page === "session" ? S.activityFrom || "/activity" : "/"; }
-const BACK_WORDS = { "/changes": "Changes", "/activity": "Activity", "/projects": "Projects" };
+const BACK_WORDS = { "/changes": "Changes", "/activity": "Activity", "/projects": "Projects", "/welcome": "Setup" };
 function renderBack() {
   const home = S.view === "home" && !S.page;
   $("back").hidden = home;
@@ -455,7 +455,9 @@ function renderBack() {
 }
 // The one state behind the readout, the headline, the REC lamp and the status rows (state.js).
 function desk() {
-  return deskState({ overview: S.overview, problems: setupProblems(), decisions: !!(S.mode && S.mode.decisions),
+  const open = S.overview && S.setupState && setupOpen() && !(S.overview.setup && S.overview.setup.needed);
+  const overview = open ? { ...S.overview, setup: { ...(S.overview.setup || {}), needed: true } } : S.overview;
+  return deskState({ overview, problems: setupProblems(), decisions: !!(S.mode && S.mode.decisions),
     projects: S.overview?.project_count ?? (S.projects || []).length, app: !!APP, sessions: S.sessions });
 }
 // The REC lamp: lit green with "Rec" while recording runs, red with "Rec off" while it does not.
@@ -519,9 +521,11 @@ function renderReadout(d = desk()) {
   const at = list.findIndex((x) => x.id === S.caseId);
   // a label with a count is translated without it, so "Not recording · 2" needs one dictionary entry
   const [label, more] = d.readout.split(" · ");
+  const setupStepShown = S.view === "welcome" && !S.page && W.step && W.step !== "done" ? stepNumber(W.step) : null;
   const words = at >= 0 ? t("{n} of {total}", { n: at + 1, total: list.length })
-    : `${t(label, d.readoutVars)}${more ? ` · ${d.count}` : ""}`;
-  put(box, h("span", { class: `led ${d.lit ? "blocked" : "off"}` }), h("span", { text: words }));
+    : setupStepShown !== null ? (setupStepShown ? t("Setup {n}/5", { n: setupStepShown }) : t("Setup"))
+      : `${t(label, d.readoutVars)}${more ? ` · ${d.count}` : ""}`;
+  put(box, h("span", { class: `led ${d.lit && setupStepShown === null ? "blocked" : "off"}` }), h("span", { text: words }));
 }
 function recorderProblem(data) {
   return data.reason_code === "recorder_locked" ? t("The audit trail is locked and AQT cannot reach its recorder.") : t("AQT could not start the recorder.");
@@ -877,10 +881,10 @@ async function route(keepInspector) {
   const address = path + location.search + location.hash;
   const active = document.activeElement;
   const editing = active?.matches("input, textarea, select") || active?.isContentEditable;
-  // Background refreshes already update the status and data. Preserve the wizard and focused forms
-  // until navigation. The welcome step's language choice can redraw its own labels.
-  const changeLanguage = LANG !== renderedLanguage && (area === WELCOME ? W.step === 1 : active?.id === "lang");
-  if (address === currentAddress && ((area === WELCOME && W.step !== 6) || editing) && !changeLanguage) return;
+  // Background refreshes already update the status and data. Preserve the first run and focused forms
+  // until navigation; a new language redraws them.
+  const changeLanguage = LANG !== renderedLanguage && (area === WELCOME || active?.id === "lang");
+  if (address === currentAddress && (area === WELCOME || editing) && !changeLanguage) return;
   currentAddress = address;
   renderedLanguage = LANG;
   const changed = S.path !== path;
@@ -895,10 +899,10 @@ async function route(keepInspector) {
   const shell = document.querySelector(".shell");
   shell.dataset.page = page || area.id;
   shell.classList.toggle("no-insp", !!page || !(part ? part.inspector : area.inspector));
-  shell.classList.toggle("onboarding", area === WELCOME);
   shell.classList.toggle("insp-overlay", !!part && part.id === "trail");     // the trail's panel opens over the list
   moreOpen(false);
   renderBack();
+  if (S.overview) renderReadout();          // the setup's step leaves the header with the page
   const main = clear($("main"));
   put(main, h("div", { class: "empty", text: t("Loading…") }));
   if (keepInspector !== true) placeholder(t("Select an item to see its details."));
@@ -912,6 +916,7 @@ async function route(keepInspector) {
       : t("This case is on this computer. Select it under More to open the case."));
     if (page && changed && !location.hash) (document.getElementById("case-sentence") || main).focus({ preventScroll: true });
     if (location.hash.startsWith("#check-")) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "center" });
+    else if (location.hash === "#timestamps") document.getElementById("timestamps")?.scrollIntoView({ block: "start" });
   } catch (error) {
     put(clear(main), part ? evidenceTabs(part) : null, errorBox(error));
   }
@@ -1066,6 +1071,7 @@ function statusRows(d) {
   }));
 }
 function homeView(data) {
+  if (setupOpen()) return h("div", { class: "col overview" }, resumeCard());
   const d = desk();
   const L = lanes(data);
   const now = L.now.filter((e) => !d.covered.includes(e.item.key));      // the headline already speaks for these
@@ -1111,7 +1117,7 @@ function overviewKey(data) {
   const s = data.status || {};
   return JSON.stringify([(data.needs || []).map((n) => [n.id, n.key, n.lane, n.state, n.severity, n.detail, n.args]), s.state, s.verifying,
     !!(s.writer && s.writer.running), s.check && s.check.checked_at, data.setup && data.setup.needed, data.project_count,
-    S.sessions === null ? null : (S.sessions || []).map((x) => [x.id, x.state, x.counts]), Math.floor(Date.now() / 60000)]);
+    S.sessions === null ? null : (S.sessions || []).map((x) => [x.id, x.state, x.counts]), setupStep(), Math.floor(Date.now() / 60000)]);
 }
 async function renderHome(main) {
   if (!S.overview) await refresh();
@@ -1175,6 +1181,7 @@ function healthSections(data) {
 async function refresh(force) {
   const [data] = await Promise.all([api("/api/overview"), loadSessions()]);
   S.overview = data;
+  if (!S.setupState || setupOpen()) await loadSetupState().catch(() => null);
   if ($("more").hidden) renderMore();          // an open menu keeps its keys (and the focus on them)
   renderTopbar();
   if (S.homeShown && (force || overviewKey(data) !== shownKey)) drawHome();
@@ -1290,8 +1297,12 @@ function caseAnatomy(main, item, spec) {
   const closed = spec.settled || spec.notice;
   const keys = (spec.screenKeys || []).filter(Boolean);
   put(main, h("article", { class: "col case-view", "aria-labelledby": "case-sentence" },
-    h("p", { class: "kind" }, stateMark(closed ? "finished" : lane === "now" ? "blocked" : "later"), h("span", { text: legend })),
+    h("p", { class: "kind" }, stateMark(closed ? "finished" : lane === "now" ? "blocked" : "later"), h("span", { text: legend }),
+      spec.practice ? h("span", { class: "tag practice-tag", text: t("Practice") }) : null),
     h("h1", { class: "sentence", id: "case-sentence", tabindex: "-1", text: spec.sentence }),
+    spec.practice ? h("p", { class: "practice-note" }, icon("info-circle"), h("span", { text: closed
+      ? t("Practice case: your decision is recorded with a practice label.")
+      : t("Practice case: no agent waits for this page. Both options are safe and only record your decision.") })) : null,
     spec.why ? block(t("Why it matters"), h("p", { class: "prose", text: spec.why })) : null,
     spec.evidence ? block(t("Evidence"), h("div", { class: "screen au-screen", id: "case-evidence" }, spec.evidence,
       keys.length ? h("div", { class: "screen-keys" }, keys) : null)) : null,
@@ -1300,7 +1311,7 @@ function caseAnatomy(main, item, spec) {
     details));
   put(details, spec.details || null);
   document.title = vis(`${spec.sentence} · ${t("AQT quality desk")}`);
-  if (spec.notice) put(decide, recordedModule(spec.notice));
+  if (spec.notice) put(decide, recordedModule({ ...spec.notice, practice: spec.practice }));
   return {
     // a read-only window says so where the options would be
     decide: (legendWords, ...nodes) => {
@@ -1373,10 +1384,13 @@ function toast(text) {
 }
 
 // After a decision: what was recorded, what happens next, and one signal key (the next case, or Hide).
-function recordedModule({ data, chosen }) {
-  const next = S.caseId ? nextCaseItem(S.caseId) : null;
+function recordedModule({ data, chosen, practice }) {
+  const next = practice ? null : S.caseId ? nextCaseItem(S.caseId) : null;
   const key = h("button", { class: "key signal wide", type: "button" });
-  if (next) {
+  if (practice) {
+    put(key, h("span", { class: "key-words", text: t("Continue setup") }), icon("chevron-right"));
+    key.addEventListener("click", async () => { key.disabled = true; await markStep("try"); go(WELCOME.path); });
+  } else if (next) {
     put(key, h("span", { class: "key-words", text: t("Next: {case}", { case: rowWords(next)[0] }) }), icon("chevron-right"));
     key.addEventListener("click", nextCase);
   } else {
@@ -1387,9 +1401,10 @@ function recordedModule({ data, chosen }) {
   return h("div", { class: "recorded", role: "status" },
     h("p", { class: "recorded-title" }, stateMark("finished"), h("span", { text: t("Recorded: {decision}", { decision: chosen.label }) })),
     h("div", { class: "screen au-screen" }, readings([[t("Record"), data.record_id || "–", "mono"], [t("Time"), fmtTime(data.time)]])),
-    chosen.consequence ? h("p", { class: "conseq", text: chosen.consequence }) : null,
+    practice ? h("p", { class: "conseq", text: t("Recorded with a practice label. No agent received anything.") })
+      : chosen.consequence ? h("p", { class: "conseq", text: chosen.consequence }) : null,
     data.message ? h("p", { class: "rev", text: msgOf(data, "message") }) : null,
-    key, next ? null : h("p", { class: "rev", text: t("Nothing else needs you.") }));
+    key, next || practice ? null : h("p", { class: "rev", text: t("Nothing else needs you.") }));
 }
 // Hide the window (the desktop app's hide_window), and leave it on the Overview for the next time.
 async function hideWindow() {
@@ -1465,10 +1480,12 @@ const CASES = {
     const why = c.state === "held" ? t("It contains text that tries to steer the agent. The agent cannot use it until you decide.")
       : c.state === "warned" ? t("It contains text that may try to steer the agent. The agent already has it, marked as untrusted; record your judgement.") : null;
     const word = suspicionWord(c.score_ppm);
+    const practice = isPractice(`quarantine:${c.case_id}`, item, c);
     const shown = !!(c.content && (full || c.content.complete));
     const unread = c.content && (!shown || c.needs_full_view);
     const f = caseAnatomy(main, item, {
-      kind: item ? null : t(KIND_NAMES[`case_${c.state === "warned" ? "warned" : "held"}${tool ? "_tool" : ""}`]), subject: source, sentence, why, notice,
+      kind: item ? null : t(KIND_NAMES[`case_${c.state === "warned" ? "warned" : "held"}${tool ? "_tool" : ""}`]), subject: source, sentence, notice, practice,
+      why: practice && c.state === "held" ? t("It contains text that tries to steer an agent. This is how a real held page looks.") : why,
       settled: !["held", "warned"].includes(c.state),
       evidence: [readings([[t("Source"), c.ref || source, "mono"],
         c.evidence.length && !shown ? [t("Found"), c.evidence.slice(0, 2).map((e) => h("span", { class: "found-line" }, h("mark", { class: "marked", text: e.excerpt }), " ",
@@ -1596,7 +1613,8 @@ const CASES = {
         sentence: missing ? t("There is no audit trail on this computer yet.") : t("The audit trail does not verify."),
         why: missing ? t("Without it, nothing your agents or you do is recorded.") : t("Records may have been changed or lost since the last check. Do not edit the log; find the cause first."),
         evidence: [integrity(), msgList(check.problems, check.problem_codes).slice(0, 3).map((p) => h("p", { class: "screen-note", text: p }))],
-        details: [commandsPart([[t("Do not edit the trail. Compare it with your last export or external head, find the cause, then verify again:"), "aqt-trail verify"]]),
+        details: [h("section", { class: "detail-part" }, h("h3", { text: t("If it does not verify again") }),
+          h("p", { class: "small", text: t("Do not edit the log. Compare it with your last export, find the cause, then press Verify again.") })),
           msgList(check.warnings, check.warning_codes).map((w) => h("p", { class: "small muted break", text: `${t("Warning:")} ${w}` })), linksPart([trailLink])] });
       f.decide(t("What to do"), missing ? todo(can ? [wideKey(t("Open the setup"), "chevron-right", () => go("/welcome")), t("Creates the audit trail and your signing key, step by step.")] : null)
         : todo(verifyRow()));
@@ -1673,7 +1691,8 @@ const CASES = {
         evidence: code === "unanchored" ? readings([[t("Last external time stamp"), status.last_anchor ? ago(status.last_anchor) : t("none")]]) : profileNotes(status.review_profile, status.test_mode),
         details: [commandsPart([code === "test_mode" ? [t("Remove the line test_tsa = true from the [anchor] section of trail.toml. AQT does not change this file itself: test mode is switched off by the person who switched it on.")]
           : code === "review_params" ? [t("To use the built-in values instead, remove these lines from the [review] section of trail.toml.")]
-            : [t("Without a time-stamp service, add one to trail.toml under [anchor] (tsa_url). Which service to trust is your organisation's choice, so AQT does not pick one; only the hash of the trail's head is sent to it.")]]),
+            : null]),
+        code === "unanchored" && !status.time_stamps ? h("p", { class: "small", text: t("Choose a time-stamp service under Settings. Only the hash of the log's newest record is sent to it.") }) : null,
         linksPart([[t("Settings"), "/settings"]])] });
       const out = h("div", { "aria-live": "polite" });
       const act = (label, iconName, path, body, ok) => [wideKey(label, iconName, async () => {
@@ -1682,6 +1701,8 @@ const CASES = {
         else put(clear(out), h("div", { class: "result refused", text: `${t("Not done:")} ${msgOf(data, "message") || data.message || ""}` }));
       }), null];
       if (code === "unanchored" && status.time_stamps && can) f.decide(t("What to do"), todo(act(t("Add time stamp now"), "check", "/api/trail/anchor", {}, (d) => t("Time stamp added ({record}).", { record: d.record_id || "–" }))), out);
+      else if (code === "unanchored" && can) f.decide(t("What to do"), todo([wideKey(t("Choose a time-stamp service"), "adjustments-horizontal", () => go("/settings#timestamps")),
+        t("Opens the setting. Your organisation chooses the service; AQT does not pick one.")], againRow(() => checkAgain())));
       else if (code === "review_params" && can) f.decide(t("Your options"), todo([act(t("Keep my values"), "check", "/api/trail/review-params/keep",
         { params: (status.review_profile || {}).differs_from_builtin || {} }, () => t("Kept. This case comes back only when the values change."))[0],
       t("Keeps these values as yours: the case closes until they change. Every review still shows and signs them.")]), out);
@@ -2742,7 +2763,7 @@ function copyButton(text) {
   return h("button", { class: "btn small", type: "button", text: t("Copy instructions"),
     onclick: () => { navigator.clipboard?.writeText(text).then(() => announce(t("Copied")), () => {}); } });
 }
-function checkRow(row, { words, fixes, onFix, onAdd } = {}) {
+function checkRow(row, { words, fixes, onFix, onAdd, root } = {}) {
   const title = t((words || CHECK_WORDS)[row.id] || row.id);
   const problem = row.result === "warn" || row.result === "fail";
   const fix = (fixes || FIX_WORDS)[row.id];
@@ -2759,7 +2780,17 @@ function checkRow(row, { words, fixes, onFix, onAdd } = {}) {
     action = h("div", { class: "fix" }, button);
   } else if (row.id === "command" && problem) {
     action = h("div", { class: "fix-words" }, h("p", { class: "small", text: t("Agents report to AQT through the aqt command. Without it, your projects' hooks can't reach AQT.") }),
-      row.fix ? commandLine(row.fix) : null);
+      row.fix ? h("details", { class: "tech fr-added" }, h("summary", { text: t("Show the command") }), commandLine(row.fix)) : null);
+  } else if (row.id === "project" && words === PROJECT_WORDS && problem && root && S.mode?.decisions) {
+    const button = h("button", { class: "btn small", type: "button", text: t("Create a Git repository here") });
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      const { status, data } = await post("/api/projects/git-init", { project: root });
+      if (status === 200 && data.ok) { toast(t("Git repository created.")); route(); return; }
+      button.disabled = false;
+      put(clear(out), h("div", { class: "result refused", text: `${t("Not created:")} ${refusalWords(data.reason_code, data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}` }));
+    });
+    action = h("div", { class: "fix" }, button, h("span", { class: "small muted", text: t("Or leave it: change control stays off.") }));
   } else if (developer && problem) {
     action = h("div", { class: "fix" }, copyButton(`${t(words[row.id] || row.id)}: ${explanation}${row.fix ? `\n${row.fix}` : ""}`),
       h("span", { class: "small muted", text: t("A step in git for whoever develops in this folder.") }));
@@ -2773,7 +2804,7 @@ function checkRow(row, { words, fixes, onFix, onAdd } = {}) {
     action = h("div", { class: "fix" }, h("button", { class: "btn small primary", type: "button", text: t("Set up your identity"), onclick: () => go("/welcome") }));
   } else if (problem && row.fix) {        // a command to run, or advice in words
     action = /^(aqt|aqt-[a-z]+|systemctl|journalctl|git|uv|pip|pipx|cd|echo)\b/.test(row.fix)
-      ? h("div", { class: "fix" }, h("span", { class: "small muted", text: t("In a terminal:") }), commandLine(row.fix))
+      ? h("details", { class: "tech fr-added" }, h("summary", { text: t("Show the command") }), commandLine(row.fix))
       : h("p", { class: "small" }, h("strong", { text: `${t("What to do:")} ` }), row.fix);
   }
   return h("li", { class: `check-row ${row.result}`, id: `check-${row.id}` },
@@ -2802,25 +2833,14 @@ async function renderSettings(main) {
     const problems = rows.filter((r) => counted.includes(r));
     const fine = rows.filter((r) => !problems.includes(r));
     put(page, section(t("Is everything running?"),
-      h("p", { class: "lede" }, open ? tn(open, "1 thing needs attention. It has its fix.", "{n} things need attention. Each has its fix.") : t("Everything in order."), " ",
-        h("span", { class: "small muted" }, t("The same list as"), " ", h("code", { text: "aqt status" }), ".")),
+      h("p", { class: "lede" }, open ? tn(open, "1 thing needs attention. It has its fix.", "{n} things need attention. Each has its fix.") : t("Everything in order.")),
       problems.length ? h("ul", { class: "checks" }, problems.map((row) => checkRow(row, { onFix }))) : null,
       h("details", { class: "all-checks", open: !!location.hash.startsWith("#check-") && !problems.some((r) => `#check-${r.id}` === location.hash) },
         h("summary", { text: tn(fine.length, "Show the check that is in order", "Show the {n} checks that are in order") }),
         h("ul", { class: "checks" }, fine.map((row) => checkRow(row, { onFix }))))));
   } else put(page, section(t("Is everything running?"), errorBox(problem)));
-  // a recommendation, not a problem: external time stamps need a service the organisation chooses
-  const status = (S.overview && S.overview.status) || data.status || {};
-  if (status.time_stamps === false) {
-    const snippet = '[anchor]\ntsa_url = "https://…"';
-    put(page, section(t("Recommended"), h("div", { class: "recommend" },
-      h("p", {}, h("strong", { text: t("Set up external time stamps") })),
-      h("p", { class: "lede", text: t("An external time-stamp service (RFC 3161) confirms when the audit trail had a given state, so a later rewrite of the whole trail would show. Which service to trust is your organisation's choice, so AQT does not pick one; only the hash of the trail's newest record is sent to it.") }),
-      h("p", { class: "small", text: t("Add these lines to {file}, with the address of your time-stamp service:", { file: status.trail_toml || "trail.toml" }) }),
-      h("div", { class: "snippet" }, h("pre", { class: "json", text: snippet }),
-        h("button", { class: "btn small ghost", type: "button", text: t("Copy"), onclick: () => { navigator.clipboard?.writeText(snippet).then(() => announce(t("Copied")), () => {}); } })),
-      h("p", { class: "small muted", text: t("Until then the ALCOA++ attribute Enduring stays not met under Evidence, and no case asks for a time stamp.") }))));
-  }
+  // external time stamps: a service the organisation chooses, set here (a recommendation, not a problem)
+  put(page, await timestampSection());
   // 2. who you are
   put(page, await identitySection(setup));
   // 3. the audit trail and the tools
@@ -2831,9 +2851,39 @@ async function renderSettings(main) {
   put(page, section(t("Language"), radios, h("p", { class: "small muted", text: t("Labels change at once. Records and the tools' own messages keep the words they were written in.") })));
   // 5. the app's own settings (desktop app only) and the aqt command
   put(page, await appSection());
-  put(page, section(t("Use the aqt command in a terminal"), commandSection(setup)));
+  put(page, section(t("For developers"), h("details", { class: "tech fr-added" }, h("summary", { text: t("The aqt command in a terminal") }), commandSection(setup))));
   // 6. glossary
   put(page, section(t("Words used here"), glossaryList()));
+}
+// External time stamps (RFC 3161): the address of the service, as a setting (GET/POST /api/settings/timestamp).
+async function timestampSection() {
+  const box = section(t("External time stamps"));
+  box.id = "timestamps";
+  let current = null;
+  try { current = await api("/api/settings/timestamp"); } catch (error) { current = null; }
+  const can = !!(S.mode && S.mode.decisions);
+  const url = current && current.url;
+  const input = h("input", { id: "tsa-url", class: "well", type: "url", inputmode: "url", spellcheck: "false", value: url || "", disabled: !can, "aria-describedby": "tsa-hint" });
+  const out = h("div", { "aria-live": "polite" });
+  const save = async (value) => {
+    const { status, data } = await post("/api/settings/timestamp", { url: value });
+    if (status === 200 && data.ok !== false) {
+      put(clear(out), h("div", { class: "result ok", role: "status", text: value ? t("Saved. AQT asks this service for its time stamps from now on.") : t("Removed. AQT takes no external time stamps.") }));
+      await refresh().catch(() => null);
+      return;
+    }
+    put(clear(out), h("div", { class: "result refused", text: `${t("Not saved:")} ${refusalWords(data.reason_code, data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}` }));
+  };
+  const keys = can ? h("div", { class: "fix" }, wideKey(t("Save the address"), "check", () => save(input.value.trim() || null)),
+    url ? wideKey(t("Stop using it"), "x", async () => { input.value = ""; await save(null); }) : null) : null;
+  put(box, h("p", { class: "lede", text: t("An outside service confirms when the log had a given state. A later rewrite of the whole log would then show.") }),
+    h("p", { class: "small", text: t("Your organisation chooses the service; AQT does not pick one. Only the hash of the log's newest record is sent.") }),
+    h("div", { class: "ts-field" }, h("label", { class: "legend", for: "tsa-url", text: t("Address of the time-stamp service") }), input,
+      h("span", { class: "hint", id: "tsa-hint", text: url ? t("In use.") : t("None set. Until then the evidence check Enduring stays not met.") })),
+    keys, out,
+    h("details", { class: "tech fr-added" }, h("summary", { text: t("Details") }),
+      h("p", { class: "small muted", text: t("A time-stamp authority (TSA) under RFC 3161. The address is kept as tsa_url in the [anchor] section of trail.toml.") })));
+  return box;
 }
 async function identitySection(setup) {
   const box = section(t("Who you are"));
@@ -2846,7 +2896,9 @@ async function identitySection(setup) {
   }
   put(box, h("ul", { class: "people" }, rows.map((x) => h("li", {}, h("strong", { text: x.name }), " ", h("code", { text: x.id }),
     h("span", { class: "muted", text: ` · ${roleWord(x.role)}` }), h("span", { class: "small muted break", text: ` · ${t("key")} ${x.active_key}` })))),
-  h("p", { class: "small muted" }, t("Your ID stands in every signature you make and is never reused."), " ", t("Another person enrols in their own terminal:"), " ", h("code", { text: "aqt signoff init" })));
+  h("p", { class: "small muted", text: t("Your ID stands in every signature you make and is never reused.") }),
+  h("details", { class: "tech fr-added" }, h("summary", { text: t("Another person on this computer") }),
+    h("p", { class: "small muted" }, t("Another person enrols in their own terminal:"), " ", h("code", { text: "aqt signoff init" }))));
   return box;
 }
 function commandSection(setup) {
@@ -2954,12 +3006,12 @@ const PROJECT_WORDS = { project: "Git repository", "claude.hooks": "Agent hooks"
   instructions: "Agent instructions", "change.settings": "Change control settings", "ui.project": "Listed in AQT",
   "git.hook": "Commit message check (optional)", committed: "Committed to git" };
 const PROJECT_DOES = {
-  "claude.hooks": "Claude Code reports each step of the agent to the audit trail, and fetched web pages pass the quarantine.",
-  "claude.deny": "The agent may not run AQT's decision commands or edit AQT's folders.",
-  instructions: "A short block in CLAUDE.md or AGENTS.md tells the agent how to work under AQT.",
-  "change.settings": "A plan needs your signed approval, and checks count only when the audit trail confirms them.",
-  "ui.project": "AQT shows this project's plans and changes. This is what connects the folder.",
-  "git.hook": "Git checks the AQT lines in commit messages.",
+  "claude.hooks": "Claude Code reports each step to the log. Web pages it fetches are checked first.",
+  "claude.deny": "The agent may not sign decisions or change AQT's own files.",
+  instructions: "A short note tells the agent how to work with AQT.",
+  "change.settings": "A plan needs your signed approval. Checks count only when the log confirms them.",
+  "ui.project": "AQT shows this project's plans and changes. This connects the folder.",
+  "git.hook": "Git checks AQT's lines in commit messages. Off unless you switch it on.",
 };
 async function renderProjects(main) {
   const data = await api("/api/projects");
@@ -2989,65 +3041,105 @@ async function renderProjects(main) {
         again.scrollIntoView({ block: "nearest" });
       };
       if (Array.isArray(S.sessions)) put(box, h("div", { class: "act-project-start" }, startModule({ project: project.root })));
-      put(box, h("ul", { class: "checks compact" }, project.checks.filter((c) => c.result !== "skip").map((row) => checkRow(row, { words: PROJECT_WORDS, fixes: {}, onAdd }))), again);
+      put(box, h("ul", { class: "checks compact" }, project.checks.filter((c) => c.result !== "skip").map((row) => checkRow(row, { words: PROJECT_WORDS, fixes: {}, onAdd, root: project.root }))), again);
     }
     put(page, box);
   }
-  put(page, h("p", { class: "small muted section", text: t("Disconnecting a project is not available yet: remove its line from [changes] projects in {file}.", { file: data.config }) }));
+  put(page, h("details", { class: "tech fr-added section" }, h("summary", { text: t("Disconnect a project") }),
+    h("p", { class: "small muted", text: t("Disconnecting a project is not available yet: remove its line from [changes] projects in {file}.", { file: data.config }) })));
 }
 
-// The connect flow (Projects and the first-run setup): choose a folder, see each change per file, leave out
-// what you do not want, connect. Every changed file is backed up first; nothing is committed.
-function connectFlow(box, { path, onDone, onLater, laterLabel }) {
+// The connect flow (Projects and the first-run setup): choose a folder, see what connecting adds there, grouped by
+// purpose, leave out what you do not want, connect. Every changed file is backed up first; nothing is committed.
+// Plain words first: the files, the backup folder and the command sit under "Show what is added" and Details.
+// setup: the first run's keys; onConnected(done) then takes over instead of the result page.
+const PROJECT_PURPOSE = { "claude.hooks": ["Recording", "hooks"], "claude.deny": ["Protect your keys", "deny rules"],
+  instructions: ["Rules for the agent", "instructions"], "change.settings": ["Change control", "change settings"],
+  "git.hook": ["Commit check", "Git hook"], "ui.project": ["Listed in AQT", null] };
+function connectFlow(box, { path, onDone, onLater, laterLabel, setup, onConnected }) {
   clear(box);
   const out = h("div", { class: "preview" });
-  const pathInput = h("input", { id: "project-path", type: "text", class: "grow", spellcheck: "false", placeholder: "/home/you/code/project", value: path || "" });
+  const local = APP && !machineName();      // the folder dialog shows this computer; another machine takes a typed path
+  const pathInput = h("input", { id: "project-path", type: "text", class: "well grow", spellcheck: "false", value: path || "" });
+  let pick = null;
+  let look = null;
   const show = async (value) => {
     clear(out);
     if (!value) return;
     pathInput.value = value;
-    put(out, h("p", { class: "muted", text: t("Looking at the folder…") }));
-    try { previewList(out, await api(`/api/projects/preview?path=${encodeURIComponent(value)}`), { onDone, onLater, laterLabel }); }
+    if (pick) pick.classList.remove("signal");       // from here the screen's one signal key is Connect
+    if (look) look.classList.remove("signal");
+    put(out, frLine("running", t("Looking at the folder…")));
+    try { previewList(out, await api(`/api/projects/preview?path=${encodeURIComponent(value)}`), { onDone, onLater, laterLabel, setup, onConnected, again: () => show(value) }); }
     catch (error) { put(clear(out), errorBox(error)); }
   };
-  const local = APP && !machineName();      // the folder dialog shows this computer; another machine takes a typed path
-  const pick = local ? h("button", { class: "btn primary", type: "button", text: t("Choose folder…"), onclick: async () => {
-    let picked = null;
-    try { picked = await APP.invoke("pick_folder"); } catch (error) { put(clear(out), h("div", { class: "result refused", text: String(error) })); return; }
-    if (picked) show(picked);
-  } }) : null;
-  const look = h("button", { class: `btn ${local ? "" : "primary"}`, type: "button", text: t("Show what changes"), onclick: () => show(pathInput.value.trim()) });
+  if (local) {
+    pick = h("button", { class: "key wide signal", type: "button" }, icon("folder"), h("span", { class: "key-words", text: t("Choose the folder…") }));
+    pick.addEventListener("click", async () => {
+      let picked = null;
+      try { picked = await APP.invoke("pick_folder"); } catch (error) { put(clear(out), h("div", { class: "result refused", text: String(error) })); return; }
+      if (picked) show(picked);
+    });
+  }
+  look = h("button", { class: `key small${local || !setup ? "" : " signal"}`, type: "button", text: t("Show what AQT adds"), onclick: () => show(pathInput.value.trim()) });
   pathInput.addEventListener("keydown", (e) => { if (e.key === "Enter") show(pathInput.value.trim()); });
-  const folderRow = h("div", { class: "folder-row" }, pick,
-    h("label", { for: "project-path", class: local ? "or" : "", text: local ? t("or type the path") : remoteFolderLabel() || t("Project folder (full path)") }), pathInput, look,
-    onLater ? h("button", { class: "btn ghost", type: "button", text: laterLabel || t("Later"), onclick: onLater }) : null);
-  out.connected = () => folderRow.remove();          // after connecting: only the result stays
-  put(box, folderRow, out);
+  const typed = h("div", { class: "field folder-row", hidden: local && !path },
+    h("label", { class: "legend", for: "project-path", text: local ? t("Folder path") : remoteFolderLabel() || t("Project folder (full path)") }),
+    h("div", { class: "fr-path" }, pathInput, look));
+  const typeInstead = local ? h("button", { class: "tbtn", type: "button", "aria-expanded": String(!typed.hidden), "aria-controls": "project-path", text: t("Type the path instead") }) : null;
+  if (typeInstead) typeInstead.addEventListener("click", () => {
+    typed.hidden = !typed.hidden;
+    typeInstead.setAttribute("aria-expanded", String(!typed.hidden));
+    if (!typed.hidden) pathInput.focus();
+  });
+  const choose = h("div", { class: "fr-choose" }, pick, typed,
+    typeInstead || onLater ? h("div", { class: "after" }, typeInstead, onLater ? h("button", { class: "tbtn", type: "button", text: laterLabel || t("Later"), onclick: onLater }) : null) : null);
+  out.connected = () => choose.remove();          // after connecting: only the result stays
+  put(box, choose, out);
   if (path) show(path);
   else (pick || pathInput).focus();
 }
-function previewList(out, data, { onDone, onLater, laterLabel }) {
+// No Git repository in the folder: one key creates it (an existing repository is never touched), or leave it.
+function gitNotice(root, onDone) {
+  const out = h("div", { "aria-live": "polite" });
+  return h("div", { class: "notice fr-git" }, icon("git-branch"),
+    h("div", {}, h("p", { text: t("This folder has no version history (Git repository) yet. Change control needs one.") }),
+      wideKey(t("Create a Git repository here"), "git-branch", async () => {
+        const { status, data } = await post("/api/projects/git-init", { project: root });
+        if (status === 200 && data.ok) { toast(t("Git repository created.")); await onDone(); return; }
+        put(clear(out), h("p", { class: "result refused", text: `${t("Not created:")} ${refusalWords(data.reason_code, data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}` }));
+      }),
+      h("p", { class: "conseq", text: t("Or leave it: AQT connects the folder, and change control stays off.") }), out));
+}
+function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnected, again }) {
   clear(out);
   const boxes = {};
+  const name = baseName(data.root);
   const items = data.items.map((item) => {
     const todo = item.can_apply;
     const locked = item.id === "ui.project";
     const developer = DEVELOPER_ITEMS.has(item.id);         // the commit-msg hook: optional, git work
+    const [purpose, term] = PROJECT_PURPOSE[item.id] || [PROJECT_WORDS[item.id] || item.id, null];
     const box = h("input", { type: "checkbox", id: `pi-${item.id}`, checked: todo && !developer, disabled: !todo || locked });
     if (todo) boxes[item.id] = box;
-    const state = todo ? null : item.result === "ok" ? st("pass", t("already in place")) : item.result === "skip" ? st("neutral", t("not used here")) : st("warn", t("yours to do"));
+    const state = todo ? (developer ? h("span", { class: "tag", text: t("For developers") }) : null)
+      : item.result === "ok" ? st("pass", t("already in place")) : item.result === "skip" ? st("neutral", t("not used here")) : st("warn", t("yours to do"));
     return h("li", { class: `item${todo ? "" : " done"}` }, box,
-      h("div", {}, h("label", { for: box.id }, h("strong", { text: t(PROJECT_WORDS[item.id] || item.id) }), " ", item.file ? h("code", { class: "muted", text: item.file }) : null, " ", state,
-        developer ? [" ", h("span", { class: "tag", text: t("For your developer") })] : null),
+      h("div", { class: "item-words" }, h("label", { for: box.id }, h("strong", { text: t(purpose) }), term ? h("span", { class: "muted", text: ` (${t(term)})` }) : null, state ? [" ", state] : null),
         h("p", { class: "small", text: t(PROJECT_DOES[item.id] || "") }),
         !todo && item.result !== "ok" && item.result !== "skip" ? h("p", { class: "small muted break", text: msgOf(item, "explanation") }) : null,
         locked && todo ? h("p", { class: "small muted", text: t("Always part of connecting.") }) : null,
-        todo && item.backup ? h("p", { class: "small muted", text: t("The file exists: a backup copy is saved first.") }) : null,
-        todo && item.preview ? h("details", {}, h("summary", { text: t("Show what is added") }), h("pre", { class: "json", text: item.preview })) : null));
+        todo && item.backup ? h("p", { class: "small muted", text: t("The file exists: AQT saves a backup copy first.") }) : null,
+        todo && (item.file || item.preview) ? h("details", { class: "fr-added" }, h("summary", { text: t("Show what is added") }),
+          item.file ? h("p", { class: "small muted break" }, `${t("File:")} `, h("code", { text: item.file })) : null,
+          item.preview ? h("pre", { class: "json", text: item.preview }) : null) : null));
   });
   const result = h("div", { "aria-live": "polite" });
-  const connect = h("button", { class: "btn primary", type: "button", text: data.connected && !Object.keys(boxes).length ? t("Nothing to add") : t("Connect project"), disabled: !Object.keys(boxes).length });
+  const nothing = data.connected && !Object.keys(boxes).length;
+  const connect = h("button", { class: "key signal wide", type: "button", disabled: nothing && !setup ? true : !Object.keys(boxes).length && !nothing },
+    h("span", { class: "key-words", text: nothing ? (setup ? t("Use this folder") : t("Nothing to add")) : setup ? t("Connect this folder") : t("Connect project") }), icon("chevron-right"));
   connect.addEventListener("click", async () => {
+    if (nothing && setup) { await onConnected({ root: data.root, done: [], errors: {} }); return; }
     const chosen = Object.entries(boxes).filter(([, el]) => el.checked).map(([id]) => id);
     if (!chosen.length) { put(clear(result), h("div", { class: "result stale", text: t("Choose at least one item.") })); return; }
     connect.disabled = true;
@@ -3055,125 +3147,336 @@ function previewList(out, data, { onDone, onLater, laterLabel }) {
     connect.disabled = false;
     if (status !== 200) { put(clear(result), h("div", { class: "result refused", text: `${t("Not connected:")} ${refusalWords(done.reason_code, done.reason_text) || ""} ${msgOf(done, "message")}` })); return; }
     const errors = Object.entries(done.errors || {});
-    const added = (done.done || []).filter((id) => id !== "ui.project").map((id) => t(PROJECT_WORDS[id] || id));
-    if (out.connected) out.connected();
-    put(clear(out), h("div", { class: `result ${errors.length ? "stale" : "ok"}`, role: "status" },
-      h("p", { class: "recorded-title" }, st(errors.length ? "warn" : "pass", errors.length ? t("Connected with problems") : t("Connected: {root}", { root: done.root }))),
-      added.length ? h("p", {}, `${t("Added:")} ${added.join(", ")}${done.backups ? ` ${t("(backup saved)")}` : ""}.`) : null,
-      errors.length ? h("ul", { class: "evidence-list" }, errors.map(([id, error]) => h("li", {}, h("strong", { text: t(PROJECT_WORDS[id] || id) }), `: ${error}`))) : null,
-      h("p", { text: t("Your developer should commit these files to Git.") }),
-      done.backups ? h("p", { class: "small muted", text: t("Backup copies of the changed files are in {dir}.", { dir: done.backup_dir }) }) : null));
-    announce(errors.length ? t("Connected with problems") : t("Connected: {root}", { root: done.root }));
+    announce(errors.length ? t("Connected with problems") : t("Connected: {project}", { project: name }));
     await refresh().catch(() => null);
-    if (onDone) put(out, h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", text: t("Continue"), onclick: () => onDone(done) })));
+    if (setup && !errors.length) { await onConnected(done); return; }
+    const added = (done.done || []).filter((id) => id !== "ui.project").map((id) => t((PROJECT_PURPOSE[id] || [PROJECT_WORDS[id] || id])[0]));
+    if (out.connected) out.connected();
+    const next = onConnected || onDone;
+    put(clear(out), h("div", { class: `result ${errors.length ? "stale" : "ok"}`, role: "status" },
+      h("p", { class: "recorded-title" }, st(errors.length ? "warn" : "pass", errors.length ? t("Connected with problems") : t("Connected: {project}", { project: name }))),
+      added.length ? h("p", {}, `${t("Added:")} ${added.join(", ")}${done.backups ? ` ${t("(backup saved)")}` : ""}.`) : null,
+      errors.length ? h("ul", { class: "evidence-list" }, errors.map(([id, error]) => h("li", {}, h("strong", { text: t((PROJECT_PURPOSE[id] || [PROJECT_WORDS[id] || id])[0]) }), `: ${error}`))) : null,
+      h("p", { text: t("Your developer should commit these files to Git.") }),
+      done.backups ? h("details", { class: "fr-added" }, h("summary", { text: t("Where the backups are") }),
+        h("p", { class: "small muted break", text: t("Backup copies of the changed files are in {dir}.", { dir: done.backup_dir }) })) : null),
+    next ? h("div", { class: "fr-keys" }, frKey(t("Continue"), () => next(done))) : null);
   });
-  put(out, h("p", { class: "lede" }, t("What connecting adds to"), " ", h("code", { text: data.root }), data.git ? "" : ` (${t("not a git repository: change control is skipped")})`),
-    h("ul", { class: "items" }, items),
-    h("p", { class: "small muted", text: t("Before a file is changed, a backup copy is saved in {dir}. Nothing is committed.", { dir: data.backup_dir }) }),
-    h("div", { class: "actions" }, connect, onLater ? h("button", { class: "btn ghost", type: "button", text: laterLabel || t("Later"), onclick: onLater }) : null), result,
-    h("details", { class: "as-command-box" }, h("summary", { text: t("Show as command") }), commandLine(`aqt project init ${sq(data.root)}`)));
+  const details = h("div", { class: "fr-details case-details", id: "fr-preview-details", hidden: true },
+    h("p", { class: "small muted break", text: t("Folder: {path}", { path: data.root }) }),
+    h("p", { class: "small muted break", text: t("Backup copies go to {dir}.", { dir: data.backup_dir }) }),
+    frDetailPart(t("For developers: the same in a terminal"), commandLine(`aqt project init ${sq(data.root)}`)));
+  const toggle = h("button", { class: "tbtn", type: "button", "aria-expanded": "false", "aria-controls": "fr-preview-details" }, icon("chevron-down", "s"), h("span", { text: t("Details") }));
+  toggle.addEventListener("click", () => { details.hidden = !details.hidden; toggle.setAttribute("aria-expanded", String(!details.hidden)); });
+  put(out, h("h2", { class: "legend", text: t("What AQT adds to {project}", { project: name }) }),
+    data.git === false ? gitNotice(data.root, again || (() => route())) : null,
+    h("ul", { class: "items module" }, items),
+    setup ? null : h("p", { class: "small muted", text: t("AQT saves a backup copy of each file before it changes it. Nothing is committed.") }),
+    h("div", { class: "fr-keys" }, connect), result,
+    h("div", { class: "after" }, onLater ? h("button", { class: "tbtn", type: "button", text: laterLabel || t("Later"), onclick: onLater }) : null, toggle), details);
 }
 
-// ---- First-run setup (/welcome): six steps ---------------------------------------------------------------
-// Welcome and language, who you are, your passphrase, the audit trail with its background writer, the first
-// project, done. Steps 2 and 3 only collect and check; the signing key is made in step 4 after the trail
-// exists (as aqt setup orders it), so its enrolment record lands in the trail. Read-only: explained, no action.
-const STEP_NAMES = ["Welcome", "Who you are", "Your passphrase", "Audit trail", "First project", "All set"];
+// ---- First run (/welcome): five steps that do the work themselves ------------------------------------------
+// 0 Cover · 1 Recording · 2 You · 3 Project · 4 Practice · 5 Tray. One question per screen and one signal key; each
+// screen says what this is, why, what AQT does now and what you do. The plain word comes first, the technical term
+// once in brackets; paths, commands and config names sit under Details only. The core says where the setup stands
+// (GET /api/setup/state); an interrupted setup shows only the resume card on the Overview. The recorder comes
+// first, so the signing key is made the moment the passphrase is confirmed and no passphrase is held across steps.
+// A window opened by an agent is read-only: the cover explains why and offers a look around.
+const FIRST_RUN = ["cover", "recorder", "you", "project", "try", "tray", "done"];
+const STEP_WORDS = { recorder: "Recording", you: "You", project: "Project", try: "Practice", tray: "Tray" };
+const RESUME_NEXT = { cover: "Five steps, about three minutes.", recorder: "Next: start recording.", you: "Next: create your signing key.",
+  project: "Next: connect your project.", try: "Next: one decision for practice.", tray: "Next: meet the tray icon." };
 const WIZARD_HINT_DELAY = 150;
-const W = { step: 1, reached: 1, name: "", role: "", other: "", custom: "", customOpen: false, id: "", check: null };
-let pendingPass = "";      // the passphrase between step 3 and the signing key in step 4: page memory only
+const PRACTICE_WAIT_MS = 10000;
+// The page's memory of the setup: the screen shown (step, sub), the steps it finished (marked), what was typed for the
+// name and ID, and what the steps found out. Never the passphrase: it lives in its field until the key is made.
+const W = { step: null, sub: "", reached: null, marked: new Set(), name: "", role: "", other: "", custom: "", customOpen: false,
+  id: "", check: null, idProblem: "", recorder: null, project: null, connected: [], box: null, session: null, problem: "",
+  sent: 0, autostart: true, notifications: true };
 const ROLES = [["developer", "Developer"], ["quality-manager", "Quality manager"]];
-const SUBSTEPS = [["command", "Install the aqt command"], ["writer", "Start recording"],
-  ["spool", "Move waiting records into the trail"], ["enrol", "Create your signing key"], ["signoff.config", "Save your signing settings"],
-  ["trail.config", "Save the settings for the audit-trail review"]];
+const RECORDER_PARTS = [["writer", "Create the log and start the recorder", "audit trail and recorder (writer)"],
+  ["spool", "File the records that waited", "spool"], ["trail.config", "Save the settings for the log review", "trail.toml"]];
+// The five states of the tray icon, as the tray draws them (tray-<id>.svg is aqt-desktop's icons-src/tray/<id>.svg).
+const TRAY_STATES = [["quiet", "Quiet", "Recording runs and nothing needs you."],
+  ["needs-you", "Needs you", "A case waits for your decision. The count stands beside the icon."],
+  ["later", "For later", "Something to look at when you have time."],
+  ["paused", "Paused", "You paused notifications for a while."],
+  ["fault", "Fault", "Recording stopped, or the log does not verify."]];
 
+// Where the setup stands: the core's answer, or for an older core without /api/setup/state what the Overview
+// knows (a log and a signer); then this page carries the later steps in its own memory.
+async function loadSetupState() {
+  let state;
+  try { state = await api("/api/setup/state"); }
+  catch (error) {
+    if (error.status !== 404 && error.status !== 501) { if (!S.setupState) S.setupState = fallbackState(); return S.setupState; }
+    state = null;
+  }
+  S.setupState = state && FIRST_RUN.includes(state.step) ? state : fallbackState();
+  if (S.setupState.practice_case) S.practiceCase = caseIdOf(S.setupState.practice_case);
+  return S.setupState;
+}
+function fallbackState() {
+  const ov = S.overview || {};
+  const setup = ov.setup || {};
+  const writer = !!(ov.status && ov.status.writer && ov.status.writer.running);
+  if (!ov.setup || !setup.needed) return { step: "done", done: [], resume: false, derived: true };
+  const step = !setup.trail && !writer ? "cover" : !writer ? "recorder" : "you";
+  return { step, done: [], resume: step !== "cover", derived: true };
+}
+// The step to show: the core's, moved past the steps this page finished in this session.
+function setupStep() {
+  const state = S.setupState;
+  if (!state) return "done";
+  let i = Math.max(0, FIRST_RUN.indexOf(state.step));
+  if (state.derived && state.step === "done" && W.reached) i = FIRST_RUN.indexOf(W.reached);
+  while (i < FIRST_RUN.length - 1 && W.marked.has(FIRST_RUN[i])) i++;
+  return FIRST_RUN[i];
+}
+function setupOpen() { return setupStep() !== "done"; }
+// A finished step, told to the core (an older core does not know the route: the page remembers it).
+async function markStep(step) {
+  W.marked.add(step);
+  try { await post("/api/setup/state", { done: step }); } catch (error) { /* remembered by this page */ }
+  await loadSetupState().catch(() => null);
+}
+function stepNumber(step) { return Math.max(0, Math.min(5, FIRST_RUN.indexOf(step))); }
+function caseIdOf(value) { const id = String(value || ""); return id.includes(":") ? id : `quarantine:${id}`; }
+function isPractice(id, item, data) {
+  return !!((item && (item.practice || (item.args && item.args.practice))) || (data && data.practice) || (id && S.practiceCase === id));
+}
+
+// The Overview while the setup is open: this card and nothing else.
+function resumeCard() {
+  const step = setupStep();
+  const n = stepNumber(step);
+  const can = !!(S.mode && S.mode.decisions);
+  const key = can ? h("button", { class: "key signal wide", type: "button", "data-id": "resume" },
+    h("span", { class: "key-words", text: n ? t("Continue setup") : t("Start the setup") }), icon("chevron-right")) : null;
+  if (key) key.addEventListener("click", () => go(WELCOME.path));
+  return h("section", { class: "hero setup resume-card", role: "status", "aria-labelledby": "resume-title" },
+    h("p", { class: "kind" }, h("span", { text: n ? t("Setup · step {n} of 5", { n }) : t("Setup") }), frMeter(n, false)),
+    h("p", { class: "sentence", id: "resume-title", text: t("Setup is not finished.") }),
+    h("p", { class: "calm-sub", text: can ? t(RESUME_NEXT[step]) : `${readOnlyWords(S.mode)} ${t("Open AQT yourself to continue the setup.")}` }),
+    key);
+}
+// The five segments of the setup: done, the one now, still to come.
+function frMeter(n, current) {
+  return h("span", { class: "meter fr-meter", role: "img", "aria-label": n ? t("Step {n} of 5", { n }) : t("Not started") },
+    [1, 2, 3, 4, 5].map((i) => h("i", { class: i < n || (i === n && !current) ? "on" : i === n ? "now" : null })));
+}
+
+// Pieces of a setup screen. key(): the one signal key; quiet(): a text key after it; raised(): a secondary key.
+function frKey(label, onPick, iconName = "chevron-right") {
+  const key = h("button", { class: "key signal wide fr-go", type: "button" }, h("span", { class: "key-words", text: label }), iconName ? icon(iconName) : null);
+  key.addEventListener("click", async () => {
+    if (key.getAttribute("aria-disabled") === "true" || key.dataset.busy) return;
+    key.dataset.busy = "1";
+    key.disabled = true;
+    try { await onPick(key); } finally { delete key.dataset.busy; if (key.isConnected) key.disabled = key.getAttribute("aria-disabled") === "true"; }
+  });
+  return key;
+}
+function frReady(key, ready) { key.setAttribute("aria-disabled", String(!ready)); if (!key.dataset.busy) key.disabled = !ready; }
+function frQuiet(label, onPick) { return h("button", { class: "tbtn", type: "button", text: label, onclick: onPick }); }
+function frRaised(label, iconName, onPick) { return wideKey(label, iconName, onPick); }
+function frLine(kind, words) {   // a state line: a light and a sentence, never colour alone
+  return h("p", { class: `fr-state ${kind}` }, stateMark(kind === "running" ? "working" : kind === "failed" ? "blocked" : kind === "done" ? "finished" : "later"),
+    h("span", { text: words }));
+}
+// legend, title (what this is), lede (why), body (the one question), does (what AQT does now), key (what you do),
+// after (quiet keys), details (the technical part: terms, paths, commands).
+function frScreen({ step, title, lede, body, does, doesFirst, key, after, details }) {
+  const n = stepNumber(step);
+  const doesPart = does ? h("section", { class: "block fr-does" }, h("h2", { class: "legend", text: t("What AQT does") }),
+    (Array.isArray(does) ? does : [does]).filter(Boolean).map((words) => h("p", { class: "prose", text: words }))) : null;
+  const box = details ? h("div", { class: "fr-details case-details", id: "fr-details", hidden: true }, details) : null;
+  const toggle = details ? h("button", { class: "tbtn", type: "button", "aria-expanded": "false", "aria-controls": "fr-details" },
+    icon("chevron-down", "s"), h("span", { text: t("Details") })) : null;
+  if (toggle) toggle.addEventListener("click", () => { box.hidden = !box.hidden; toggle.setAttribute("aria-expanded", String(!box.hidden)); });
+  return [
+    h("p", { class: "kind fr-kind" }, h("span", { text: n ? `${t("Step {n} of 5", { n })} · ${t(STEP_WORDS[step])}` : t("Setup") }), n ? frMeter(n, true) : null),
+    h("h1", { class: "sentence", id: "step-title", tabindex: "-1", text: title }),
+    (Array.isArray(lede) ? lede : [lede]).filter(Boolean).map((words) => h("p", { class: "prose fr-lede", text: words })),
+    doesFirst ? doesPart : null,
+    body ? h("div", { class: "fr-question" }, body) : null,
+    doesFirst ? null : doesPart,
+    key ? h("div", { class: "fr-keys" }, key) : null,
+    after || toggle ? h("div", { class: "after" }, after, toggle) : null,
+    box];
+}
+function frDetailPart(title, ...children) { return h("section", { class: "detail-part" }, h("h3", { text: title }), children); }
+
+// The hint under a field: one region whose words change in place (never rebuilt while you type).
 function wizardHint(region) {
   const symbol = document.createTextNode("");
   const text = document.createTextNode("");
-  const icon = h("span", { class: "ico", "aria-hidden": "true" }, symbol);
-  const status = h("span", {}, icon, text);
+  const mark = h("span", { class: "ico", "aria-hidden": "true" }, symbol);
+  const status = h("span", {}, mark, text);
   put(region, status);
   return (kind, words) => {
-    const mark = ICON[kind] || "";
-    const classes = mark ? `st ${kind}` : kind;
+    const glyph = ICON[kind] || "";
+    const classes = glyph ? `st ${kind}` : kind;
     if (status.className !== classes) status.className = classes;
-    if (icon.hidden !== !mark) icon.hidden = !mark;
-    if (symbol.data !== mark) symbol.data = mark;
+    if (mark.hidden !== !glyph) mark.hidden = !glyph;
+    if (symbol.data !== glyph) symbol.data = glyph;
     const value = vis(words);
     if (text.data !== value) text.data = value;
   };
 }
 
 async function renderWelcome(main) {
-  let setup;
-  try { setup = await loadSetup(); } catch (error) {       // e.g. aqt-cli is not installed: say how, and a way out
-    put(clear(main), h("div", { class: "onboard-wrap" }, errorBox(error), h("div", { class: "actions" },
-      h("button", { class: "btn", type: "button", text: t("Open Needs you"), onclick: () => go("/") }))));
+  try {
+    await Promise.all([loadSetup(), S.overview ? null : refresh()]);
+    await loadSetupState();
+  } catch (error) {        // e.g. aqt-cli is not installed: say so, and a way out
+    put(clear(main), h("div", { class: "col fr" }, errorBox(error), h("div", { class: "fr-keys" }, frRaised(t("Open the Overview"), "chevron-right", () => go("/")))));
     return;
   }
-  clear(main);
-  const list = h("ol", { class: "steps", "aria-label": t("Setup steps") });
-  const body = h("section", { class: "step-body", "aria-labelledby": "step-title" });
-  put(main, h("div", { class: "onboard-wrap" }, h("p", { class: "onboard-brand" }, "Agent Quality Toolkit", h("span", { class: "muted", text: ` · ${t("Set up AQT")}` }), setupPicker()),
-    h("div", { class: "onboard" }, list, body)));
+  const step = setupStep();
+  if (W.step !== step) { W.step = step; W.sub = ""; }
   const readOnly = !S.mode || !S.mode.decisions;
-  const enrolled = () => !!(S.setup && S.setup.signer);
-  const doneStep = (n) => (n === 2 || n === 3 ? enrolled() || W.reached > n : n === 4 ? !(S.setup && S.setup.needed) : W.reached > n);
-  const goStep = (n) => {
-    W.step = n;
-    W.reached = Math.max(W.reached, n);
+  const body = h("div", { class: "col fr", "aria-labelledby": "step-title" });
+  put(clear(main), body);
+  const draw = (focus = true) => {
+    W.reached = W.step;
+    put(clear(body), readOnly ? readOnlyScreen() : (SCREENS[W.step] || SCREENS.done)());
+    renderReadout();
+    main.scrollTop = 0;
+    if (focus) (body.querySelector("#ob-name") || body.querySelector("#ob-pass") || body.querySelector("#step-title"))?.focus({ preventScroll: true });
+  };
+  // the next step the core reports (a finished step is never shown again)
+  const advance = async () => {
+    await Promise.all([loadSetup().catch(() => null), refresh().catch(() => null)]);
+    await loadSetupState().catch(() => null);
+    W.step = setupStep();
+    W.sub = "";
+    W.problem = "";
     draw();
-    (body.querySelector("#ob-name") || body.querySelector("#ob-pass") || body.querySelector("#step-title"))?.focus();
   };
-  const title = (words) => h("h2", { id: "step-title", tabindex: "-1", text: words });
-  const nav = (...buttons) => h("div", { class: "actions step-actions" }, ...buttons);
-  const back = (n) => h("button", { class: "btn ghost", type: "button", text: t("Back"), onclick: () => goStep(n) });
-  const drawList = () => {
-    put(clear(list), STEP_NAMES.map((name, i) => {
-      const n = i + 1;
-      const state = n === W.step ? "current" : doneStep(n) ? "done" : "todo";
-      const mark = h("span", { class: "step-mark", "aria-hidden": "true", text: state === "done" ? "✓" : String(n) });
-      const words = h("span", { class: "step-name", text: t(name) });
-      const reachable = !readOnly && n <= W.reached && n !== W.step;
-      return h("li", { class: `step ${state}`, "aria-current": state === "current" ? "step" : null },
-        reachable ? h("button", { type: "button", onclick: () => goStep(n) }, mark, words) : h("span", { class: "step-static" }, mark, words),
-        state === "done" ? h("span", { class: "sr-only", text: t("done") }) : null);
-    }));
+  const machine = machineName();
+
+  function readOnlyScreen() {
+    return frScreen({ step: "cover", title: t("AQT cannot be set up from this window."),
+      lede: [readOnlyWords(S.mode), t("Open AQT yourself from your apps to set it up.")],
+      does: t("Nothing. A read-only window shows what is there and changes nothing."),
+      key: frKey(t("Look around read-only"), () => go("/")),
+      details: S.mode && S.mode.reason ? h("p", { class: "small muted break", text: S.mode.reason }) : null });
+  }
+
+  const SCREENS = {
+    cover: () => frScreen({ step: "cover",
+      title: t("AQT keeps a record of what your AI agents do."),
+      lede: [t("When AQT starts your agent, it watches from outside and records what happens."),
+        t("When an agent needs your decision, AQT asks you once, and you sign."),
+        machine ? t("Your records stay on {machine}. This window shows them over SSH.", { machine }) : t("Your records stay on this computer.")],
+      body: [h("p", { class: "fr-length" }, frMeter(0, false), h("span", { text: t("Five steps, about three minutes.") })),
+        h("div", { class: "fr-lang", role: "group", "aria-labelledby": "fr-lang-legend" }, h("span", { class: "legend", id: "fr-lang-legend", text: t("Language") }),
+          h("span", { class: "fr-lang-keys" }, [["en", "English"], ["de", "Deutsch"]].map(([value, words]) =>
+            h("button", { class: "latch", type: "button", lang: value, "aria-pressed": String(LANG === value), onclick: () => { if (LANG !== value) setLang(value); } },
+              h("span", { class: `led ${LANG === value ? "lit" : "off"}` }), h("span", { text: words }))))),
+        setupPicker()],
+      does: t("Nothing yet. Each step says what it does before it does it."),
+      key: frKey(t("Start the setup"), async () => { await markStep("cover"); W.step = setupStep(); W.sub = ""; draw(); }),
+      after: frQuiet(t("Not now"), () => go("/")),
+      details: [h("p", { class: "small", text: t("What is set up: the audit trail with its recorder (aqt-trail), your signing key (aqt-signoff), and hooks in the projects you choose.") }),
+        h("p", { class: "small muted", text: t("Every step can also be done with the aqt command; Settings shows it for developers.") })] }),
+    recorder: recorderScreen,
+    you: () => (S.setup && S.setup.signer ? enrolledScreen() : W.sub === "pass" ? passScreen() : whoScreen()),
+    project: () => (W.sub === "admin" ? adminScreen() : W.sub === "start" ? startScreen() : W.sub === "started" ? startedScreen() : pickScreen()),
+    try: () => (W.sub === "wait" ? waitScreen() : practiceScreen()),
+    tray: trayScreen,
+    done: () => frScreen({ step: "cover", title: t("AQT is set up."),
+      lede: t("It records in the background and speaks up when an agent waits for you."),
+      key: frKey(t("Open the Overview"), () => go("/")),
+      after: frQuiet(t("Send me a practice case"), async () => { W.marked.delete("try"); W.step = "try"; W.sub = ""; draw(); }) }),
   };
-  const steps = {
-    1: () => [title(t("Welcome")),
-      h("p", { class: "lede", text: t("AQT watches what your AI coding agents do and keeps a tamper-evident record of it.") }),
-      h("p", { text: t("When something needs a person (a held web page, a plan to approve, a change to release), it waits for you. You decide here and sign each decision with your passphrase.") }),
-      h("p", { text: onMachine("setup") || t("Setting up takes about five minutes: who you are, your passphrase, the audit trail and your first project. Nothing leaves this computer.") }),
-      h("fieldset", { class: "radio-row" }, h("legend", { text: t("Language") }), [["en", "English"], ["de", "Deutsch"]].map(([value, words]) =>
-        h("label", { class: "radio" }, h("input", { type: "radio", name: "ob-lang", value, checked: LANG === value, onchange: () => setLang(value) }), words))),
-      nav(h("button", { class: "btn primary", type: "button", text: t("Set up"), onclick: () => goStep(enrolled() ? 4 : 2) }),
-        h("button", { class: "btn ghost", type: "button", text: t("Set up later"), onclick: () => go("/") }))],
-    2: () => (enrolled() ? [title(t("Who you are")), h("p", { class: "lede", text: t("You already have a signing identity: {ids}.", { ids: S.setup.signers.join(", ") }) }),
-      nav(h("button", { class: "btn primary", type: "button", text: t("Continue"), onclick: () => goStep(4) }), back(1))] : whoStep()),
-    3: () => (enrolled() ? [title(t("Your passphrase")), h("p", { class: "lede", text: t("Your signing key exists already; its passphrase stays as it is.") }),
-      nav(h("button", { class: "btn primary", type: "button", text: t("Continue"), onclick: () => goStep(4) }), back(2))] : passStep()),
-    4: () => trailStep(),
-    5: () => projectStep(),
-    6: () => doneStepBody(),
-  };
-  function whoStep() {
-    const name = h("input", { id: "ob-name", type: "text", autocomplete: "name", value: W.name, "aria-describedby": "ob-name-hint" });
-    const other = h("input", { id: "ob-role-other", type: "text", value: W.other, "aria-label": t("Your role, in your words"), placeholder: t("for example Reviewer") });
+
+  // 1 Recording: create the log, start the recorder (hosted by the app where there is no service manager), file
+  // what waited, write the review settings. One progress line while it runs; the sub-steps under Details.
+  function recorderScreen() {
+    const rows = Object.fromEntries(((S.setup && S.setup.checks) || []).map((c) => [c.id, c]));
+    const r = W.recorder || (W.recorder = { state: "todo", hosted: false, message: "",
+      parts: RECORDER_PARTS.filter(([id]) => id === "writer" || (rows[id] && rows[id].result !== "ok" && rows[id].can_apply !== false))
+        .map(([id, label, term]) => ({ id, label, term, state: "todo", detail: "" })) });
+    const now = r.parts.find((p) => p.state === "running");
+    const run = async () => {
+      if (r.state === "done") { await markStep("recorder"); await advance(); return; }
+      r.state = "running";
+      r.message = "";
+      for (const part of r.parts) {
+        if (part.state === "done") continue;
+        Object.assign(part, { state: "running", detail: "" });
+        draw(false);
+        let answer;
+        try { answer = await post("/api/setup/apply", { check: part.id }); }
+        catch (error) { answer = { status: 0, data: { error: String(error.message || error) } }; }
+        const { status, data } = answer;
+        if (status === 200 && data.ok) {
+          part.state = "done";
+          if (part.id === "writer") r.hosted = !!data.hosted;
+          continue;
+        }
+        part.state = "failed";
+        part.detail = part.id === "writer" ? [data.socket, data.error].filter(Boolean).join(" · ")
+          : [msgOf(data, "error"), (data.check && msgOf(data.check, "explanation")) || msgOf(data, "message")].filter(Boolean).join(" · ");
+        r.state = "failed";
+        r.message = status === 403 ? refusalWords(data.reason_code, data.reason_text) || t("AQT refused this step.")
+          : part.id === "writer" ? recorderProblem(data) : t("AQT could not finish this step.");
+        draw(false);
+        $("main").querySelector(".fr-go")?.focus();
+        return;
+      }
+      r.state = "done";
+      await Promise.all([loadSetup().catch(() => null), refresh().catch(() => null)]);
+      draw(false);
+      $("main").querySelector(".fr-go")?.focus();
+    };
+    const hosted = machine ? t("AQT records on {machine} while this app is connected.", { machine })
+      : APP ? t("This computer has no service manager. AQT runs the recorder itself while it is in the tray.")
+        : t("This computer has no service manager. AQT records while its browser page server runs.");
+    const line = r.state === "running" ? frLine("running", `${t(now ? now.label : "Starting the recorder")}…`)
+      : r.state === "failed" ? frLine("failed", r.message)
+        : r.state === "done" ? frLine("done", t("Log created, recorder running.")) : frLine("todo", t("Not recording yet."));
+    const key = frKey(r.state === "done" ? t("Continue") : r.state === "failed" ? t("Try again") : t("Start recording"), run);
+    if (r.state === "running") frReady(key, false);
+    return frScreen({ step: "recorder",
+      title: r.state === "done" ? t("Recording runs.") : t("First, AQT starts its recorder."),
+      lede: [t("AQT keeps a tamper-evident log (audit trail) of what your agents and you do."), t("A small recorder writes it in the background.")],
+      body: h("div", { class: "screen au-screen fr-progress", "aria-live": "polite" }, line,
+        h("span", { class: "meter fr-parts", "aria-hidden": "true" }, r.parts.map((p) => h("i", { class: p.state === "done" ? "on" : p.state === "running" ? "now" : p.state === "failed" ? "bad" : null })))),
+      does: r.state === "done" && r.hosted ? [hosted, t("Recording pauses while AQT is closed. Records wait and are filed at the next start.")]
+        : r.state === "done" ? t("The recorder now starts with your computer, also when AQT is closed.")
+          : t("Creates the log, starts the recorder and keeps it running from now on."),
+      key,
+      details: frDetailPart(t("Sub-steps"), h("ol", { class: "substeps" }, r.parts.map((x) => h("li", { class: `sub ${x.state}` },
+        h("span", { class: "sub-mark", "aria-hidden": "true", text: { done: "✓", failed: "✕", running: "…", todo: "○" }[x.state] }),
+        h("div", {}, h("strong", { text: t(x.label) }), h("span", { class: "small muted", text: ` (${x.term})` }),
+        h("span", { class: "sr-only", text: ` ${t({ done: "done", failed: "failed", running: "running", todo: "to do" }[x.state])}` }),
+        x.detail ? h("p", { class: "small muted break", text: x.detail }) : null))))) });
+  }
+
+  // 2 You (a): who signs. The ID is made from the name and checked against the register as you type.
+  function whoScreen() {
+    const name = h("input", { id: "ob-name", class: "well", type: "text", autocomplete: "name", value: W.name, "aria-describedby": "ob-name-hint" });
+    const other = h("input", { id: "ob-role-other", class: "well", type: "text", value: W.other, "aria-label": t("Your role, in your words"), placeholder: t("for example Reviewer") });
     const roleRadios = [...ROLES, ["", "Other"]].map(([value, words]) => {
       const checked = value ? W.role === value : !!W.role && !ROLES.some(([v]) => v === W.role);
-      return h("label", { class: "radio" }, h("input", { type: "radio", name: "ob-role", value, checked, onchange: () => { W.role = value || other.value.trim(); if (!value) other.focus(); update(); } }), value ? roleWord(value) : t(words));
+      return h("label", { class: "fr-choice" }, h("input", { type: "radio", name: "ob-role", value, checked,
+        onchange: () => { W.role = value || other.value.trim(); otherBox.hidden = !!value; if (!value) other.focus(); update(); } }), h("span", { text: value ? roleWord(value) : t(words) }));
     });
+    const otherBox = h("div", { class: "field", hidden: !(W.role && !ROLES.some(([v]) => v === W.role)) }, other);
     other.addEventListener("input", () => { W.other = other.value; roleRadios[2].querySelector("input").checked = true; W.role = other.value.trim(); update(); });
     const idText = document.createTextNode(vis(W.id || "human:…"));
-    const idCode = h("code", { class: "id-big" }, idText);
-    const custom = h("input", { id: "ob-custom", type: "text", spellcheck: "false", value: W.custom, "aria-describedby": "ob-id-msg" });
-    const customBox = h("div", { class: "field", hidden: !W.customOpen }, h("label", { for: "ob-custom", text: t("Your ID (lower case letters, digits, . _ or -)") }), custom);
-    const customize = h("button", { class: "btn small ghost", type: "button", "aria-expanded": String(W.customOpen), text: t("Customise") });
-    const message = h("p", { id: "ob-id-msg", class: "small", "aria-live": "polite" });
+    const custom = h("input", { id: "ob-custom", class: "well", type: "text", spellcheck: "false", value: W.custom, "aria-describedby": "ob-id-msg" });
+    const customBox = h("div", { class: "field", hidden: !W.customOpen }, h("label", { class: "legend", for: "ob-custom", text: t("Your ID: lower case letters, digits, . _ or -") }), custom);
+    const customize = h("button", { class: "tbtn", type: "button", "aria-expanded": String(W.customOpen), text: t("Change the ID") });
+    const message = h("p", { id: "ob-id-msg", class: "small fr-hint", "aria-live": "polite" });
     const showHint = wizardHint(message);
-    showHint("muted", t("Type your name: the ID is made from it."));
-    const next = h("button", { class: "btn primary", type: "button", text: t("Continue"), disabled: true, onclick: () => goStep(3) });
+    showHint(W.idProblem ? "fail" : "muted", W.idProblem || t("Type your name: the ID is made from it."));
+    const next = frKey(t("Next: your passphrase"), () => { W.idProblem = ""; W.sub = "pass"; draw(); });
+    frReady(next, false);
     customize.addEventListener("click", () => {
       W.customOpen = !W.customOpen;
       customBox.hidden = !W.customOpen;
@@ -3188,48 +3491,51 @@ async function renderWelcome(main) {
       const q = new URLSearchParams({ name: W.name, id: W.customOpen ? W.custom : "" });
       let answer;
       try { answer = await api(`/api/setup/signer-id?${q}`); }
-      catch (error) {
-        if (ticket === asked && message.isConnected) showHint("flag", String(error.message || error));
-        return;
-      }
+      catch (error) { if (ticket === asked && message.isConnected) showHint("flag", String(error.message || error)); return; }
       if (ticket !== asked || !message.isConnected) return;
       W.check = answer;
       W.id = answer.id;
       const idWords = vis(answer.id || "human:…");
       if (idText.data !== idWords) idText.data = idWords;
       if (!answer.id) showHint("muted", t("Type your name: the ID is made from it."));
-      else if (answer.taken) showHint("fail", t("This ID is already used. IDs are never reused: change it under Customise."));
+      else if (answer.taken) showHint("fail", t("This ID is already used. IDs are never reused: change it."));
       else if (!answer.valid) showHint("warn", t("Only lower case letters, digits, . _ and - after human:. For example {id}.", { id: answer.suggestion || "human:alice" }));
       else showHint("pass", t("This ID can be used."));
-      next.disabled = !(answer.valid && W.name.trim() && W.role.trim());
+      frReady(next, !!(answer.valid && W.name.trim() && W.role.trim()));
     }
     function update() {
+      W.idProblem = "";
       W.name = name.value;
       W.custom = W.customOpen ? custom.value : "";
-      if (!next.disabled) next.disabled = true;
-      ++asked; // an in-flight check is stale as soon as the fields change
+      frReady(next, false);
+      ++asked;            // an answer in flight is stale as soon as a field changes
       clearTimeout(timer);
       timer = setTimeout(() => { if (message.isConnected) check(); }, WIZARD_HINT_DELAY);
     }
     name.addEventListener("input", update);
     custom.addEventListener("input", update);
-    if (W.name) update();
-    return [title(t("Who are you?")),
-      h("p", { class: "lede", text: t("Your name and role appear with every signature you make.") }),
-      h("div", { class: "field" }, h("label", { for: "ob-name", text: t("Your name, as it appears on signatures") }), name,
-        h("span", { id: "ob-name-hint", class: "small muted", text: t("For example Alice Example.") })),
-      h("fieldset", { class: "radio-row roles" }, h("legend", { text: t("Your role") }), roleRadios, other),
-      h("div", { class: "id-box" }, h("p", { class: "id-line" }, h("span", { text: `${t("Your ID:")} ` }), idCode, " ", customize), customBox, message,
-        h("p", { class: "small muted", text: t("Your ID stands in every signature you make. It is never given to anyone else, also not later.") })),
-      nav(next, back(1))];
+    name.addEventListener("keydown", (e) => { if (e.key === "Enter" && next.getAttribute("aria-disabled") === "false") next.click(); });
+    if ((W.name || W.custom) && !W.idProblem) update();
+    return frScreen({ step: "you", title: t("Who signs your decisions?"),
+      lede: t("Your name and role appear on every decision you sign."),
+      body: [h("div", { class: "field" }, h("label", { class: "legend", for: "ob-name", text: t("Your name") }), name,
+        h("span", { id: "ob-name-hint", class: "hint", text: t("As it should appear on signatures, for example Alice Example.") })),
+      h("fieldset", { class: "fr-roles" }, h("legend", { class: "legend", text: t("Your role") }), h("div", { class: "fr-choices" }, roleRadios), otherBox),
+      h("div", { class: "screen au-screen fr-id" }, h("p", { class: "fr-id-line" }, h("span", { class: "legend", text: t("Your ID (signer ID)") }), h("code", { class: "id-big" }, idText), customize),
+        customBox, message)],
+      does: t("Makes your ID from your name. An ID is never given to anyone else, also not later."),
+      key: next,
+      details: h("p", { class: "small muted", text: t("The ID and the name go into the signer register of aqt-signoff. Rule for IDs: human: followed by lower case letters, digits, . _ or -.") }) });
   }
-  function passStep() {
+
+  // 2 You (b): the passphrase. The key is created at once; the typed text never leaves these two fields otherwise.
+  function passScreen() {
     const minimum = (S.setup && S.setup.passphrase_min) || 12;
-    const one = h("input", { id: "ob-pass", type: "password", autocomplete: "new-password", spellcheck: "false", "aria-describedby": "ob-pass-hint" });
-    const two = h("input", { id: "ob-pass2", type: "password", autocomplete: "new-password", spellcheck: "false" });
-    const hint = h("p", { id: "ob-pass-hint", class: "small", "aria-live": "polite" });
+    const one = h("input", { id: "ob-pass", class: "well", type: "password", autocomplete: "new-password", spellcheck: "false", "aria-describedby": "ob-pass-hint" });
+    const two = h("input", { id: "ob-pass2", class: "well", type: "password", autocomplete: "new-password", spellcheck: "false" });
+    const hint = h("p", { id: "ob-pass-hint", class: "small fr-hint", "aria-live": "polite" });
     const showHint = wizardHint(hint);
-    const next = h("button", { class: "btn primary", type: "button", text: t("Continue"), disabled: true });
+    const out = h("div", { class: "fr-out", "aria-live": "polite" });
     const updateHint = () => {
       const a = one.value;
       if (!a) showHint("muted", t("At least {n} characters. Several words work well.", { n: minimum }));
@@ -3240,134 +3546,289 @@ async function renderWelcome(main) {
         showHint("pass", two.value ? strength : `${strength} ${t("Now type it again.")}`);
       }
     };
+    const create = frKey(t("Create my signing key"), async () => {
+      if (one.value.length < minimum || one.value !== two.value) return;
+      const passphrase = one.value;
+      one.value = "";
+      two.value = "";
+      updateHint();
+      put(clear(out), frLine("running", t("Creating your signing key…")));
+      let answer;
+      try { answer = await post("/api/setup/enrol", { name: W.name.trim(), role: W.role.trim(), signer_id: W.id, passphrase }); }
+      catch (error) { answer = { status: 0, data: { message: String(error.message || error) } }; }
+      const { status, data } = answer;
+      if (status === 200 && data.ok) { await loadSetup().catch(() => null); await markStep("you"); await advance(); return; }
+      if (status === 400) { W.idProblem = msgOf(data, "message") || t("This ID cannot be used. Change it."); W.sub = ""; draw(); return; }
+      put(clear(out), frLine("failed", `${t("Not created:")} ${refusalWords(data.reason_code, data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}`));
+      one.focus();
+    }, "key");
+    frReady(create, false);
     let timer;
     const judge = () => {
-      next.disabled = one.value.length < minimum || one.value !== two.value;
+      frReady(create, one.value.length >= minimum && one.value === two.value);
       clearTimeout(timer);
       timer = setTimeout(() => { if (hint.isConnected) updateHint(); }, WIZARD_HINT_DELAY);
     };
     one.addEventListener("input", judge);
     two.addEventListener("input", judge);
-    const proceed = () => { if (next.disabled) return; pendingPass = one.value; one.value = ""; two.value = ""; goStep(4); };
-    next.addEventListener("click", proceed);
-    two.addEventListener("keydown", (e) => { if (e.key === "Enter") proceed(); });
+    two.addEventListener("keydown", (e) => { if (e.key === "Enter") create.click(); });
     updateHint();
-    return [title(t("Your passphrase")),
-      h("p", { class: "lede", text: t("It unlocks your signing key. AQT asks for it at every signature.") }),
-      h("div", { class: "field" }, h("label", { for: "ob-pass", text: t("Passphrase") }), one),
-      h("div", { class: "field" }, h("label", { for: "ob-pass2", text: t("Type it again") }), two), hint,
-      h("ul", { class: "plain-list" }, h("li", { text: t("It is never stored, not even by this app.") }), h("li", { text: t("Without it, nobody can sign in your name.") }),
-        h("li", { text: t("If you lose it, you set up a new identity. Your earlier signatures stay valid.") })),
-      nav(next, back(2))];
+    return frScreen({ step: "you", title: t("Choose your passphrase."),
+      lede: [t("Your passphrase unlocks your signing key. AQT asks for it at every signature."),
+        t("If you lose it, you set up a new identity. Earlier signatures stay valid.")],
+      body: [h("div", { class: "field" }, h("label", { class: "legend", for: "ob-pass", text: t("Passphrase") }), one),
+        h("div", { class: "field" }, h("label", { class: "legend", for: "ob-pass2", text: t("Type it again") }), two), hint, out],
+      does: t("Creates your signing key the moment you confirm. AQT never stores the passphrase."),
+      key: create,
+      after: frQuiet(t("Back"), () => { W.sub = ""; draw(); }),
+      details: h("p", { class: "small muted", text: t("The key pair is created by aqt-signoff and its private half is encrypted with your passphrase (scrypt). Your default signer goes into signoff.toml.") }) });
   }
-  function trailStep() {
-    const rows = Object.fromEntries((S.setup.checks || []).map((c) => [c.id, c]));
-    const subs = SUBSTEPS.filter(([id]) => id === "command" ? rows.command?.can_apply
-      : id !== "spool" || (rows.spool && rows.spool.result !== "ok")).map(([id, label]) => {
-      const done = id === "enrol" ? enrolled() : id !== "writer" && rows[id]?.result === "ok";
-      return { id, label, state: done ? "done" : "todo", detail: "", fix: "" };
-    });
-    const line = h("p", { class: "lede", "aria-live": "polite", text: t("AQT keeps a tamper-evident log of what you and your agents do.") });
-    const recorderNote = h("p", { id: "recorder-note", class: "small muted", hidden: !W.hostedRecorder,
-      text: machineName() ? t("AQT records on {machine} while connected.", { machine: machineName() })
-        : APP ? t("AQT records while it runs and starts with your computer.") : t("AQT records while the browser server runs.") });
-    const listEl = h("ol", { class: "substeps" });
-    const details = h("details", { class: "as-command-box" }, h("summary", { text: t("Details") }), listEl);
-    const drawSubs = () => put(clear(listEl), subs.map((x) => h("li", { class: `sub ${x.state}` },
-      h("span", { class: "sub-mark", "aria-hidden": "true", text: { done: "✓", skipped: "–", failed: "✕", running: "…", todo: "○" }[x.state] }),
-      h("div", {}, h("strong", { text: t(x.label) }), h("span", { class: "sr-only", text: ` ${t({ done: "done", skipped: "not used here", failed: "failed", running: "running", todo: "to do" }[x.state])}` }),
-        x.detail ? h("p", { class: "small muted break", text: x.detail }) : null,
-        x.fix ? commandLine(x.fix) : null))));
-    const go4 = h("button", { class: "btn primary", type: "button", text: t("Continue") });
-    let editStep;
-    const run = async () => {
-      if (editStep) { goStep(editStep); return; }
-      go4.disabled = true;
-      line.textContent = vis(t("Setting up recording…"));
-      for (const x of subs) {
-        if (x.state === "done" || x.state === "skipped") continue;
-        Object.assign(x, { state: "running", detail: "", fix: "" });
-        drawSubs();
-        if (x.id === "enrol" && !pendingPass) {
-          line.textContent = vis(t("Type your passphrase first: it is not kept after a reload."));
-          go4.textContent = vis(t("Back to the passphrase"));
-          editStep = 3;
-        } else {
-          let answer;
-          try {
-            answer = x.id === "enrol" ? await post("/api/setup/enrol", { name: W.name.trim(), role: W.role.trim(), signer_id: W.id, passphrase: pendingPass })
-              : await post("/api/setup/apply", { check: x.id });
-          } catch (error) {
-            answer = { status: 0, data: { error: String(error.message || error) } };
-          }
-          const { status, data } = answer;
-          const row = data.check || {};
-          if (status === 200 && data.ok) {
-            if (x.id === "enrol") pendingPass = "";
-            if (x.id === "writer") { W.hostedRecorder = !!data.hosted; recorderNote.hidden = !W.hostedRecorder; }
-            x.state = row.result === "skip" ? "skipped" : "done";
-            continue;
-          }
-          if (x.id === "enrol" && status === 400) editStep = 2;
-          go4.textContent = vis(editStep ? t("Change name or ID") : t("Try again"));
-          if (x.id === "command") line.textContent = vis(commandProblem(data));
-          else {
-            line.textContent = vis(x.id === "writer" ? recorderProblem(data) : t("AQT could not finish this setup step."));
-            x.detail = x.id === "writer" ? [data.socket, data.error].filter(Boolean).join(" · ")
-              : [msgOf(data, "error"), msgOf(row, "explanation") || msgOf(data, "message")].filter(Boolean).join(" · ");
-            x.fix = x.id === "writer" ? "" : row.fix || "";
-          }
-        }
-        x.state = "failed";
-        drawSubs();
-        go4.disabled = false;
-        go4.focus();
+  function enrolledScreen() {
+    const signers = (S.setup && S.setup.signers) || [];
+    return frScreen({ step: "you", title: t("You already have a signing key."),
+      lede: t("Your decisions are signed as {ids}. Your passphrase stays as it is.", { ids: signers.join(", ") || "–" }),
+      does: t("Nothing: this step is in order."),
+      key: frKey(t("Continue"), async () => { await markStep("you"); await advance(); }) });
+  }
+
+  // 3 Project (a): the folder, what connecting adds there, then Connect. "Later" is allowed.
+  function pickScreen() {
+    const box = h("div", { class: "connect-box fr-connect" });
+    setTimeout(() => connectFlow(box, { setup: true, onConnected: afterConnect }), 0);
+    return frScreen({ step: "project", title: t("Which folder does your agent work in?"),
+      lede: t("Choose your project folder. AQT shows what it adds before it writes anything."),
+      body: [W.problem ? frLine("failed", W.problem) : null, box],
+      does: t("Saves a backup of each file before it changes it. Nothing is committed."), doesFirst: true,
+      after: frQuiet(t("Connect a project later"), async () => { await markStep("project"); await advance(); }) });
+  }
+  async function afterConnect(done) {
+    W.project = done.root;
+    W.connected = (done.done || []).filter((id) => id !== "ui.project");
+    W.problem = "";
+    // the hooks reach AQT through the aqt command: AQT installs its launcher where it can
+    const command = ((S.setup && S.setup.checks) || []).find((c) => c.id === "command");
+    if (command && command.result !== "ok" && command.can_apply) {
+      try {
+        const { status, data } = await post("/api/setup/apply", { check: "command" });
+        W.commandProblem = status === 200 && data.ok ? null : commandProblem(data);
+      } catch (error) { W.commandProblem = commandProblem({}); }
+    }
+    W.box = await boxState();
+    W.sub = !W.box.available && W.box.fix === "admin_prompt" ? "admin" : "start";
+    draw();
+  }
+  // Can an observed session start here (GET /api/setup/box)? An older core without the route: assume yes and let
+  // the start say what is missing.
+  async function boxState() {
+    try { return await api("/api/setup/box"); } catch (error) { return { available: true, unknown: true }; }
+  }
+
+  // 3 Project (b): the admin step, explained first; one password dialog of the system follows.
+  function adminScreen() {
+    const out = h("div", { class: "fr-out", "aria-live": "polite" });
+    const install = frKey(t("Install the helper"), async () => {
+      put(clear(out), frLine("running", t("Waiting for your password in the system dialog…")));
+      let answer;
+      try { answer = await post("/api/setup/box/fix", {}); }
+      catch (error) { answer = { status: 0, data: { ok: false, message: String(error.message || error) } }; }
+      const { status, data } = answer;
+      W.box = status === 200 && data.ok ? { available: true, fixed: true }
+        : { available: false, declined: true, fix: "admin_prompt", reason_code: data.reason_code || "", message: msgOf(data, "message") };
+      W.sub = "start";
+      draw();
+    }, "lock");
+    return frScreen({ step: "project", title: t("AQT needs one helper to watch your agent."),
+      lede: [t("AQT runs your agent in a closed box (sandbox) and watches it from outside."),
+        t("On this computer, such a box needs a small helper that an administrator installs.")],
+      body: [h("div", { class: "screen au-screen fr-steps" }, h("ol", {},
+        h("li", { text: t("You press the key below.") }),
+        h("li", { text: t("Your computer asks for your password once.") }),
+        h("li", { text: t("AQT installs the helper. Then you start your agent.") }))), out],
+      does: t("Installs the helper and nothing else. Without it, AQT still works, but cannot watch from outside."),
+      key: install,
+      after: frQuiet(t("Skip: do not observe"), () => { W.box = { available: false, declined: true, fix: "admin_prompt", skipped: true }; W.sub = "start"; draw(); }),
+      details: [h("p", { class: "small", text: t("The helper is a copy of bubblewrap (bwrap) owned by root, with its own AppArmor rule that allows user namespaces. The dialog comes from polkit.") }),
+        W.box && W.box.reason_code ? h("p", { class: "small muted break", text: `${t("Reason")}: ${W.box.reason_code}` }) : null] });
+  }
+
+  // 3 Project (c): what the agent may read, write and reach, then "Start Claude Code" (an observed session).
+  function startScreen() {
+    const name = baseName(W.project);
+    const observed = !W.box || W.box.available;
+    const out = h("div", { class: "fr-out", "aria-live": "polite" }, W.problem ? frLine("failed", W.problem) : null);
+    const start = async (observe) => {
+      put(clear(out), frLine("running", t("Opening a terminal…")));
+      let answer;
+      try { answer = await post("/api/sessions", observe ? { project: W.project, harness: "claude" } : { project: W.project, harness: "claude", observe: false }); }
+      catch (error) { answer = { status: 0, data: { message: String(error.message || error) } }; }
+      const { status, data } = answer;
+      if (status >= 200 && status < 300 && data && SESSION_ID.test(String(data.id || ""))) {
+        W.session = { id: data.id, observed: observe };
+        W.problem = "";
+        W.sub = "started";
+        await markStep("project");
+        draw();
         return;
       }
-      drawSubs();
-      await Promise.all([loadSetup().catch(() => null), refresh().catch(() => null)]);
-      if (go4.isConnected) goStep(5);
+      W.problem = `${t("Not started:")} ${refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}`;
+      put(clear(out), frLine("failed", W.problem));
     };
-    go4.addEventListener("click", run);
-    drawSubs();
-    return [title(t("Audit trail")), line, recorderNote, nav(go4), details];
-  }
-  function projectStep() {
-    const box = h("div", { class: "connect-box" });
-    setTimeout(() => connectFlow(box, { onDone: () => goStep(6), onLater: () => goStep(6), laterLabel: t("Later") }), 0);
-    return [title(t("First project")),
-      h("p", { class: "lede", text: t("Choose the folder of a project your agents work in. AQT shows, file by file, what it adds before anything is written.") }),
-      box];
-  }
-  function doneStepBody() {
-    const p = pillState();
-    const app = h("div", { class: "app-settings" });
-    if (APP) (async () => {
-      let d;
-      try { d = await desktopSettings(); } catch (error) { return; }
-      if (!W.autostartOffered) {          // pre-checked: start in the background at login (switch it off here)
-        W.autostartOffered = true;
-        if (!d.autostart) { try { d = await desktopSettings({ autostart: true }); } catch (error) { /* shown unchecked */ } }
-      }
-      put(clear(app), appSettingRows(d, { keys: ["autostart", "aqt_command"] }));
-    })();
-    return [title(p.kind === "pass" ? t("All set") : t("Almost done")),
-      h("p", { class: "status-line" }, st(p.kind, p.text), p.fix && p.path ? [" ", link(p.fix, p.path)] : null),
-      h("p", { class: "lede", text: t("Start your agent as usual in your project. When something needs your decision, AQT shows it under Needs you.") }),
-      app,
-      h("details", { class: "as-command-box" }, h("summary", { text: t("Use the aqt command in a terminal") }), commandSection(S.setup)),
-      nav(h("button", { class: "btn primary", type: "button", text: t("Open Needs you"), onclick: () => go("/") }))];
-  }
-  function draw() {
-    drawList();
-    if (readOnly) {
-      put(clear(body), title(t("AQT cannot be set up from here")),
-        readOnlyNotice(S.mode, t("Open AQT yourself to set it up.")),
-        nav(h("button", { class: "btn ghost", type: "button", text: t("Look around read-only"), onclick: () => go("/") })));
-      return;
+    const connected = h("p", { class: "fr-done-line" }, stateMark("finished"), h("span", { text: t("Connected: {project}.", { project: name }) }));
+    const command = W.commandProblem ? h("div", { class: "fr-warn" }, frLine("failed", `${t("Agents can't reach AQT yet.")} ${W.commandProblem}`),
+      frRaised(t("Try again"), "refresh", async () => {
+        const { status, data } = await post("/api/setup/apply", { check: "command" });
+        W.commandProblem = status === 200 && data.ok ? null : commandProblem(data);
+        draw(false);
+      })) : null;
+    const restart = h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Already running Claude Code in this folder? Close it: a new start loads AQT's hooks.") }));
+    const codex = h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Codex is observed too when AQT starts it. Held pages and change checks work for Claude Code only.") }));
+    if (!observed) {
+      return frScreen({ step: "project", title: t("AQT records what Claude Code reports."),
+        lede: [W.box.declined ? t("The helper was not installed, so AQT cannot watch your agent from outside.")
+          : t("This computer cannot run the closed box that AQT watches agents in."),
+        t("Its hooks still report each step. Such sessions show as “Not observed”.")],
+        body: [connected, command, h("div", { class: "fr-alt" }, frRaised(t("Start Claude Code"), "player-play", () => start(false)),
+          h("p", { class: "conseq", text: t("Opens a terminal with Claude Code in this folder, without the closed box.") })), restart, out],
+        does: t("Programs, connections and file changes of such sessions are not recorded."),
+        key: frKey(t("Continue"), async () => { await markStep("project"); await advance(); }),
+        after: W.box.declined ? frQuiet(t("Try the helper again"), () => { W.sub = "admin"; draw(); }) : null,
+        details: [W.box.reason_code ? h("p", { class: "small muted break", text: `${t("Reason")}: ${W.box.reason_code}` }) : null,
+          W.box.message ? h("p", { class: "small muted break", text: W.box.message }) : null,
+          h("p", { class: "small muted break", text: t("Project folder: {path}", { path: W.project }) })] });
     }
-    put(clear(body), steps[W.step]());
+    const grant = (glyph, label, words) => h("div", { class: "fr-grant" }, icon(glyph), h("dt", { text: label }), h("dd", { text: words }));
+    return frScreen({ step: "project", title: t("Start Claude Code in {project}, observed.", { project: name }),
+      lede: [t("AQT opens a terminal with Claude Code in a closed box."), t("AQT records from outside what happens there.")],
+      body: [connected, W.box && W.box.fixed ? h("p", { class: "fr-done-line" }, stateMark("finished"), h("span", { text: t("Helper installed. AQT can watch your agent now.") })) : null,
+        command,
+        h("div", { class: "screen au-screen fr-grants" }, h("p", { class: "legend", text: t("What Claude Code may do there") }),
+          h("dl", {}, grant("pencil", t("Write"), t("This project folder, its own settings and temporary files.")),
+            grant("eye", t("Read"), t("The system's programs and Claude Code's own installation.")),
+            grant("lock", t("Cannot see"), t("Your other folders, SSH keys, passwords, browser data and the desktop.")),
+            grant("world", t("Reach"), t("The internet, only through AQT. AQT notes every connection.")))),
+        restart, codex, out],
+      does: t("Records every program, connection and file change of the session. You find them under Activity."),
+      key: frKey(t("Start Claude Code"), () => start(true), "player-play"),
+      after: frQuiet(t("Start it later"), async () => { await markStep("project"); await advance(); }),
+      details: [h("p", { class: "small muted break", text: t("Project folder: {path}", { path: W.project }) }),
+        h("p", { class: "small muted break", text: t("Writable: the project folder, ~/.claude and a scratch folder mounted as /tmp. Read-only: /usr, /etc, /opt and Claude Code's installation. Hidden: ~/.ssh, ~/.gnupg, keyrings, browser profiles, the session bus and the Docker socket.") }),
+        h("p", { class: "small muted break", text: t("The box is bubblewrap (bwrap) without network; connections go through AQT's proxy, programs are traced with strace.") })] });
   }
+  function startedScreen() {
+    const observed = !W.session || W.session.observed;
+    return frScreen({ step: "project", title: t("Claude Code opens in a terminal."),
+      lede: observed ? [t("Work there as usual. AQT watches the session from outside."), t("Under More › Activity you see what it did.")]
+        : t("Work there as usual. AQT records what Claude Code reports."),
+      does: observed ? t("Records the session until you close Claude Code. Closing AQT does not end it.") : t("Records what the hooks report."),
+      key: frKey(t("Continue"), advance),
+      after: W.session && SESSION_ID.test(String(W.session.id)) ? frQuiet(t("See what it does"), () => { S.activityFrom = WELCOME.path; go(sessionPath(W.session.id)); }) : null });
+  }
+
+  // 4 Practice: a real, labelled practice case through the real path. The window hides first, so that the
+  // notification is shown (the app shows none while its window has the focus).
+  function practiceScreen() {
+    const out = h("div", { class: "fr-out", "aria-live": "polite" }, W.problem ? frLine("failed", W.problem) : null);
+    const send = frKey(t("Send me a practice case"), async () => {
+      let answer;
+      try { answer = await post("/api/setup/practice", {}); }
+      catch (error) { answer = { status: 0, data: { message: String(error.message || error) } }; }
+      const { status, data } = answer;
+      if (status !== 200 || !data || !data.case_id) {
+        W.problem = status === 404 ? t("This AQT core cannot send a practice case yet.")
+          : `${t("Not sent:")} ${refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}`;
+        put(clear(out), frLine("failed", W.problem));
+        return;
+      }
+      W.problem = "";
+      S.practiceCase = caseIdOf(data.case_id);
+      W.sent = Date.now();
+      if (!APP) { go(casePath({ id: S.practiceCase })); return; }
+      W.sub = "wait";
+      draw(false);
+      try { await APP.invoke("hide_window"); } catch (error) { /* an app without it: the notification may not show */ }
+    }, "hand-stop");
+    return frScreen({ step: "try", title: t("Let's do one decision for practice."),
+      lede: t("Nothing real is at stake. AQT holds back a sample web page, as it would a real one."),
+      body: [h("div", { class: "screen au-screen fr-steps" }, h("ol", {},
+        h("li", { text: APP ? t("AQT hides this window and sends you a notification.") : t("AQT opens the practice case on this page.") }),
+        h("li", { text: APP ? t("Click the notification. The case opens with what happened.") : t("Read what happened and why it matters.") }),
+        h("li", { text: t("Choose either option and sign with your passphrase. Both are safe.") }))), out],
+      does: t("Records your signed decision with a practice label. It never counts as a real problem."),
+      key: send,
+      after: frQuiet(t("Skip the practice"), async () => { await markStep("try"); await advance(); }),
+      details: h("p", { class: "small muted", text: t("The practice case is a held page (quarantine hold) with a practice marker. The deviation scanner (CAPA) ignores records with this marker.") }) });
+  }
+  function waitScreen() {
+    const late = Date.now() - W.sent >= PRACTICE_WAIT_MS;
+    if (!late) setTimeout(() => { if (W.step === "try" && W.sub === "wait" && body.isConnected) draw(false); }, PRACTICE_WAIT_MS - (Date.now() - W.sent) + 50);
+    return frScreen({ step: "try", title: t("Watch for the notification."),
+      lede: t("It says a web page was held back. Click it to open the practice case."),
+      body: [frLine(late ? "todo" : "running", late ? t("No notification? Then the tray icon is your signal.") : t("Waiting for you to open the case…")),
+        late ? h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("The icon lights up when something needs you. Check that your system allows notifications from AQT.") })) : null],
+      does: t("Waits for your decision. Nothing happens until you sign."),
+      key: late ? frKey(t("Open the practice case"), () => go(casePath({ id: S.practiceCase })), "hand-stop") : null,
+      after: frQuiet(t("Send it again"), () => { W.sub = ""; draw(); }),
+      details: S.practiceCase ? h("p", { class: "small muted break", text: t("Case {id}", { id: S.practiceCase }) }) : null });
+  }
+
+  // 5 Tray: the five icon states, two pre-set toggles, applied on the last key; then the window hides.
+  function trayScreen() {
+    const legend = h("ul", { class: "plate fr-tray" }, TRAY_STATES.map(([id, label, words]) => h("li", { class: "fr-tray-row" },
+      h("span", { class: "fr-tray-icon" }, h("img", { src: `/static/tray-${id}.svg`, alt: "", width: "32", height: "32" })),
+      h("span", { class: "row-main" }, h("span", { class: "row-title", text: t(label) }), h("span", { class: "row-sub", text: t(words) })))));
+    const switches = h("div", { class: "fr-switches" });
+    const out = h("div", { class: "fr-out", "aria-live": "polite" });
+    // what the app offers (desktop_settings) or, in a browser, the core's autostart setting; read once, then drawn again
+    if (W.desk === undefined) {
+      W.desk = null;
+      (APP ? desktopSettings() : api("/api/settings/autostart").then((x) => ({ core_autostart: x })))
+        .then((x) => { W.desk = x || {}; }, () => { W.desk = {}; })
+        .then(() => { if (W.step === "tray" && body.isConnected) draw(false); });
+    }
+    const d = W.desk;
+    const coreAutostart = !APP && d && d.core_autostart;
+    const rows = [];
+    if (APP || coreAutostart) rows.push(["autostart", t("Start with your computer"), t("AQT starts hidden in the tray when you log in.")]);
+    if (APP && d && "notifications" in d) rows.push(["notifications", t("Notifications"), t("AQT tells you once when an agent waits for you.")]);
+    const drawSwitches = (focus) => {
+      put(clear(switches), rows.map(([key, label, words]) => {
+        const button = latch(label, W[key], true, () => { W[key] = !W[key]; drawSwitches(key); });
+        button.dataset.key = key;
+        return h("div", { class: "fr-switch" }, button, h("p", { class: "conseq", text: words }));
+      }), APP && d && !("notifications" in d) ? h("p", { class: "rev" }, icon("bell", "s"), h("span", { text: t("Notifications are on. You can pause them from the tray menu.") })) : null);
+      if (focus) switches.querySelector(`[data-key="${focus}"]`)?.focus();
+    };
+    drawSwitches();
+    const tray = !APP || !d || d.tray !== false;
+    const finish = frKey(APP ? (tray ? t("Hide to tray") : t("Finish and minimise")) : t("Open the Overview"), async () => {
+      try {
+        if (APP) await desktopSettings({ autostart: W.autostart, ...(d && "notifications" in d ? { notifications: W.notifications } : {}) });
+        else if (coreAutostart) {
+          const { status, data } = await post("/api/settings/autostart", { on: W.autostart });
+          if (status !== 200) throw new Error(refusalWords(data.reason_code, data.reason_text) || msgOf(data, "message") || `HTTP ${status}`);
+        }
+      } catch (error) { put(clear(out), frLine("failed", `${t("Not saved:")} ${String(error.message || error)}`)); return; }
+      await markStep("tray");
+      go("/", true);
+      if (APP) {
+        toast(t("AQT keeps watching from the tray."));
+        setTimeout(() => { APP.invoke("hide_window").catch(() => {}); }, 1400);
+      }
+    }, null);
+    if (!APP) {
+      return frScreen({ step: "tray", title: t("You are set up."),
+        lede: t("AQT records in the background. Open this page whenever you want to look."),
+        body: [switches, out], does: t("Nothing more. When an agent waits for you, the Overview shows it."), key: finish });
+    }
+    return frScreen({ step: "tray", title: tray ? t("AQT now waits in the tray.") : t("AQT now waits in the taskbar."),
+      lede: tray ? t("Its small icon shows at a glance whether anything needs you. Each state has its own shape.")
+        : t("This desktop shows no tray icons. AQT minimises instead and shows the count in its title."),
+      body: [legend, switches, out],
+      does: t("Saves both settings and hides this window. Click the icon to open AQT again."),
+      key: finish,
+      details: h("p", { class: "small muted", text: t("Start with your computer uses your desktop's login items (autostart) and starts AQT with --hidden. Notifications respect your system's Do Not Disturb.") }) });
+  }
+
   draw();
 }
 
@@ -3928,8 +4389,10 @@ async function start() {
     pageLoaded(false);
     return;
   }
-  // not set up yet (no trail or no signer): the window opens on the setup; deep links still open their page
-  if (S.overview.setup && S.overview.setup.needed && location.pathname === "/") history.replaceState(null, "", WELCOME.path);
+  // not set up yet: a fresh setup opens on its cover; an interrupted one opens on the Overview's resume card.
+  // Deep links still open their page.
+  if (!S.setupState) await loadSetupState().catch(() => null);
+  if (setupOpen() && !(S.setupState && S.setupState.resume) && location.pathname === "/") history.replaceState(null, "", WELCOME.path);
   route();
   loadSetup().catch(() => null);
   setInterval(() => { loadSetup().catch(() => null); }, 300000);

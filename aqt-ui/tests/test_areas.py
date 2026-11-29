@@ -39,7 +39,7 @@ def test_the_passphrase_stays_in_page_memory_only():
     scripts = "".join(path.read_text() for path in sorted(STATIC.glob("*.js")))
     writes = re.findall(r"(?:local|session)Storage\.setItem\(([^,]+),", scripts)
     assert sorted(writes) == ['"aqt-ui-key"', '"aqt-ui-lang"', '"aqt-ui-theme"'], writes
-    assert "pendingPass = \"\"" in app                 # dropped once the signing key is made
+    assert "pendingPass" not in app       # the first run makes the key from the field at once; nothing is held
 
 
 def test_the_overview_says_whether_setup_is_needed(trail, signer, ui_factory):

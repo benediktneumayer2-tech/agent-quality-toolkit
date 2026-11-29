@@ -60,7 +60,8 @@ async function render(language) {
     querySelector: (selector) => selector === ".shell" ? new Element("div") : null,
     getElementById: (id) => id === "main" ? main : shell[id] || [...elements(main)].find((node) => node.attrs.id === id),
   };
-  const requests = { "/api/overview": overview, "/api/sessions": { sessions: [] }, ...responses };
+  // where the first run stands (the S4 setup state): finished, so the Overview and the header are the desk's own
+  const requests = { "/api/overview": overview, "/api/sessions": { sessions: [] }, "/api/setup/state": { step: "done", done: [], resume: false }, ...responses };
   const unexpected = [];
   globalThis.fetch = async (path) => {
     if (!Object.hasOwn(requests, path)) {
