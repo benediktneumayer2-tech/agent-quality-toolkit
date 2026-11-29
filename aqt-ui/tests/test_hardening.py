@@ -547,11 +547,13 @@ def test_body_is_read_exactly_and_short_bodies_are_refused():
 
 # -- E-7 / AQT-UI-005: timeouts and a bound on handler threads -----------------------------------------
 def closed_without_answer(sock) -> bool:
-    """The server closed the connection and sent nothing. Closing a socket whose request is still unread
-    sends a reset: Linux reports the FIN that came first (end of file), macOS the reset (ECONNRESET)."""
+    """The server closed the connection and sent nothing.
+
+    Closing with unread request data can surface as EOF, a reset, or a Winsock connection abort.
+    """
     try:
         return sock.recv(100) == b""
-    except ConnectionResetError:
+    except (ConnectionResetError, ConnectionAbortedError):
         return True
 
 
