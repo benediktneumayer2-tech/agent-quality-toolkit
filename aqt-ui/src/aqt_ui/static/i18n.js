@@ -1191,7 +1191,7 @@ export const DE = {
 // tool's own words, "@reason" the gate reason in German.
 export const NEEDS = {
   observation_interrupted: ["Beobachtung unterbrochen", "Öffne Aktivität, um zu sehen, wo die Beobachtung aufgehört hat."],
-  trail_missing: ["Noch kein Audit Trail", "Öffne die Einrichtung: Sie legt den Audit Trail und deinen Unterschriftsschlüssel an (oder: aqt setup)"],
+  trail_missing: ["Noch kein Audit Trail", null],
   trail_broken: ["Audit Trail beschädigt ab Seq {seq}", null],
   trail_problems: ["Die Prüfung des Audit Trails fand Probleme", null],
   trail_changed: ["Audit Trail seit der letzten Prüfung verändert", null],
@@ -1202,8 +1202,9 @@ export const NEEDS = {
   spooled: (a) => [a.n === 1 ? "1 Eintrag wartet außerhalb des Audit Trails" : "{n} Einträge warten außerhalb des Audit Trails", "Auf der Seite dieses Falls in den Audit Trail übernehmen"],
   review_due: ["Audit-Trail-Review fällig", "Kein unterschriebenes Audit-Trail-Review seit {days} Tagen"],
   unanchored: ["Der Audit Trail hat seit 24 h keinen externen Zeitstempel", "Ein externer Zeitstempel belegt, wann der Audit Trail diesen Stand hatte"],
-  test_mode: ["TESTMODUS: TEST-ONLY-Anker zählen", "trail.toml setzt [anchor] test_tsa = true: Anker der eingebauten TEST-ONLY-Stelle zählen, hier und in Reviews. Nie für den echten Einsatz; die Zeile entfernen."],
-  review_params: ["Review-Parameter weichen von den eingebauten Standardwerten ab", "trail.toml [review], eingebaut → jetzt: {changes}. Ein hier vorbereitetes Review verwendet und unterschreibt sie; prüfen, ob du sie gesetzt hast"],
+  test_mode: ["TESTMODUS: TEST-ONLY-Anker zählen", null],
+  review_params: ["Review-Parameter weichen von den eingebauten Standardwerten ab", null],
+  case_practice: ["Übungsfall", null],
   case_held: ["Eine Webseite von {source} wurde zurückgehalten", "Verdacht: {suspicion} (Fall {case})"],
   case_warned: ["Eine Webseite von {source} kam mit einer Warnung durch", "Verdacht: {suspicion} (Fall {case})"],
   case_held_tool: ["Inhalt von {source} wurde zurückgehalten", "Verdacht: {suspicion} (Fall {case})"],

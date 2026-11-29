@@ -408,7 +408,8 @@ def test_an_edited_trail_toml_shows_test_mode_and_review_parameters(trail, revie
     assert set(status["review_profile"]["differs_from_builtin"]) == {"repeated_failures", "test_tsa"}
     needs = {n["code"]: n for n in client.get("/api/overview")[1]["needs"]}
     assert needs["test_mode"]["severity"] == "high"
-    assert "repeated_failures=100000 (built-in 3)" in needs["review_params"]["detail"]
+    assert needs["review_params"]["detail_code"] == "ui.overview.review_settings"
+    assert "repeated_failures=100000 (built-in 3)" in needs["review_params"]["args"]["params"]
     status_, sheet, _ = client.post("/api/trail/review/run", {"since": reviewer})
     assert status_ == 200 and set(sheet["profile"]["differs_from_builtin"]) == {"repeated_failures", "test_tsa"}
 

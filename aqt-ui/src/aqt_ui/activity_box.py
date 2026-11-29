@@ -24,13 +24,14 @@ import threading
 import uuid
 from pathlib import Path
 
-from aqt_egress.box import GATE, _legacy_tiocsti, bwrap_path
+from aqt_egress.box import GATE, _legacy_tiocsti
 from aqt_egress.netns import PROXY_PORT, open_listeners, system_tool
 from aqt_evidence import platform, state_dir
 
 from .activity import (COVERAGE, SESSION_ID, ActivityProblem, SessionLog, _dump, _write_private,
                        control_address, folder, local_peer, observation, words)
 from .activity_events import GATE_NAME, TRACE_CALLS, Programs, file_changes, manifest, stamp
+from .box_setup import box_path
 
 CLAUDE_RO = ("settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json",
              "hooks", "plugins", "skills", "agents", "commands", "output-styles")
@@ -45,7 +46,7 @@ RUNNING_RESCAN = 5.0
 def check_tools() -> tuple[str, str]:
     if not hasattr(os, "setns") or not importlib.util.find_spec("mitmproxy"):
         raise ActivityProblem("activity_egress")
-    bwrap = bwrap_path()
+    bwrap = box_path()
     if not bwrap:
         raise ActivityProblem("activity_box_unavailable")
     tracer = system_tool("strace")

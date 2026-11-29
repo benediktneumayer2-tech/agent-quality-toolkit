@@ -70,4 +70,5 @@ def test_no_trail_yet_is_a_case_with_the_fix(env, ui_factory):
     client.login()
     needs = client.get("/api/overview")[1]["needs"]
     entry = next(n for n in needs if n["code"] == "trail_missing")
-    assert entry["id"] == "trail:trail_missing" and entry["key"] == "trail_missing" and "aqt setup" in entry["detail"]
+    assert entry["id"] == "trail:trail_missing" and entry["key"] == "trail_missing"
+    assert entry["detail_code"] == "ui.overview.open_setup" and entry["detail"].startswith("Open setup")

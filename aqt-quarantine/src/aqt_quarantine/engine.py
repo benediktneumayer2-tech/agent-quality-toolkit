@@ -191,12 +191,24 @@ class Engine:
             if config.record_passes:
                 result.record = self.store.write(records.passed(data, tz=config.tz))
             return result
+        return self._open_case(text, data, evidence, result)
+
+    def practice(self) -> ScanResult:
+        """Hold a fixed sample for the Companion tutorial, with no agent waiting for delivery."""
+        text = ("Practice case. You can safely choose either option.\n"
+                "Übungsfall. Du kannst beide Optionen bedenkenlos wählen.\n")
+        digest = text_hash(text)
+        data = {"practice": True, "band": "hold", "score_ppm": 0, "source": Source("AQT").as_data(),
+                "content_sha256": digest, "chars": len(text), "reason_code": "practice"}
+        return self._open_case(text, data, [], ScanResult("hold", None, reason_code="practice", content_sha256=digest))
+
+    def _open_case(self, text: str, data: dict, evidence: list[dict], result: ScanResult) -> ScanResult:
         case_id = self.store.new_case_id()
         data["case_id"] = case_id
         data["evidence"] = evidence
-        data["original"] = {"sha256": content_sha256, "chars": len(text),
+        data["original"] = {"sha256": result.content_sha256, "chars": len(text),
                             "path_ref": self.store.save_original(case_id, text)}
         result.case_id = case_id
-        build = records.held if band == "hold" else records.passed
-        result.record = self.store.write(build(data, tz=config.tz))
+        build = records.held if result.band == "hold" else records.passed
+        result.record = self.store.write(build(data, tz=self.config.tz))
         return result

@@ -342,6 +342,10 @@ class Store:
                 decision.honoured, decision.note = False, Text(
                     "quarantine.decision.other_case", "the signed decision is for case {case}",
                     case=terms.get("case_id"))
+            if decision.honoured and (case.data.get("practice") is True or terms.get("practice") is True):
+                if status != "valid" or case.data.get("practice") is not True or terms.get("practice") is not True:
+                    decision.honoured, decision.note = False, Text(
+                        "quarantine.decision.practice_mismatch", "The signature must match the practice case.")
             if kind == "quarantine.released":
                 if decision.honoured and case.state == "threat" and not terms.get("overrule_threat"):
                     decision.honoured, decision.note = False, Text(

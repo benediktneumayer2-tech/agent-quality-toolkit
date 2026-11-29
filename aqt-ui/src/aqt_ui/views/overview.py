@@ -105,7 +105,7 @@ def build(app) -> dict:
     # trail
     if trail_state == "missing":
         needs.append(item("high", "trail", "No audit trail yet",
-                          "Open the setup: it creates the audit trail and your signing key (or: aqt setup)",
+                          Text("ui.overview.open_setup", "Open setup to create the audit trail and your signing key."),
                           code="trail_missing", lane="now" if seen_trail else "status",
                           state="missing" if seen_trail else "first_run"))
     elif trail_state == "broken":
@@ -173,16 +173,16 @@ def build(app) -> dict:
                           since=status["last_anchor"], lane="later", state="stale"))
     if status.get("test_mode"):
         needs.append(item("high", "trail", "TEST MODE: TEST ONLY anchors count",
-                          "trail.toml sets [anchor] test_tsa = true: anchors from the built-in TEST ONLY authority "
-                          "count, here and in reviews. Never for real use; remove the line.", code="test_mode",
+                          Text("ui.overview.test_time_stamps", "Test time stamps count in the log and its reviews."),
+                          code="test_mode",
                           lane="later", state="enabled"))
     differs = (status.get("review_profile") or {}).get("differs_from_builtin") or {}
     if differs and not trail.review_params_accepted(differs):
         what = ", ".join(f"{key}={_word(value['value'])} (built-in {_word(value['builtin'])})"
                          for key, value in sorted(differs.items()))
         needs.append(item("medium", "trail", "Review parameters differ from the built-in defaults",
-                          f"trail.toml [review]: {what}. A review prepared here uses and signs them; check that "
-                          "you set them", ref="review", code="review_params", lane="later",
+                          Text("ui.overview.review_settings", "Open the case to check your review settings."),
+                          ref="review", code="review_params", lane="later",
                           state=f"changed:{trail._params_digest(differs)[:16]}", params=what,
                           changes=", ".join(f"{key}: {_word(value['builtin'])} → {_word(value['value'])}"
                                             for key, value in sorted(differs.items()))))
@@ -194,6 +194,12 @@ def build(app) -> dict:
         try:
             cases = app.quarantine().cases()
             for case in cases["cases"]:
+                if case.get("practice") and case["state"] == "held":
+                    needs.append(item("high", "quarantine", "Practice case", ref=case["case_id"],
+                                      code=case["state"], key="case_practice", page=f"quarantine:{case['case_id']}",
+                                      since=case["opened"], lane="now", state="held", case=case["case_id"]))
+                    counts["quarantine"] += 1
+                    continue
                 if case["state"] in ("held", "warned"):
                     source = case["domain"] or case["tool"] or "?"
                     held = case["state"] == "held"

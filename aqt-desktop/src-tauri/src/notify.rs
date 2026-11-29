@@ -66,7 +66,7 @@ impl Case {
             Some("later") => Lane::Later,
             Some(_) => Lane::Status,
             None => match key {
-                "case_held" | "case_held_tool" | "action_prepared" | "action_unknown" | "plan_approval"
+                "case_held" | "case_held_tool" | "case_practice" | "action_prepared" | "action_unknown" | "plan_approval"
                 | "release" | "finish_unbound" | "trail_broken" | "trail_changed" | "trail_problems"
                 | "observation_interrupted" => Lane::Now,
                 "case_warned" | "case_warned_tool" if args["suspicion"] == "high" => Lane::Now,
@@ -101,6 +101,7 @@ impl Case {
 
     fn title(&self, lang: Language) -> String {
         let kind = match self.key.as_str() {
+            "case_practice" => lang.text("Practice case", "Übungsfall"),
             "case_held" if self.host.is_some() => lang.text("Held page from", "Zurückgehaltene Seite von"),
             "case_held" => lang.text("Held page", "Zurückgehaltene Seite"),
             "case_held_tool" => lang.text("Held tool result", "Zurückgehaltenes Tool-Ergebnis"),
@@ -768,6 +769,10 @@ mod tests {
         let mut unsafe_host = value.clone();
         unsafe_host["args"]["source"] = json!("https://news.example/private?token=SECRET");
         assert_eq!(Case::read(&unsafe_host).unwrap().title(Language::English), "Held page · Test project");
+        let practice = item("quarantine:2", "now", "case_practice", "held");
+        assert_eq!(practice.title(Language::English), "Practice case");
+        assert_eq!(practice.title(Language::German), "Übungsfall");
+        assert_eq!(practice.path(), "/case/quarantine:2");
         let lost = item("activity:s-20260101-000000-123456789abc", "now", "observation_interrupted", "lost");
         assert_eq!(lost.path(), "/activity/s-20260101-000000-123456789abc");
     }

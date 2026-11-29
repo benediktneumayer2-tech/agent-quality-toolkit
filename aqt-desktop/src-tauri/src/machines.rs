@@ -374,6 +374,10 @@ impl Machines {
         self.now.lock().unwrap().core().clone()
     }
 
+    pub fn local_core(&self) -> Arc<Core> {
+        self.now.lock().unwrap().local.clone()
+    }
+
     pub fn machine(&self) -> Option<Machine> {
         self.now.lock().unwrap().machine().cloned()
     }

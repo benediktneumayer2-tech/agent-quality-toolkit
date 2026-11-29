@@ -82,10 +82,15 @@ async fn core_session(machines: State<'_, Machines>) -> Result<Value, String> {
 /// The core's answer; else {"message", "sent"}: `sent` when the request had reached the core (or the SSH
 /// connection to it) and no answer came, so its outcome is unknown. The app never sends it again.
 #[tauri::command]
-async fn core_request(machines: State<'_, Machines>, method: String, path: String, body: Option<Value>) -> Result<Value, Value> {
+async fn core_request(app: AppHandle, machines: State<'_, Machines>, method: String, path: String, body: Option<Value>) -> Result<Value, Value> {
+    let body = body.unwrap_or(Value::Null);
+    if matches!(method.as_str(), "GET" | "POST") && path.split('?').next() == Some(desktop::AUTOSTART_ROUTE) {
+        return desktop::autostart_route(&app, &machines, &method, body).await
+            .map_err(|error| json!({"message": error.message, "sent": error.sent}));
+    }
     let core = machines.core();
     let answer = core
-        .request(&method, &path, body.unwrap_or(Value::Null))
+        .request(&method, &path, body)
         .await
         .map_err(|error| json!({"message": error.message, "sent": error.sent}))?;
     if answer.get("status").and_then(Value::as_u64) == Some(200) {

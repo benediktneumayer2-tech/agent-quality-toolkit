@@ -13,20 +13,29 @@ aqt-cli (the ``agent-quality-toolkit`` distribution) is imported lazily: without
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import subprocess
 import sys
 import unicodedata
 from pathlib import Path
+from threading import Lock
 from typing import Callable
 
-from . import UsageProblem, coded_fields, message, require
+from aqt_evidence import Text, state_dir
+
+from ..config import replace_text
+from . import Stale, UsageProblem, coded_fields, message, require
 
 # The machine steps the page may apply (aqt setup's steps without the personal one, enrolling a signer).
 MACHINE_STEPS = ("command", "trail.init", "service", "writer", "spool", "signoff.config", "trail.config")
 # The project items the preview lists and Connect may apply, in the order aqt project init applies them.
 PROJECT_ITEMS = ("claude.hooks", "claude.deny", "instructions", "change.settings", "ui.project", "git.hook")
 GERMAN = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"}
+WIZARD_STEPS = ("cover", "recorder", "you", "project", "try", "tray")
+WIZARD_LOCK = Lock()
+GIT_INIT_LOCK = Lock()
 
 
 def _cli():
@@ -39,12 +48,38 @@ def _quiet(_text: str) -> None:
     pass
 
 
+def _check_details(result) -> dict:
+    row = result.as_dict()
+    row["details"] = {"fix": row.pop("fix")}
+    return row
+
+
 def _row(checks, check, result) -> dict:
-    """A check result as the page shows it: aqt status's fields plus whether the page can apply its step."""
+    """A check result with any terminal instructions kept in Details."""
     can_host = check.id == "writer" and result.result == checks.FAIL
-    return {**result.as_dict(), **coded_fields("explanation", result.explanation),
+    row = _check_details(result)
+    explanation = result.explanation
+    if check.id == "trail.intact":
+        if (result.data or {}).get("verified") is False:
+            explanation = Text("ui.setup.verify_again", "Choose Verify again to check the full audit trail.")
+        elif row["details"]["fix"]:
+            explanation = Text("ui.setup.verification_problem", "Choose Verify again to check the audit trail.")
+    elif can_host:
+        explanation = Text("ui.setup.start_recording", "Choose Start recording to bring the recorder online.")
+    elif check.id == "service" and coded_fields("explanation", explanation).get("explanation_code") in (
+            "cli.check.service.no_systemd", "cli.check.service.no_launchd"):
+        explanation = Text("ui.setup.recorder_in_app", "AQT can run the recorder while the app is open.")
+    elif check.id == "signoff.config" and coded_fields("explanation", explanation).get("explanation_code") == (
+            "cli.check.signoff.missing"):
+        explanation = Text("ui.setup.no_default_signer", "Open setup to choose your signing key.")
+    if explanation != result.explanation:
+        row["details"]["explanation"] = result.explanation
+    row["explanation"] = explanation
+    if check.step:
+        row["details"]["does"] = check.describe(checks.Context(say=_quiet))
+    return {**row, **coded_fields("explanation", explanation),
             "can_apply": (can_host or checks.needs_step(check, result)) and not check.personal,
-            "personal": check.personal, "does": check.describe(checks.Context(say=_quiet)) if check.step else ""}
+            "personal": check.personal}
 
 
 # -- the machine -----------------------------------------------------------------------------------------
@@ -59,6 +94,50 @@ def state() -> dict:
     except Exception:  # noqa: BLE001 - a broken registry shows up in the signer check
         signers = []
     return {"needed": not (trail and signers), "trail": trail, "signer": bool(signers), "signers": signers}
+
+
+def _wizard_path() -> Path:
+    return state_dir() / "ui" / "setup.json"
+
+
+def _saved_steps() -> list[str] | None:
+    try:
+        return json.loads(_wizard_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def recorder_completed() -> bool:
+    return "recorder" in (_saved_steps() or ())
+
+
+def wizard_state(practice_done: Callable[[], bool]) -> dict:
+    done = _saved_steps()
+    if done is None:
+        existing = state()
+        done = list(WIZARD_STEPS) if not existing["needed"] else ["cover"] if existing["trail"] else []
+    if done == ["cover", "recorder"] and state()["signer"]:
+        done.append("you")
+    if done == ["cover", "recorder", "you", "project"] and practice_done():
+        done.append("try")
+    step = next((name for name in WIZARD_STEPS if name not in done), "done")
+    return {"step": step, "done": done, "resume": step not in ("cover", "done")}
+
+
+def wizard_complete(step, practice_done: Callable[[], bool]) -> dict:
+    """Record a completed screen. Signing a key or a practice case is enough for those two screens."""
+    with WIZARD_LOCK:
+        current = wizard_state(practice_done)
+        if step in current["done"]:
+            return current
+        if step != current["step"] or step not in ("cover", "recorder", "project", "tray"):
+            raise Stale(Text("ui.setup.continue_current", "Return to setup and finish the current step."))
+        if step == "recorder":
+            checks, _ = _cli()
+            if not checks._writer_head(checks._trail(), timeout=0.3):
+                raise Stale(Text("ui.setup.start_recorder", "Choose Continue to set up the recorder first."))
+        replace_text(_wizard_path(), json.dumps([*current["done"], step]) + "\n")
+        return wizard_state(practice_done)
 
 
 def command_info() -> dict:
@@ -98,8 +177,12 @@ def apply(check_id: str) -> dict:
     error = _apply(checks, ctx, check)
     result = checks.run_check(ctx, check)
     ok = error is None and (result.result == checks.OK if check_id == "command" else result.result != checks.FAIL)
-    return {"ok": ok, "check": _row(checks, check, result),
-            "error": error, **coded_fields("error", error), "said": said, "applied": applied and error is None}
+    explanation = error
+    if error and check_id != "command":
+        explanation = Text("ui.setup.try_again", "AQT could not finish this step. Choose Try again.")
+    return {"ok": ok, "check": _row(checks, check, result), "error": explanation,
+            **coded_fields("error", explanation), "details": {"error": error},
+            "said": said, "applied": applied and error is None}
 
 
 def _apply(checks, ctx, check, step: Callable | None = None) -> str | None:
@@ -231,13 +314,56 @@ def _project_rows(checks, project, ctx) -> list[dict]:
     rows = []
     for check in project.PROJECT_CHECKS:
         result = checks.run_check(ctx, check)
-        row = {**result.as_dict(), **coded_fields("explanation", result.explanation),
-               "can_apply": checks.needs_step(check, result)}
+        row = _project_row(checks, check, result)
         if check.id in PROJECT_ITEMS:
             row["file"], row["preview"] = _preview_text(project, ctx, check.id, result)
             row["backup"] = row["can_apply"] and _exists(project, ctx, check.id)
         rows.append(row)
     return rows
+
+
+def _project_row(checks, check, result) -> dict:
+    row = _check_details(result)
+    explanation = result.explanation
+    if check.id == "project" and result.result == checks.WARN:
+        row["details"]["explanation"] = explanation
+        explanation = Text("ui.project.choose_git_init", "Choose Create a Git repository here to enable change checks.")
+    return {**row, "explanation": explanation, **coded_fields("explanation", explanation),
+            "can_apply": checks.needs_step(check, result)}
+
+
+def project_git_init(path, connected) -> dict:
+    """Initialize a connected folder, leaving existing worktrees, repositories and Git pointers alone."""
+    try:
+        root = Path(path).expanduser().resolve() if isinstance(path, str) and path else None
+        allowed = root is not None and root.is_dir() and root in {p.resolve() for p in connected}
+    except (OSError, RuntimeError, ValueError):
+        allowed = False
+    if not allowed:
+        raise UsageProblem(Text("ui.project.choose_connected", "Choose a connected project folder."))
+
+    # A project launched from another Git process may inherit its repository location.
+    git_env = {key: value for key, value in os.environ.items()
+               if key not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE",
+                              "GIT_CEILING_DIRECTORIES")}
+    with GIT_INIT_LOCK:
+        try:
+            args = ["git", "-C", str(root)]
+            repo = subprocess.run([*args, "rev-parse", "--git-dir"], env=git_env, capture_output=True,
+                                  text=True, timeout=10)
+            if repo.returncode == 0:
+                return {"ok": True}
+            if os.path.lexists(root / ".git"):
+                detail = repo.stderr.strip()
+            else:
+                created = subprocess.run([*args, "init"], env=git_env, capture_output=True, text=True, timeout=20)
+                if created.returncode == 0:
+                    return {"ok": True}
+                detail = created.stderr.strip()
+        except (OSError, subprocess.TimeoutExpired) as error:
+            detail = str(error)
+        explanation = Text("ui.project.git_init_failed", "AQT could not create the repository. Open Details.")
+        return {"ok": False, "message": explanation, **coded_fields("message", explanation), "details": detail}
 
 
 def project_preview(path: str) -> dict:
@@ -291,9 +417,7 @@ def projects(paths) -> dict:
         except UsageProblem as error:
             out.append({**entry, "missing": True, "verdict": checks.FAIL, "checks": [], "error": str(error)})
             continue
-        rows = [{**result.as_dict(), **coded_fields("explanation", result.explanation),
-                 "can_apply": checks.needs_step(check, result)}
-                for check, result in ((check, checks.run_check(ctx, check)) for check in project.PROJECT_CHECKS)]
+        rows = [_project_row(checks, check, checks.run_check(ctx, check)) for check in project.PROJECT_CHECKS]
         out.append({**entry, "root": str(ctx.root), "git": ctx.git, "checks": rows,
                     "verdict": checks.verdict([checks.Result(row["result"], "") for row in rows])})
     return {"projects": out, "config": str(project.ui_config_path()), "can_disconnect": False}

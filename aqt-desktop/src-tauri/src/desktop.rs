@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 
-use crate::{notify, tray, window};
+use crate::{core::RequestError, machines::Machines, notify, tray, window};
 
 #[cfg(not(target_os = "macos"))]
 pub const SCHEME: &str = "aqt"; // macOS: the app bundle declares the scheme
@@ -156,6 +156,47 @@ pub(crate) fn save(app: &AppHandle, key: &str, value: Value) -> Result<(), Strin
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
+pub(crate) const AUTOSTART_ROUTE: &str = "/api/settings/autostart";
+
+fn apply_autostart(app: &AppHandle, on: bool) -> Result<(), String> {
+    let _io = SETTINGS_IO.lock().unwrap();
+    let launcher = app.autolaunch();
+    if launcher.is_enabled().unwrap_or(!on) == on {
+        return Ok(());
+    }
+    if on { launcher.enable() } else { launcher.disable() }.map_err(|error| error.to_string())
+}
+
+pub(crate) async fn autostart_route(app: &AppHandle, machines: &Machines, method: &str, body: Value)
+    -> Result<Value, RequestError>
+{
+    if method == "GET" {
+        return Ok(autostart_reply(200, json!({"on": app.autolaunch().is_enabled().unwrap_or(false)})));
+    }
+    let checked = machines.local_core().request("POST", "/api/settings/autostart/authorize", body).await
+        .map_err(|error| RequestError { message: error.message, sent: false })?;
+    Ok(autostart_write(checked, |on| apply_autostart(app, on)))
+}
+
+fn autostart_reply(status: u16, body: Value) -> Value {
+    json!({"status": status, "content_type": "application/json; charset=utf-8", "body": body})
+}
+
+fn autostart_write(checked: Value, apply: impl FnOnce(bool) -> Result<(), String>) -> Value {
+    if checked["status"].as_u64() != Some(200) {
+        return checked;
+    }
+    let changed = checked["body"]["on"].as_bool().ok_or("missing setting in the core's answer".to_string())
+        .and_then(|on| apply(on).map(|()| on));
+    match changed {
+        Ok(on) => autostart_reply(200, json!({"on": on})),
+        Err(error) => autostart_reply(500, json!({
+            "ok": false, "message_code": "ui.autostart.save_failed", "message_args": {},
+            "message": "AQT could not change when it starts. Open Details.", "details": error
+        })),
+    }
+}
+
 /// The app's own settings and what it set up in the system, for the page's Settings. `change` may set
 /// `close_to_tray` and `autostart` (true or false), ask for `aqt_command: true` (macOS's
 /// `/usr/local/bin/aqt`) or `links: true` (register `aqt://` for the AppImage),
@@ -163,7 +204,7 @@ pub(crate) fn save(app: &AppHandle, key: &str, value: Value) -> Result<(), Strin
 /// handles the AppImage's command. Async, so that the D-Bus
 /// and `xdg-mime` calls run off the main thread.
 #[tauri::command]
-pub async fn desktop_settings(app: AppHandle, change: Option<Value>) -> Result<Value, String> {
+pub async fn desktop_settings(app: AppHandle, machines: State<'_, Machines>, change: Option<Value>) -> Result<Value, String> {
     let change = change.unwrap_or(Value::Null);
     if let Some(on) = change.get("close_to_tray").and_then(Value::as_bool) {
         save(&app, "close_to_tray", on.into())?;
@@ -175,9 +216,9 @@ pub async fn desktop_settings(app: AppHandle, change: Option<Value>) -> Result<V
         notify::set_digest(&app, on)?;
     }
     if let Some(on) = change.get("autostart").and_then(Value::as_bool) {
-        let launcher = app.autolaunch();
-        if launcher.is_enabled().unwrap_or(!on) != on {
-            if on { launcher.enable() } else { launcher.disable() }.map_err(|e| format!("start at login: {e}"))?;
+        let answer = autostart_route(&app, &machines, "POST", json!({"on": on})).await.map_err(|error| error.message)?;
+        if answer["status"].as_u64() != Some(200) {
+            return Err(answer["body"]["message"].as_str().unwrap_or("start at login failed").into());
         }
     }
     #[cfg(target_os = "macos")]
@@ -329,7 +370,25 @@ fn links_registered(_app: &AppHandle) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{applescript_string, link_path, link_script};
+    use super::{applescript_string, autostart_reply, autostart_write, link_path, link_script};
+    use serde_json::json;
+
+    #[test]
+    fn autostart_uses_the_guarded_value_and_preserves_refusals() {
+        for on in [true, false] {
+            let expected = autostart_reply(200, json!({"on": on}));
+            let answer = autostart_write(expected.clone(), |checked| {
+                assert_eq!(checked, on);
+                Ok(())
+            });
+            assert_eq!(answer, expected);
+        }
+        let refused = autostart_reply(403, json!({"ok": false, "reason_code": "agent_context"}));
+        assert_eq!(autostart_write(refused.clone(), |_| panic!("setting changed before authorization")), refused);
+        let failed = autostart_write(autostart_reply(200, json!({"on": true})), |_| Err("test failure".into()));
+        assert_eq!(failed["status"], 500);
+        assert_eq!(failed["body"]["details"], "test failure");
+    }
 
     #[test]
     fn the_macos_link_script_quotes_paths_and_replaces_only_stale_links() {

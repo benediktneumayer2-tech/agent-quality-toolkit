@@ -49,9 +49,9 @@ class Recorder:
         return child is not None and child.poll() is None
 
     def resume(self) -> None:
-        """A later app start resumes hosting for a home that already has a trail and signer."""
+        """Resume hosting after setup, including a restart before the signer step."""
         try:
-            if not setup.state()["needed"]:
+            if setup.recorder_completed() or not setup.state()["needed"]:
                 self.ensure(install=False)
         except (NotInstalled, OSError, ValueError):
             pass  # setup and the normal trail checks report unavailable packages or broken state
@@ -69,7 +69,8 @@ class Recorder:
                 applied = self._ensure(checks, ctx, steps, config, install)
                 result = {"ok": True, "applied": applied, "hosted": self.hosted}
             except (WriterBusy, checks.StepFailed, OSError, ValueError) as error:
-                result = {"ok": False, "applied": False, "error": str(error),
+                explanation = str(error) if isinstance(error, WriterBusy) else None
+                result = {"ok": False, "applied": False, "error": explanation, "details": {"error": str(error)},
                           "reason_code": "recorder_locked" if isinstance(error, WriterBusy) else "recorder_failed",
                           "socket": str(config.socket_path) if config else None}
             if install:

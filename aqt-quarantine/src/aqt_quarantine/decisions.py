@@ -170,6 +170,8 @@ def _bound(record: dict, data: dict, statement: dict) -> bool:
         return False
     if envelope.get("ref") != ref or envelope.get("sha256") != envelope_sha256:
         return False
+    if kind != "quarantine.source.trusted" and (data.get("practice") is True) != (decision.get("practice") is True):
+        return False
     return all(data[key] == decision.get(key) for key in {*decision, *APPLIED[kind]} - {"action"} if key in data)
 
 
@@ -303,10 +305,11 @@ class Decider:
                 "quarantine.refused.not_responsible", "{signer} is not a responsible person", signer=who["id"]), extra)
         return None
 
-    def _sign(self, who: dict, attempted: str, extra: dict, **statement) -> tuple[dict | None, Outcome | None]:
+    def _sign(self, who: dict, attempted: str, extra: dict, *, required: bool = False,
+              **statement) -> tuple[dict | None, Outcome | None]:
         key_path = self.config.keys_dir / f"{slug(who['id'])}.key"
         if not key_path.exists():
-            if self.config.require_signed_decisions:
+            if required or self.config.require_signed_decisions:
                 return None, self._refuse(who, attempted, "no_key", [], Text(
                     "quarantine.refused.no_key", "no signing key at {path}; run aqt-quarantine init (or aqt-signoff "
                     "init)", path=key_path), extra)
@@ -391,10 +394,14 @@ class Decider:
                                      case=case_id))
         else:
             extra_data = {"reached_model": case.reached_model, **extra_data}
+        practice = case.data.get("practice") is True
+        if practice:
+            extra_data["practice"] = True
         base = {key: case.data[key] for key in ("band", "score_ppm", "source", "content_sha256") if key in case.data}
         decision = {"action": action, "case_id": case_id, "content_sha256": case.data.get("content_sha256"),
                     **{k: v for k, v in extra_data.items() if k != "reached_model"}}
-        signature, refused = self._sign(who, attempted, {"case_id": case_id}, meaning=meaning, reason=reason,
+        signature, refused = self._sign(who, attempted, {"case_id": case_id}, required=practice,
+                                        meaning=meaning, reason=reason,
                                         decision=decision, record_type=kind, ref=f"case:{case_id}")
         if refused:
             return refused
