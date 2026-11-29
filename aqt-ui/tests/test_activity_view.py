@@ -32,6 +32,9 @@ def act(script: str, value=None):
     return run("activity.js", script, value)
 
 
+A1_LOGS = ("s-running-ab12", "s-ended-cd34", "s-lost-ef56", "s-partial-gh78")     # logs as A1 wrote them
+
+
 def fixture():
     sessions, events = build(NOW)
     return {s["id"]: s for s in sessions}, events
@@ -40,6 +43,7 @@ def fixture():
 # -- the fixture keeps the contract ----------------------------------------------------------------------------------
 def test_the_fixture_has_the_sessions_the_view_must_show():
     sessions, events = fixture()
+    sessions = {sid: sessions[sid] for sid in A1_LOGS}
     assert {s["state"] for s in sessions.values()} == {"running", "ended", "lost"}
     assert {s["observed"] for s in sessions.values()} == {"full", "partial"}
     for sid, item in sessions.items():
@@ -105,11 +109,11 @@ def test_partly_observed_names_what_each_incomplete_source_misses():
 def test_not_observed_is_the_agents_own_account_and_not_shown_is_always_there():
     words = act("[null, {observed: 'none'}, {observed: 'full', coverage: {programs: 'all', connections: 'all', files: 'all'}}].map(m.observedWords)")
     assert words[0]["level"] == words[1]["level"] == "none"
-    assert words[1]["title"] == "Not observed. This is the agent's own account."
+    assert words[1]["title"] == "Not observed. Started outside AQT. This is the agent's own account."
     assert words[1]["lamps"] == [] and words[1]["byAqt"] is None and words[1]["network"] is None
     for w in words:
         assert w["notShown"] == ("Not shown: what it read, what happens on other computers and services, "
-                                 "the content of encrypted connections.")
+                                 "the content of encrypted connections, what the files it changed do when they are run later.")
 
 
 @node

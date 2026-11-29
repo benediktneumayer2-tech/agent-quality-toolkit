@@ -8,11 +8,13 @@ export const WORDS = {
   stampFull: "Fully observed", stampPartial: "Partly observed", stampNone: "Not observed", until: "until {time}",
   titleFull: "Observed by AQT, not reported by the agent.",
   titlePartial: "Partly observed by AQT, not reported by the agent.",
-  titleNone: "Not observed. This is the agent's own account.",
-  whatFull: "This view shows every program the session started and every connection it opened outside the box.",
+  titleNone: "Not observed. Started outside AQT. This is the agent's own account.",
+  titleNoneAqt: "Not observed. Started by AQT without its box. This is the agent's own account.",
+  whatNone: "AQT saw no programs, connections or file changes of this session. The rows are what the agent's hooks reported.",
+  whatFull: "This view shows every program the session started and every connection that left the box.",
   whatFiles: "This view shows every file that differs from the start in the folders the agent could write to.",
   whatPartial: "Only the sources whose lamp says all were recorded completely.",
-  notShown: "Not shown: what it read, what happens on other computers and services, the content of encrypted connections.",
+  notShown: "Not shown: what it read, what happens on other computers and services, the content of encrypted connections, what the files it changed do when they are run later.",
   network: "It ran in a closed box and reached the network only through AQT.",
   filesNote: "File changes include your own edits in those folders.",
   byAqt: "Recorded by AQT from outside the box, not written by the agent.",
@@ -74,7 +76,10 @@ export function coverageOf(session) {
   const given = (session && session.coverage) || {};
   return Object.fromEntries(LAMPS.map((id) => [id, COVERAGE.includes(given[id]) ? given[id] : "off"]));
 }
-// full only when the core says full and every source is complete; none when AQT did not start it.
+// A session AQT did not observe was started outside AQT, unless the core says AQT started it without its box
+// (origin "aqt": the first run's start when the box is not available).
+export function startedByAqt(session) { return !!session && session.origin === "aqt"; }
+// full only when the core says full and every source is complete; none when AQT did not observe it.
 export function observedLevel(session) {
   if (!session || session.observed === "none") return "none";
   const all = Object.values(coverageOf(session)).every((x) => x === "all");
@@ -95,12 +100,14 @@ export function observedWords(session) {
     level, lamps, limits, how, notShown: W.notShown,
     until: session && session.state === "lost" && session.ended ? session.ended : null,     // observed only until it was lost
     stamp: { full: W.stampFull, partial: W.stampPartial, none: W.stampNone }[level],
-    title: { full: W.titleFull, partial: W.titlePartial, none: W.titleNone }[level],
-    what: level === "full" ? W.whatFull : level === "partial" ? W.whatPartial : null,
+    title: level === "none" ? (startedByAqt(session) ? W.titleNoneAqt : W.titleNone) : { full: W.titleFull, partial: W.titlePartial }[level],
+    what: level === "full" ? W.whatFull : level === "partial" ? W.whatPartial : W.whatNone,
     whatFiles: level !== "none" && coverage.files === "all" ? W.whatFiles : null,
     network: level !== "none" && coverage.connections === "all" ? W.network : null,
     filesNote: level !== "none" && coverage.files !== "off" ? W.filesNote : null,
     byAqt: level === "none" ? null : W.byAqt,
+    // files are compared every n seconds: what lived only between two looks is not shown (Details)
+    filesChecked: level === "none" ? null : grantNotes(session).find((note) => note.code === "files_checked_every_n") || null,
   };
 }
 
@@ -150,8 +157,15 @@ export function commandText(event) {
 
 // The end of a program: its exit code, a signal, still running, or ended with the session (a detached job the box
 // ended). word is short (the row's end), note is a sentence for the row's second line.
-export function programOutcome(event, session, now = Date.now()) {
+// A program in the background outlived the program that started it. Logs before A2 only have detached, which the
+// tracer set on nearly every row; background replaces it where the core sends it.
+export function isBackground(event) {
   const e = event || {};
+  return e.background === undefined || e.background === null ? !!e.detached : !!e.background;
+}
+export function programOutcome(event, session, now = Date.now()) {
+  const raw = event || {};
+  const e = { ...raw, detached: isBackground(raw) };
   const running = (session && session.state) === "running";
   const endedWithBox = e.detached && e.ended && e.ended_by === "box";
   const duration = span(e.t, e.ended || (running && !e.ended ? new Date(now).toISOString() : null));
@@ -179,6 +193,7 @@ export function sessionEventWords(event) {
   if (code === "file_snapshot_failed")
     detailWords = W[`snapshot_${args?.phase}`] || W.snapshot_rescan;
   if (code === "network_recorder_lost") detailWords = W.network_recorder_lost;
+  if (code === "outside_aqt") detailWords = W.startedOutside;
   if (!code && detail === "files") detailWords = W.snapshot_rescan;
   return { tone: EVENT_TONE[what] || "later", words: W[`ev_${what}`] || W.ev_other, detail: detailWords || (detail ? String(detail) : ""),
     translated: !!detailWords };
@@ -195,7 +210,7 @@ export function lastSeq(list) { return (list || []).reduce((top, e) => Math.max(
 // Rows to draw: one per event, except runs of the same program from the same parent (a loop), which become one
 // burst row that keeps every run and says how they ended. A detached job is never folded into a burst.
 function sameBurst(a, b) {
-  return a.source === "program" && b.source === "program" && !a.detached && !b.detached
+  return a.source === "program" && b.source === "program" && !isBackground(a) && !isBackground(b) && !a.aqt_hook && !b.aqt_hook
     && (a.exe || "") === (b.exe || "") && a.ppid === b.ppid && a.ppid !== undefined;
 }
 export function groupRows(events, min = BURST_MIN) {
@@ -209,7 +224,7 @@ export function groupRows(events, min = BURST_MIN) {
   for (const event of events || []) {
     if (run.length && sameBurst(run[0], event)) { run.push(event); continue; }
     flush();
-    if (event.source === "program" && !event.detached) run = [event];
+    if (event.source === "program" && !isBackground(event) && !event.aqt_hook) run = [event];
     else out.push({ type: "event", key: `e${event.seq}`, event });
   }
   flush();
@@ -252,10 +267,12 @@ export function depths(events) {
   return out;
 }
 
-// A connection's program: the command of the process that opened it, when that process is among the rows.
-export function programOf(events, pid) {
+// A connection's program: the command of the process that opened it, when that process is among the rows. A process
+// can run several programs one after another (exec): the one it ran last before the connection (before: its seq).
+export function programOf(events, pid, before = Infinity) {
   if (pid === null || pid === undefined) return null;
-  const found = (events || []).find((e) => e.source === "program" && e.pid === pid);
+  let found = null;
+  for (const e of events || []) if (e.source === "program" && e.pid === pid && e.seq < before) found = e;
   return found ? baseName((found.argv && found.argv[0]) || found.exe) : null;
 }
 
@@ -265,4 +282,392 @@ export function diffLines(diff) {
     text: line,
     kind: /^(\+\+\+|---) /.test(line) ? "head" : line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "same",
   }));
+}
+
+// ---- A2: the agent's account beside what AQT saw ---------------------------------------------------------------
+// The hook records of a session are the agent's own account: one `tool` row per tool call (call_id, tool, summary,
+// result). Observed rows it caused carry tool_call; a call with no observed effect where one is expected carries
+// unmatched. The view draws each call (the agent said) heading the rows AQT saw for it, and keeps every other
+// observed row visible, marked as not in the agent's account. Rows that only add bulk fold into one row that opens:
+// the programs of one process (an exec chain), AQT's own hook runs, connections to one host, and the files in the
+// Git data, the agent's own folder, the cache and the temporary folder. Files that run later are pinned on top.
+Object.assign(WORDS, {
+  // the two lanes and their key
+  laneTitle: "Steps and what AQT saw", laneNoneTitle: "The agent's account",
+  agentSaid: "Agent said", aqtSaw: "AQT saw",
+  keyAgent: "The steps the agent reported itself (its tool calls).",
+  keyAqt: "Recorded by AQT from outside the box.",
+  unlinked: "Not in the agent's account",
+  keyUnlinked: "AQT saw it, but the agent reported no step for it.",
+  noLane: "The agent reported no steps for this session. Only what AQT saw is shown.",
+  noneRows: "Reported by the agent's hooks. AQT did not observe this session.",
+  toolOk: "done", toolError: "error", toolNone: "no result",
+  startedOutside: "Started outside AQT; known only from the agent's hook records.",
+  toolFrom: "From the agent's hook records, not observed by AQT.",
+  toolPending: "A step of the agent further down the log.",
+  unmatchedProgram: "AQT saw no program for this command.",
+  unmatchedFile: "AQT saw no file change for this edit.",
+  unmatchedOther: "AQT saw nothing for this step.",
+  unmatchedSampled: "This source was only sampled in this session, so the row can be missing.",
+  nothingRead: "Reading leaves no row: AQT does not record what the agent reads.",
+  nothingLinked: "AQT saw nothing linked to this step.",
+  // folded rows
+  chain: "One process: {chain}", ownProgram: "The agent's own program.",
+  hooksTitle: "AQT's own hook runs",
+  hostRefused: "{n} refused", changeOne: "1 change", changeMany: "{n} changes",
+  place_project: "Project folder", place_allowed: "Folder you allowed", place_worktree_git: "Git data of this worktree",
+  place_harness: "{agent}'s own files", place_cache: "Download cache", place_temp: "Temporary folder and home",
+  place_other: "Other folder",
+  namesOnly: "Names and sizes only.", deletedAtEnd: "Deleted at the end of the session.",
+  secretName: "AQT keeps no content of files whose names usually hold secrets.",
+  // files that run later
+  runsLater: "Runs later", runsLaterLede: "Git or {agent} runs or follows these files later, outside the box.",
+  whyGitHook: "Git runs this file at commits, pushes and similar steps.",
+  whyGitConfig: "Git follows this file in every command.",
+  whyMcp: "{agent} starts the programs listed in this file.",
+  whyHarness: "{agent} follows this file in later sessions.",
+  // what the box allowed (names in the header; paths only under Details)
+  line_write: "Write", line_write_kept: "Write, kept between sessions", line_write_temp: "Write, deleted at the end",
+  line_read: "Read", line_network: "Network", line_hidden: "Hidden",
+  g_project: "the project folder", g_worktree_git: "this worktree's Git data in {repo}",
+  g_harness_state: "{agent}'s own settings, login and history",
+  g_aqt_cache: "a download cache that only observed sessions use",
+  g_box_home_tmp: "a private temporary folder and home folder",
+  g_system: "the system and its installed programs", g_harness_program: "{agent}", g_aqt_parts: "AQT's recorder parts",
+  g_dev_tools: "your developer tools: {tools}", g_allowed_folder: "{folder} (added by you)",
+  g_web_via_recorder: "web connections (HTTP, HTTPS) through AQT's recorder. Everything else is closed, including SSH.",
+  g_everything_else: "everything else. That includes the rest of your home folder, SSH keys, password stores, browser profiles, the desktop session, Docker and other local services.",
+  devLocalBin: "your own programs",
+  n_git_author_passed: "Git author name and e-mail are passed in. Your Git settings and signing key are not.",
+  n_local_sockets_inside: "Programs in the box can talk to each other over local sockets. Sockets of programs outside the box are not reachable.",
+  n_no_ssh_or_git_login: "The agent can commit. Pulling from and pushing to remotes that need a login stays with you.",
+  n_files_checked_every_n: "Files are checked every {n} seconds; a file created and removed between two checks is not shown.",
+  // Allow folder…: why a folder was refused
+  r_home_folder: "This is your whole home folder. Choose a folder inside it.",
+  r_ssh_keys: "This folder holds your SSH keys. AQT never gives it to an agent.",
+  r_gpg_keys: "This folder holds your GnuPG keys. AQT never gives it to an agent.",
+  r_keyring: "This folder holds your passwords (a keyring). AQT never gives it to an agent.",
+  r_browser_profile: "This is a browser profile with your logins. AQT never gives it to an agent.",
+  r_login_folder: "This holds logins to cloud services or package registries. AQT never gives it to an agent.",
+  r_contains_secrets: "This folder contains keys or logins. Choose a folder that does not.",
+  r_not_found: "This folder does not exist.", r_not_a_folder: "This is a file, not a folder.",
+  r_inside_project: "This folder is inside the project. The agent can already write there.",
+  r_already_allowed: "This folder is already allowed.",
+  // Observe every start
+  obsTitle: "Observe every start",
+  obsEffect: "When you type claude or codex in a new terminal, AQT starts it in its box and observes it.",
+  obsHow: "AQT puts a folder with one small start program per agent first in your PATH. The files it changes for that are backed up; switching off restores them.",
+  obsUpdates: "The agents' own updates keep working.",
+  obsOpen: "Terminals that are already open keep the old start until you open a new one.",
+});
+
+const FILE_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit", "apply_patch"]);
+const PROGRAM_TOOLS = new Set(["Bash", "shell", "exec_command", "local_shell"]);
+const READ_TOOLS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
+const FOLDED_PLACES = new Set(["worktree_git", "harness", "cache", "temp"]);
+export const PLACE_ORDER = ["project", "allowed", "other", "worktree_git", "harness", "cache", "temp"];
+
+// A tool's name as a person reads it: "Bash", "Edit"; an MCP tool "mcp__github__create_issue" -> "github: create_issue".
+export function toolName(tool) {
+  const name = String(tool || "?");
+  const mcp = /^mcp__([^_].*?)__(.+)$/.exec(name);
+  return mcp ? `${mcp[1]}: ${mcp[2]}` : name;
+}
+
+// The place of a file row. Logs before A2 have none: the project when the row is under the project folder.
+export function placeOf(event, session) {
+  const e = event || {};
+  if (e.place) return String(e.place);
+  return !e.root || !session || !session.project || e.root === session.project ? "project" : "other";
+}
+
+// The agent's own program (Claude Code, Codex): the core marks it with harness: true; an older log has the first
+// program named like the harness.
+function ownProgramSeq(events, session) {
+  const marked = (events || []).find((e) => e && e.source === "program" && e.harness);
+  if (marked) return marked.seq;
+  const name = session && session.harness;
+  const first = (events || []).find((e) => e && e.source === "program");
+  return first && name && baseName((first.argv && first.argv[0]) || first.exe) === name ? first.seq : null;
+}
+
+// A program whose process went on as another program (exec): it has no exit of its own.
+function replaced(event) { return event.exit === null || event.exit === undefined; }
+
+function newGroup(kind, key, unit) {
+  return { type: kind, key, seq: unit.seq, t: unit.t, members: [] };
+}
+function times(units) {
+  const starts = units.map((u) => ms(u.t)).filter((x) => x !== null);
+  const ends = units.map((u) => ms((u.event && u.event.ended) || u.t)).filter((x) => x !== null);
+  return { first: starts.length ? new Date(Math.min(...starts)).toISOString() : null,
+    last: ends.length ? new Date(Math.max(...ends)).toISOString() : null };
+}
+
+// The rows of one scope (a whole log, or the rows one tool call caused), oldest first. Unit types:
+//   event  one row; a program carries chain (every program of its process, the row shows the last)
+//   burst  runs of the same program from the same parent (a loop), as before
+//   hooks  AQT's own hook runs, one row          host   connections to one host (two or more)
+//   place  file changes in a folded place: Git data, the agent's own files, the cache, the temporary folder
+// A file that runs later never folds: it stays a row of its own wherever it is (and is pinned on top as well).
+// prefix keeps the keys of a nested scope apart from the page's other keys. Nothing is dropped: every event is
+// in exactly one unit.
+export function foldRows(events, session, { prefix = "", min = BURST_MIN } = {}) {
+  const own = ownProgramSeq(events, session);
+  const items = [];
+  const chains = new Map();
+  for (const e of events || []) {
+    if (!e || !Number.isFinite(e.seq)) continue;
+    if (e.source === "program") {
+      const open = e.pid !== undefined && e.pid !== null ? chains.get(e.pid) : null;
+      if (open && replaced(open.event)) {          // the same process became another program
+        open.chain.push(e);
+        open.event = e;
+        open.hook = open.hook || !!e.aqt_hook;
+        continue;
+      }
+      const unit = { type: "event", key: `${prefix}e${e.seq}`, seq: e.seq, t: e.t, event: e, chain: [e], hook: !!e.aqt_hook,
+        own: e.seq === own };
+      if (e.pid !== undefined && e.pid !== null) chains.set(e.pid, unit);
+      items.push(unit);
+    } else items.push({ type: "event", key: `${prefix}e${e.seq}`, seq: e.seq, t: e.t, event: e, chain: null });
+  }
+  // fold: AQT's hook runs, connections by host, files in folded places (each group where its first row was)
+  const out = [];
+  const groups = new Map();
+  for (const unit of items) {
+    const e = unit.event;
+    let kind = null, id = null;
+    if (e.source === "program" && unit.hook) [kind, id] = ["hooks", "hooks"];
+    else if (e.source === "connection") [kind, id] = ["host", `host:${e.host}`];
+    else if (e.source === "file" && !e.runs_later && FOLDED_PLACES.has(placeOf(e, session))) [kind, id] = ["place", `place:${placeOf(e, session)}`];
+    if (!kind) { out.push(unit); continue; }
+    let group = groups.get(id);
+    if (!group) {
+      group = newGroup(kind, `${prefix}g${unit.seq}`, unit);
+      if (kind === "host") group.host = e.host;
+      if (kind === "place") group.place = placeOf(e, session);
+      groups.set(id, group);
+      out.push(group);
+    }
+    group.members.push(unit);
+  }
+  const folded = out.map((unit) => {
+    if (unit.type === "host" && unit.members.length === 1) return unit.members[0];
+    if (unit.type === "hooks") return Object.assign(unit, hooksSummary(unit.members));
+    if (unit.type === "host") return Object.assign(unit, hostSummary(unit.members, events));
+    if (unit.type === "place") return Object.assign(unit, placeSummary(unit.members));
+    return unit;
+  });
+  // bursts: a loop of the same program from the same parent, each its own short process
+  const rows = [];
+  let run = [];
+  const single = (u) => u.type === "event" && u.event.source === "program" && u.chain.length === 1 && !u.hook && !u.own && !isBackground(u.event);
+  const flush = () => {
+    if (run.length >= min) rows.push({ ...burstOf(run.map((u) => u.event)), key: `${prefix}b${run[0].seq}`, seq: run[0].seq, t: run[0].t });
+    else rows.push(...run);
+    run = [];
+  };
+  for (const unit of folded) {
+    if (run.length && single(unit) && sameBurst(run[0].event, unit.event)) { run.push(unit); continue; }
+    flush();
+    if (single(unit)) run = [unit]; else rows.push(unit);
+  }
+  flush();
+  return rows;
+}
+function endOf(unit) { return unit.event; }
+function hooksSummary(members) {
+  const last = members.map(endOf);
+  return { count: members.length, programs: members.reduce((n, u) => n + u.chain.length, 0), ...times(members),
+    running: last.filter((e) => !e.ended && replaced(e)).length,
+    failed: last.filter((e) => e.exit !== null && e.exit !== undefined && e.exit !== 0).length };
+}
+function hostSummary(members, events) {
+  const rows = members.map(endOf);
+  const sum = (field) => rows.reduce((n, e) => n + (Number.isFinite(e[field]) ? e[field] : 0), 0);
+  const programs = [...new Set(rows.map((e) => programOf(events, e.pid, e.seq)).filter(Boolean))];
+  return { count: rows.length, bytes_out: sum("bytes_out"), bytes_in: sum("bytes_in"), ports: [...new Set(rows.map((e) => e.port))],
+    refused: rows.filter((e) => e.result !== "allowed").length, programs, ...times(members) };
+}
+function placeSummary(members) {
+  const rows = members.map(endOf);
+  const by = (change) => rows.filter((e) => e.change === change).length;
+  return { count: rows.length, added: by("added"), modified: by("modified"), deleted: by("deleted"),
+    runsLater: rows.filter((e) => e.runs_later).length, ...times(members) };
+}
+// How a folded group ended, like a burst: hook runs by exit, a host by refusals.
+export function groupOutcome(unit) {
+  if (unit.type === "hooks") {
+    if (unit.running) return { tone: "working", word: W.burstRunning, vars: { n: unit.running } };
+    if (unit.failed) return { tone: "warn", word: W.burstFailed, vars: { n: unit.failed } };
+    return { tone: "finished", word: W.burstZero, vars: {} };
+  }
+  if (unit.type === "host") {
+    if (unit.refused === unit.count) return { tone: "blocked", word: W.refused, vars: {} };
+    if (unit.refused) return { tone: "warn", word: W.hostRefused, vars: { n: unit.refused } };
+    return { tone: "finished", word: W.allowed, vars: {} };
+  }
+  return null;
+}
+
+// The steps of a session: each tool call heads the units of the rows it caused, the other units keep their place
+// and are marked unlinked (not in the agent's account) when the session has the agent's account at all. Session
+// events, AQT's own hook runs and the agent's own program are never marked: they explain themselves.
+export function laneRows(events, session) {
+  const calls = new Map();
+  const caused = new Map();
+  const rest = [];
+  for (const e of events || []) {
+    if (!e || e.source !== "tool") continue;
+    const id = e.call_id || `seq${e.seq}`;
+    const known = calls.get(id);
+    calls.set(id, known ? { ...known, tool: { ...known.tool, ...e, seq: known.tool.seq, t: known.tool.t } } : { tool: e });
+  }
+  for (const e of events || []) {
+    if (!e || e.source === "tool") continue;
+    if (e.tool_call !== undefined && e.tool_call !== null && e.tool_call !== "") {
+      if (!caused.has(e.tool_call)) caused.set(e.tool_call, []);
+      caused.get(e.tool_call).push(e);
+    } else rest.push(e);
+  }
+  for (const id of caused.keys()) if (!calls.has(id)) calls.set(id, { tool: null });     // its call is on a later page
+  const counted = Number((session && session.counts && session.counts.tools) || 0);
+  const lane = calls.size > 0 || counted > 0;
+  const units = foldRows(rest, session);
+  for (const unit of units) {
+    const quiet = unit.type === "hooks" || (unit.type === "event" && (unit.event.source === "session" || unit.own));
+    unit.unlinked = lane && !quiet;
+  }
+  for (const [id, call] of calls) {
+    const rows = caused.get(id) || [];
+    const head = call.tool;
+    const firstRow = rows.length ? rows.reduce((a, b) => (a.seq <= b.seq ? a : b)) : null;
+    const seq = head ? Math.min(head.seq, firstRow ? firstRow.seq : Infinity) : firstRow.seq;
+    const key = head ? `t${head.seq}` : `tp${firstRow.seq}`;
+    units.push({ type: "tool", key, seq, t: head ? head.t : firstRow.t, tool: head, call_id: id, count: rows.length,
+      caused: foldRows(rows, session, { prefix: `${key}:` }), unmatched: !!(head && head.unmatched) && rows.length === 0 });
+  }
+  units.sort((a, b) => a.seq - b.seq);
+  return { units, lane };
+}
+
+// What a tool call's card says: its name, the result the agent reported, and, when AQT saw nothing for it, why
+// (flagged when the core says an effect was expected).
+export function toolWords(unit, session) {
+  const tool = unit.tool || {};
+  const result = tool.result === "ok" ? { word: W.toolOk, tone: "ok" } : tool.result === "error" ? { word: W.toolError, tone: "error" }
+    : { word: W.toolNone, tone: "none" };
+  const none = observedLevel(session) === "none";
+  let saw = null;
+  if (!none && !unit.count) {
+    const coverage = coverageOf(session);
+    const kind = PROGRAM_TOOLS.has(tool.tool) ? "programs" : FILE_TOOLS.has(tool.tool) ? "files" : null;
+    if (unit.unmatched) {
+      saw = { tone: "warn", words: [kind === "programs" ? W.unmatchedProgram : kind === "files" ? W.unmatchedFile : W.unmatchedOther] };
+      if (kind && coverage[kind] !== "all") saw.words.push(W.unmatchedSampled);
+    } else saw = { tone: "quiet", words: [READ_TOOLS.has(tool.tool) ? W.nothingRead : W.nothingLinked] };
+  }
+  return { name: unit.tool ? toolName(tool.tool) : null, summary: tool.summary || "", result, saw, pending: !unit.tool };
+}
+
+// Files that Git or the agent will run or obey later, the newest row of each, oldest first: pinned on top.
+export function pinnedFiles(events) {
+  const latest = new Map();
+  for (const e of events || []) if (e && e.source === "file" && e.runs_later) latest.set(`${e.root || ""}\u0000${e.path}`, e);
+  return [...latest.values()].sort((a, b) => a.seq - b.seq);
+}
+// Why a pinned file matters, in one sentence ({agent} is the harness's name).
+export function runsLaterWhy(event) {
+  const path = String((event && event.path) || "");
+  const git = (event && event.place) === "worktree_git" || /(^|\/)\.git\//.test(path);
+  if (git && /(^|\/)hooks\//.test(path)) return W.whyGitHook;
+  if (git && /(^|\/)config$/.test(path)) return W.whyGitConfig;
+  if (/(^|\/)\.mcp\.json$/.test(path)) return W.whyMcp;
+  return W.whyHarness;
+}
+
+// ---- what the box allowed: lines of names from the core's grant rows (paths go under Details) -------------------
+export const GRANT_LINES = [["write", W.line_write, "pencil"], ["write_kept", W.line_write_kept, "pencil"],
+  ["write_temp", W.line_write_temp, "pencil"], ["read", W.line_read, "eye"], ["network", W.line_network, "world"],
+  ["hidden", W.line_hidden, "lock"]];
+const LINE_OF_CODE = { aqt_cache: "write_kept", box_home_tmp: "write_temp" };
+const LINE_OF_MODE = { write: "write", write_temp: "write_temp", read: "read", network: "network", hidden: "hidden" };
+const GRANT_ORDER = ["project", "worktree_git", "harness_state", "aqt_cache", "box_home_tmp", "system", "harness_program", "aqt_parts",
+  "dev_tools", "allowed_folder", "web_via_recorder", "everything_else"];
+const DEV_TOOL_NAMES = [[/(^|\/)\.local\/share\/uv(\/|$)/, "uv"], [/(^|\/)\.nvm(\/|$)/, "Node (nvm)"], [/(^|\/)\.(cargo|rustup)(\/|$)/, "Rust"],
+  [/(^|\/)\.local\/bin(\/|$)/, W.devLocalBin]];
+function repoOf(path) {
+  const text = String(path || "");
+  const at = text.indexOf("/.git");
+  return baseName(at > 0 ? text.slice(0, at) : text);
+}
+// lines: [{ id, label, glyph, items: [{ code, words, vars, byUser, paths, text }] }], in a fixed order, empty lines
+// left out. Logs before A2 send {write: [...], read: [...], hidden: [...]}: their items are the paths as they came.
+export function grantLines(session) {
+  const grants = session && session.grants;
+  if (!grants || typeof grants !== "object") return [];
+  const agent = harnessName(session);
+  const lines = new Map(GRANT_LINES.map(([id]) => [id, []]));
+  if (!Array.isArray(grants)) {
+    for (const id of ["write", "read", "hidden"]) {
+      for (const path of Array.isArray(grants[id]) ? grants[id] : []) lines.get(id).push({ code: null, words: null, vars: {}, text: String(path), paths: [], raw: true });
+    }
+  } else {
+    const tools = [];
+    for (const row of grants) {
+      if (!row || typeof row !== "object") continue;
+      const line = LINE_OF_CODE[row.code] || LINE_OF_MODE[row.mode];
+      if (!line) continue;
+      if (row.code === "dev_tools") { tools.push(row); continue; }
+      const words = W[`g_${row.code}`] || null;
+      const same = words && row.code !== "allowed_folder" && lines.get(line).find((item) => item.code === row.code);
+      if (same) { if (row.path) same.paths.push(String(row.path)); continue; }      // one name, several mounts
+      const vars = { agent, repo: row.repo || repoOf(row.path), folder: row.name || baseName(row.path) };
+      lines.get(line).push({ code: row.code || null, words, vars, byUser: !!row.by_user, paths: row.path ? [String(row.path)] : [],
+        text: words ? null : String(row.label || row.name || baseName(row.path) || row.code || "?"), mode: row.mode });
+    }
+    if (tools.length) {
+      const names = [...new Set(tools.map((row) => row.name || (DEV_TOOL_NAMES.find(([re]) => re.test(String(row.path || ""))) || [])[1]
+        || baseName(row.path)))];
+      lines.get("read").push({ code: "dev_tools", words: W.g_dev_tools, vars: { agent }, tools: names, paths: tools.map((r) => String(r.path || "")).filter(Boolean),
+        byUser: false, text: null, mode: "read" });
+    }
+    const rank = (item) => { const at = GRANT_ORDER.indexOf(item.code); return at < 0 ? GRANT_ORDER.length : at; };
+    for (const items of lines.values()) items.sort((a, b) => rank(a) - rank(b));
+  }
+  return GRANT_LINES.map(([id, label, glyph]) => ({ id, label, glyph, items: lines.get(id) })).filter((line) => line.items.length);
+}
+// The sentences for Details: [{ code, words, vars, text }]; unknown codes keep the core's text when it sends one.
+export function grantNotes(session) {
+  const notes = Array.isArray(session && session.notes) ? session.notes : [];
+  return notes.map((note) => (typeof note === "string" ? { code: note, args: {} } : note || {}))
+    .map((note) => ({ code: note.code || null, words: W[`n_${note.code}`] || null, vars: note.args || {}, text: note.text || null }))
+    .filter((note) => note.words || note.text);
+}
+
+// Allow folder…: a refusal code in words, or null for a code without words (the page then shows the core's text).
+export function grantRefusalWords(code) { return code && Object.hasOwn(W, `r_${code}`) ? W[`r_${code}`] : null; }
+
+// What an observed session may use by default (Settings › Observation), in the same lines as a session's header.
+Object.assign(WORDS, {
+  d_worktree_git: "the worktree's Git data, when the project is a worktree",
+  d_harness_state: "the agent's own settings, login and history",
+  d_harness_program: "the agent's program",
+  d_dev_tools: "your developer tools (uv, Node, Rust) where you have them",
+  d_allowed: "folders you allow per project",
+});
+export const DEFAULT_GRANTS = [
+  ["write", W.line_write, "pencil", [W.g_project, W.d_worktree_git, W.d_harness_state]],
+  ["write_kept", W.line_write_kept, "pencil", [W.g_aqt_cache]],
+  ["write_temp", W.line_write_temp, "pencil", [W.g_box_home_tmp]],
+  ["read", W.line_read, "eye", [W.g_system, W.d_harness_program, W.g_aqt_parts, W.d_dev_tools, W.d_allowed]],
+  ["network", W.line_network, "world", [W.g_web_via_recorder]],
+  ["hidden", W.line_hidden, "lock", [W.g_everything_else]],
+];
+
+// Files whose names usually hold secrets (.env*, *.pem, *.key, *credentials*): the core keeps no content of them.
+export function secretName(path) {
+  const name = baseName(path).toLowerCase();
+  return name.startsWith(".env") || name.endsWith(".pem") || name.endsWith(".key") || name.includes("credentials");
 }
