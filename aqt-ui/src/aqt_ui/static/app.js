@@ -1596,7 +1596,7 @@ const CASES = {
           if (data.ok) await checkAgain();
           else outcome.textContent = vis(recorderProblem(data));
         });
-        f.decide(t("What to do"), todo([retry, outcome]));
+        f.decide(t("What to do"), todo([retry]), outcome);
       } else {
         f.decide(t("What to do"), todo(down ? agentRow(prompt) : fixRow("spool", t("File them now")), againRow(() => checkAgain())));
         if (down) f.details(promptPart(prompt));
