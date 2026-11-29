@@ -181,8 +181,11 @@ def cmd_hook(args, config):
         raw = sys.stdin.buffer.read()
         session = importers.claude_hook(raw, excerpt_chars=int(config.section("import")["excerpt_chars"]))
         records, _ = importers.to_records(session)
+        activity_session = os.environ.get("AQT_UNOBSERVED_SESSION")
         for record in records:
             record["id"] = new_id()  # each hook call is one event; no derived id needed
+            if activity_session:
+                record["data"]["activity_session"] = activity_session
         _, _, refused = _send(config, records, timeout=2.0)
         for line in refused:
             print(f"aqt-trail hook: refused {line}", file=sys.stderr)

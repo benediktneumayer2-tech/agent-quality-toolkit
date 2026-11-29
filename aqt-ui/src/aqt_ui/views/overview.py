@@ -304,6 +304,14 @@ def build(app) -> dict:
                                   code="observation_interrupted", page=f"activity:{session['id']}",
                                   since=session.get("ended"), lane="now", state="lost",
                                   project_name=Path(session["project"]).name))
+            elif session["id"].startswith("outside-"):
+                entry = item("low", "activity", "Session started outside AQT",
+                             "Activity shows the agent’s own account.", code="observation_outside",
+                             page=f"activity:{session['id']}", since=session["started"], lane="later", state="ended",
+                             project_name=Path(session["project"]).name)
+                entry.update(title_de="Sitzung außerhalb von AQT",
+                             detail_de="Aktivität zeigt die Angaben des Agenten.")
+                needs.append(entry)
 
     needs.sort(key=lambda n: SEVERITY[n["severity"]])
     return {"status": status, "alcoa": alcoa, "needs": needs, "counts": {"overview": len(needs), **counts},

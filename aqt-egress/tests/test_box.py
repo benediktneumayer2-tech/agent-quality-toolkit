@@ -10,6 +10,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -359,12 +360,78 @@ def test_activity_linux_session(env, monkeypatch, trail, finish):
     (home / ".ssh" / "probe").write_text("hidden\n")
     harness = home / ".local" / "bin" / "claude"
     harness.parent.mkdir(parents=True)
+    from aqt_trail.config import load_config
+    outside_socket = socket.socket(socket.AF_UNIX)
+    project_fd = os.open(project, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        outside_socket.bind(f"/proc/self/fd/{project_fd}/outside.sock")
+    finally:
+        os.close(project_fd)
+    outside_socket.listen()
+    (project / "boundary.json").write_text(json.dumps({"activity": str(activity.folder()),
+                                                       "trail_socket": str(load_config().socket_path)}))
     harness.write_text(r"""#!/bin/sh
 set -eu
+if [ "${1:-}" = "--version" ]; then echo "Claude Code 2.1.332"; exit 0; fi
 test ! -r "$HOME/.ssh/probe"
 test ! -S "/run/user/$(id -u)/bus"
 if touch /outside-the-grants 2>/dev/null; then exit 90; fi
-if /usr/bin/python3 -c 'import socket; socket.socket(socket.AF_UNIX)' 2>/dev/null; then exit 91; fi
+/usr/bin/python3 - <<'BOUNDARY'
+import errno
+import json
+import os
+import socket
+import stat
+import subprocess
+from pathlib import Path
+
+paths = json.loads(Path("boundary.json").read_text())
+session = Path(paths["activity"]) / os.environ["AQT_SESSION_ID"]
+private = [session / name for name in ("events.jsonl", "session.json", "trace.raw")]
+private.append(Path(paths["trail_socket"]))
+for path in private:
+    for flags in (os.O_RDONLY, os.O_WRONLY | os.O_APPEND):
+        try:
+            fd = os.open(path, flags)
+        except FileNotFoundError:
+            continue
+        os.close(fd)
+        raise AssertionError("a recorder file or socket is visible")
+
+for proc in Path("/proc").glob("[0-9]*"):
+    try:
+        assert (proc / "comm").read_text().strip() not in ("strace", "aqt", "mitmproxy")
+        for fd in (proc / "fd").iterdir():
+            try:
+                target = os.readlink(fd)
+            except OSError:
+                continue
+            assert not any(str(path) in target for path in private)
+    except (FileNotFoundError, PermissionError):
+        continue
+
+# GNU find can report a covered d_type from the host directory entry. A
+# direct stat and a connect to the live host listener verify the mask.
+found = subprocess.run(["find", "/", "-type", "s"], capture_output=True, text=True)
+sockets = [Path(p).name for p in found.stdout.splitlines() if Path(p).is_socket()]
+assert not sockets, sockets
+outside = Path("outside.sock")
+assert stat.S_ISCHR(outside.stat().st_mode)
+with socket.socket(socket.AF_UNIX) as client:
+    try:
+        client.connect(str(outside))
+    except OSError as error:
+        assert error.errno == errno.ECONNREFUSED
+    else:
+        raise AssertionError("the host socket accepts connections")
+with socket.socket(socket.AF_UNIX) as server, socket.socket(socket.AF_UNIX) as client:
+    server.bind("/tmp/inside.sock")
+    server.listen()
+    client.connect("/tmp/inside.sock")
+    with server.accept()[0] as peer:
+        client.sendall(b"local")
+        assert peer.recv(5) == b"local"
+BOUNDARY
 grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status || exit 92
 printf 'observed file\n' > notes.txt
 if curl -fsS --noproxy "" --proxy "$HTTP_PROXY" --max-time 5 http://127.0.0.1:9 >/dev/null 2>&1; then exit 93; fi
@@ -457,7 +524,9 @@ for i in $(seq 200); do /bin/true; done
         assert result["ended"] is not None
         assert result["end_reason"] == {"normal": "harness_exited", "stop": "stopped", "tracer": "tracer_lost",
                                         "launcher": "tracer_lost", "reopen": "harness_exited"}[finish]
-        assert str(project) in result["grants"]["write"] and "~/.ssh" in result["grants"]["hidden"]
+        assert {"mode": "write", "code": "project", "path": str(project), "by_user": False} in result["grants"]
+        assert any(row["code"] == "everything_else" and row["mode"] == "hidden" for row in result["grants"])
+        assert {"code": "socket_masked", "args": {"path": str(project / "outside.sock")}} in result["notes"]
         programs = events(base, "program")
         assert sum(row["exe"] == "/bin/true" for row in programs) == 200
         assert all("aqt-activity-outside-probe" not in row["argv"] for row in programs)
@@ -466,7 +535,7 @@ for i in $(seq 200); do /bin/true; done
             assert curl["exit"] and curl["cwd"] == str(project) and curl["ppid"]
             assert any(row["path"] == "notes.txt" and row["diff"] == "observed file\n" for row in events(base, "file"))
             assert [row["result"] for row in events(base, "connection") if row["host"] == "127.0.0.1"] == ["refused"]
-        assert any(row["detached"] and row["ended"] and row.get("ended_by") == "box" and row["argv"] == ["sleep", "300"]
+        assert any(row.get("background") and row["ended"] and row.get("ended_by") == "box" and row["argv"] == ["sleep", "300"]
                    for row in programs)
         anchors = until(lambda: (rows if len(rows := [r for r in read_jsonl(trail) if r["type"] == "activity.session"]) == 2
                                  else None))
@@ -474,6 +543,7 @@ for i in $(seq 200); do /bin/true; done
         assert all(row["sig"] for row in anchors)
         assert anchors[-1]["subject"]["sha256"] == result["log_hash"]
     finally:
+        outside_socket.close()
         for child in children:
             if child.poll() is None:
                 child.kill()

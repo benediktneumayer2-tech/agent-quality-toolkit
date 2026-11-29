@@ -12,15 +12,17 @@ import sys
 import sysconfig
 from pathlib import Path
 
-from aqt_evidence import platform
+from aqt_evidence import new_id, open_sink, platform
+from aqt_evidence.sink import SinkError
 
 BOX_DIR = Path("/run/aqt-activity")
 PORT_FILE = BOX_DIR / "hook-port"
+HOOK_BIN = BOX_DIR / "bin"
 MAX_REQUEST = 16 * 1024 * 1024
 UNAVAILABLE = "AQT could not run the hook. AQT konnte den Hook nicht ausführen."
 
 
-def bind_commands(args: list[str], read: list[str], directory: Path, home: Path) -> Path | None:
+def bind_commands(mounts, directory: Path) -> Path | None:
     try:
         from aqt_cli.checks import NAMES, bundled_hook_launcher
     except ImportError:  # standalone aqt-ui, without the toolkit CLI
@@ -28,14 +30,13 @@ def bind_commands(args: list[str], read: list[str], directory: Path, home: Path)
     from aqt_trail.config import load_config
 
     def bind(source: Path, target: Path) -> None:
-        args.extend(("--ro-bind", str(source), str(target)))
+        mounts.add(source.resolve(), target, "read", "aqt_parts")
 
     # The CLI, including the change hook, runs inside the box. Bind its
     # runtime read-only even when the connected project contains its sources.
     if getattr(sys, "frozen", False):
         runtime = BOX_DIR / "runtime"
         bind(Path(sys.executable).parent, runtime)
-        read.append(str(runtime))
         python = [str(runtime / "aqt")]
         cli = python
     else:
@@ -60,45 +61,77 @@ def bind_commands(args: list[str], read: list[str], directory: Path, home: Path)
         for key in (trail.state / "keys").glob("*.pub"):
             bind(key, view / "keys" / key.name)
         env.append(f"AQT_EVIDENCE={view / 'trail.jsonl'}")
-        read.append(str(view))
     change_config = Path(os.environ.get("AQT_CHANGE_CONFIG") or platform.config_dir() / "change.toml")
     if change_config.is_file():
         target = BOX_DIR / "change.toml"
         bind(change_config, target)
         env.append(f"AQT_CHANGE_CONFIG={target}")
-        read.append(str(target))
 
     port = directory / "hook-port"
     port.touch(mode=0o600)
     bind(port, PORT_FILE)
     shim = directory / "hook-command"
     shim.write_text(
-        '#!/bin/sh\ncase "$*" in\n'
+        '#!/bin/sh\ncase "${0##*/}" in\n'
+        '  aqt-trail) set -- trail "$@" ;;\n'
+        '  aqt-quarantine) set -- quarantine "$@" ;;\n'
+        '  aqt-change) set -- change "$@" ;;\n'
+        'esac\ncase "$*" in\n'
         '  "trail hook claude-code"|"quarantine hook claude-code"|quarantine\\ released\\ *)\n'
         f'    exec {shlex.join([*python, "-m", "aqt_ui.activity_hooks"])} "$@" ;;\n'
         'esac\n'
         f'exec {shlex.join(["env", *env, *cli])} "$@"\n', encoding="utf-8")
     shim.chmod(0o700)
-    targets = [home / ".local/bin" / name for name in NAMES]
-    stable = bundled_hook_launcher()
-    if stable and stable not in targets:
-        # Both .deb launchers link to the same executable under /usr.
-        targets.append(stable.resolve())
-    for target in targets:
-        bind(shim, target)
-        read.append(str(target))
+    for name in (*NAMES, "aqt-trail", "aqt-quarantine", "aqt-change"):
+        bind(shim, HOOK_BIN / name)
+    if stable := bundled_hook_launcher():
+        # Existing project hooks can use an absolute launcher (including an
+        # AppImage symlink). Cover the link target without modifying ~/.local/bin.
+        bind(shim, stable.resolve())
     return port
 
 
-async def serve_hooks(listener: socket.socket, directory: Path) -> asyncio.Server:
+def hook_input(request: dict, session: str) -> dict:
+    from aqt_trail.importers import HOOK_ACTIONS
+
+    event = json.loads(request["input"])
+    if (not isinstance(event, dict) or {"op", "record", "type", "action", "actor", "chain"} & event.keys()
+            or event.get("hook_event_name") not in (*HOOK_ACTIONS, "PostToolUseFailure")):
+        raise ValueError("expected a Claude Code hook")
+    if request["argv"][0] == "quarantine" and event["hook_event_name"] not in ("UserPromptSubmit", "PostToolUse"):
+        raise ValueError("unknown quarantine hook")
+    event["session_id"] = session
+    return event
+
+
+def record_hook(event: dict, session: str) -> None:
+    from aqt_trail.importers import claude_hook, to_records
+
+    imported = claude_hook(json.dumps(event).encode(), excerpt_chars=0)
+    records, _ = to_records(imported)
+    for record in records:
+        record["id"] = new_id()
+        record["data"]["reported_from"] = {"kind": "inside_session", "session": session}
+        open_sink().append(record)
+
+
+async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None) -> asyncio.Server:
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         result = {"exit": 2, "stdout": "", "stderr": UNAVAILABLE}
         try:
             request = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            if not isinstance(request, dict) or request.keys() != {"argv", "input"}:
+                raise ValueError("expected a hook request")
             argv = request["argv"]
-            if argv in (["trail", "hook", "claude-code"], ["quarantine", "hook", "claude-code"]):
-                event = json.loads(request["input"])
-                event["session_id"] = directory.name
+            if argv == ["trail", "hook", "claude-code"]:
+                event = hook_input(request, directory.name)
+                await asyncio.to_thread(record_hook, event, directory.name)
+                if on_hook is not None:
+                    on_hook(event)
+                result = {"exit": 0, "stdout": "", "stderr": ""}
+                return
+            if argv == ["quarantine", "hook", "claude-code"]:
+                event = hook_input(request, directory.name)
                 data = json.dumps(event).encode()
             elif isinstance(argv, list) and argv[:2] == ["quarantine", "released"] and len(argv) == 3:
                 from aqt_quarantine.store import CASE_RE
@@ -109,9 +142,8 @@ async def serve_hooks(listener: socket.socket, directory: Path) -> asyncio.Serve
                 raise ValueError("unknown hook")
             # Only these adapters run outside. The box has no access to the
             # recorder socket, signing keys, or unreleased page files.
-            module = "aqt_quarantine.cli" if argv[0] == "quarantine" else "aqt_trail.cli"
             process = await asyncio.create_subprocess_exec(
-                sys.executable, "-m", module, *argv[1:], cwd=directory,
+                sys.executable, "-m", "aqt_quarantine.cli", *argv[1:], cwd=directory,
                 env=dict(os.environ, AQT_AGENT_SESSION=directory.name, AQT_SESSION_ID=directory.name),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
@@ -122,7 +154,7 @@ async def serve_hooks(listener: socket.socket, directory: Path) -> asyncio.Serve
                 if process.returncode is None:
                     process.kill()
                     await process.wait()
-        except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        except (OSError, SinkError, AttributeError, KeyError, TypeError, ValueError):
             pass
         finally:
             try:
@@ -132,6 +164,7 @@ async def serve_hooks(listener: socket.socket, directory: Path) -> asyncio.Serve
                 pass
             finally:
                 writer.close()
+                await writer.wait_closed()
 
     return await asyncio.start_server(handle, sock=listener, limit=MAX_REQUEST)
 

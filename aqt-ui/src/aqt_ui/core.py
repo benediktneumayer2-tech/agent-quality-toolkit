@@ -169,7 +169,7 @@ class Core:
         self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
         self.trail = TrailView()
         self.recorder = Recorder()
-        self.activity = Sessions()
+        self.activity = Sessions(self.trail)
         self.trail_attention = TrailAttention(clock)
         self.changes = ChangesView(config.projects)
         self.shown: dict = {}       # quarantine pages sent; the core has one session, the HTTP server one per browser
@@ -211,7 +211,7 @@ class Core:
         try:
             response = self._route(request)
         except ActivityProblem as error:
-            response = Response(error.status, {"ok": False, **activity_words(error.code)})
+            response = Response(error.status, {"ok": False, "reason_code": error.code, **activity_words(error.code)})
         except ViewProblem as error:
             response = problem(error.status, str(error),
                                **({"install": error.install} if isinstance(error, NotInstalled) else {}),
@@ -246,7 +246,7 @@ class Core:
             if len(parts) == 2:
                 return Response(200, self.activity.get(parts[1]).view())
             if parts[2] == "events":
-                return Response(200, self.activity.get(parts[1]).page(query))
+                return Response(200, self.activity.page(parts[1], query))
         if route == ("POST", "sessions"):
             def start(body):
                 self.reload_config()
@@ -424,6 +424,19 @@ class Core:
             return self._decide(req, lambda body, check: setup.enrol(
                 name=str(body.get("name") or ""), role=str(body.get("role") or ""),
                 signer=str(body.get("signer_id") or ""), passphrase=req.secret or "", human_check=check))
+        if route == ("GET", "projects", "grants"):
+            from .activity_grants import connected_project, project_grants
+            self.reload_config()
+            project = connected_project(query.get("project"), self.config.projects)
+            return Response(200, {"grants": project_grants(project)})
+        if route in (("POST", "projects", "grants"), ("POST", "projects", "grants", "remove")):
+            from .activity_grants import connected_project, set_grant
+
+            def grant(body):
+                self.reload_config()
+                project = connected_project(body.get("project"), self.config.projects)
+                return set_grant(project, body.get("path"), body.get("mode"), remove=route[-1] == "remove")
+            return self._session_change(req, grant)
         if route == ("GET", "projects"):
             self.reload_config()
             return Response(200, setup.projects(self.config.projects))
@@ -448,6 +461,9 @@ class Core:
             return Response(200, self.trail.timestamp())
         if route == ("POST", "settings", "timestamp"):
             return self._setup_step(req, self.trail.set_timestamp)
+        if route in (("GET", "settings", "observe-every-start"), ("POST", "settings", "observe-every-start")):
+            from .activity_wrappers import observe_status, set_observe
+            return Response(200, observe_status()) if req.method == "GET" else self._session_change(req, set_observe)
         if route == ("GET", "settings", "autostart"):
             return Response(200, {"on": False, "available": False})
         if route == ("POST", "settings", "autostart"):
@@ -550,6 +566,7 @@ def signer_list() -> list[dict]:
 # -- the queue event -------------------------------------------------------------------------------------
 NOTICE_DE = {
     "observation_interrupted": "Beobachtung unterbrochen",
+    "observation_outside": "Sitzung außerhalb von AQT",
     "case_practice": "Übungsfall",
     "case_held": "Quarantäne hält Inhalt von {source} zurück",
     "case_held_tool": "Quarantäne hält das Ergebnis von {source} zurück",

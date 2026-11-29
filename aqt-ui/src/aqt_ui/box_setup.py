@@ -50,20 +50,20 @@ def box_path() -> str | None:
                                   if _root_executable(path)), None)
 
 
+def strace_path() -> str | None:
+    return next((str(path) for path in (Path("/usr/bin/strace"), Path("/bin/strace"))
+                 if _root_executable(path)), None)
+
+
 def _probe(bwrap: str) -> tuple[bool, str | None]:
-    # A1 uses an outer user/PID namespace for the observer and a second box for the agent.
-    outer = [bwrap, "--unshare-user", "--unshare-pid", "--as-pid-1", "--die-with-parent",
-             "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc"]
-    inner = [bwrap, "--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
-             "--unshare-cgroup-try", "--disable-userns", "--die-with-parent",
-             "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     try:
-        result = subprocess.run([*outer, "--", *inner, "--", "/usr/bin/true"], cwd="/",
-                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, timeout=6)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return False, str(error)
-    return result.returncode == 0, result.stderr.strip() or None
+        from .activity_box import probe_box
+        tracer = strace_path()
+        if tracer is not None:
+            return probe_box(bwrap, tracer)
+    except (ImportError, AttributeError):
+        pass
+    return False, "The network recorder is unavailable. Die Netzwerkaufzeichnung ist nicht verfügbar."
 
 
 def _can_fix() -> bool:
@@ -83,6 +83,10 @@ def box_status() -> dict:
     bwrap = box_path()
     if not bwrap:
         return {"available": False, "reason_code": "bwrap_missing", "fix": "unsupported"}
+    if not strace_path():
+        from .activity import words
+        return {"available": False, "reason_code": "strace_missing", "fix": "unsupported",
+                **words("activity_strace")}
     available, detail = _probe(bwrap)
     if available:
         return {"available": True, "reason_code": "available", "fix": "none"}

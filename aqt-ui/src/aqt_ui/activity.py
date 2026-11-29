@@ -22,8 +22,9 @@ from aqt_evidence import actor, new_record, open_sink, platform, state_dir
 from .activity_events import stamp
 from .views import ViewProblem
 
-SOURCES = ("program", "connection", "file", "session")
+SOURCES = ("program", "connection", "file", "session", "tool")
 COVERAGE = {"programs": "all", "connections": "all", "files": "all"}
+LAUNCHED_ID = re.compile(r"s-\d{8}-\d{6}-[0-9a-f]{12}")
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 LEGACY_REASONS = {"harness exited": "harness_exited", "stopped by you": "stopped", "AQT quit": "aqt_quit",
                   "tracer lost": "tracer_lost", "launcher lost": "tracer_lost", "network recorder lost": "tracer_lost"}
@@ -41,12 +42,24 @@ MESSAGES = {
     "activity_project": ("Choose a connected project folder.", "Wähle einen verbundenen Projektordner."),
     "activity_grants": ("The project overlaps folders that AQT keeps outside the box.",
                         "Der Projektordner überschneidet sich mit Ordnern, die AQT außerhalb der Box hält."),
+    "activity_grant_input": ("Choose an existing folder and how the agent may use it.",
+                             "Wähle einen vorhandenen Ordner und wie der Agent ihn nutzen darf."),
+    "activity_socket_scan": ("AQT could not check a folder for local sockets.",
+                             "AQT konnte einen Ordner nicht auf lokale Sockets prüfen."),
     "activity_harness_choice": ("Choose Claude Code or Codex.", "Wähle Claude Code oder Codex."),
     "activity_read_only": ("Observed sessions cannot be changed in read-only mode.",
                            "Im schreibgeschützten Modus können beobachtete Sitzungen nicht geändert werden."),
     "activity_events_query": ("Check the event cursor, page size, and source filter.",
                               "Prüfe Position, Seitengröße und Quellenfilter der Ereignisliste."),
     "activity_missing": ("The observed session was not found.", "Die beobachtete Sitzung wurde nicht gefunden."),
+    "activity_observe_input": ("Choose whether to observe terminal starts.",
+                               "Wähle, ob Starts im Terminal beobachtet werden."),
+    "activity_observe_shell": ("Observing terminal starts needs Bash, Zsh or Fish on Linux.",
+                               "Die Beobachtung von Terminalstarts benötigt Bash, Zsh oder Fish unter Linux."),
+    "activity_observe_edited": ("The AQT block in a shell startup file has changed. Check the file and its backup.",
+                                "Der AQT-Block in einer Shell-Startdatei wurde geändert. Prüfe die Datei und ihre Sicherung."),
+    "activity_observe_write": ("AQT could not update the shell startup files.",
+                               "AQT konnte die Shell-Startdateien nicht aktualisieren."),
     "activity_stop_unreachable": ("AQT could not reach the session launcher.",
                                   "AQT konnte den Sitzungsstarter nicht erreichen."),
     "activity_start": ("AQT could not start the observed session.", "AQT konnte die beobachtete Sitzung nicht starten."),
@@ -66,6 +79,13 @@ class ActivityProblem(ViewProblem):
 
 def folder() -> Path:
     return state_dir().resolve() / "activity"
+
+
+def new_session() -> tuple[str, Path]:
+    session = f"s-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:12]}"
+    directory = platform.ensure_private_dir(folder()) / session
+    directory.mkdir(mode=0o700)
+    return session, directory
 
 
 def _dump(value: dict) -> bytes:
@@ -192,7 +212,7 @@ class SessionLog:
         # Keep the journal and the mount descriptions after the box exits.
         for name in (self.raw_trace.name, ".claude.json", "resolv.conf", "hook-command", "hook-port"):
             (self.directory / name).unlink(missing_ok=True)
-        for name in ("proxy", "scratch"):
+        for name in ("proxy", "scratch", "runtime"):
             shutil.rmtree(self.directory / name, ignore_errors=True)
 
     def anchor(self, action: str, session: dict, *, start_record: str | None = None) -> str:
@@ -220,7 +240,7 @@ class SessionLog:
             ended = stamp()
             for seq, row in rows.items():
                 if row["source"] == "program" and row["ended"] is None:
-                    fields = {"ended_by": "box"} if row.get("detached") else {}
+                    fields = {"ended_by": "box"} if row.get("background") or row.get("detached") else {}
                     self.update(seq, ended=ended, **fields)
             try:
                 state, reason = interrupted(self.metadata())
@@ -252,17 +272,54 @@ class SessionLog:
         return session
 
     def page(self, query: dict) -> dict:
-        source = query.get("source")
-        try:
-            after, limit = int(query.get("after", 0)), int(query.get("limit", 200))
-        except (TypeError, ValueError):
-            raise ActivityProblem("activity_events_query", 400) from None
-        if after < 0 or limit < 1 or source not in (*SOURCES, None):
-            raise ActivityProblem("activity_events_query", 400)
-        limit = min(limit, 1000)
-        events = [row for seq, row in self.read()[0].items()
-                  if seq > after and not row.get("reverted") and (source is None or row["source"] == source)]
-        return {"events": events[:limit], "next": events[limit - 1]["seq"] if len(events) > limit else None}
+        rows = self.read()[0].values()
+        if self.metadata().get("observed") == "none":
+            rows = (row for row in rows if row["source"] == "tool")
+        return page_events(rows, query)
+
+
+def page_events(rows, query: dict) -> dict:
+    source = query.get("source")
+    try:
+        after, limit = int(query.get("after", 0)), int(query.get("limit", 200))
+    except (TypeError, ValueError):
+        raise ActivityProblem("activity_events_query", 400) from None
+    if after < 0 or limit < 1 or source not in (*SOURCES, None):
+        raise ActivityProblem("activity_events_query", 400)
+    limit = min(limit, 1000)
+    events = [row for row in rows if row["seq"] > after and not row.get("reverted")
+              and (source is None or row["source"] == source)]
+    return {"events": events[:limit], "next": events[limit - 1]["seq"] if len(events) > limit else None}
+
+
+class OutsideSession:
+    """A read-only view of the existing hook records, with no observation journal."""
+
+    def __init__(self, sid: str, record: dict):
+        hook = record["_hook"]
+        self.session = {"id": sid, "project": hook["cwd"], "harness": "claude", "harness_version": hook["version"],
+                        "started": record["time"], "ended": None, "state": "ended", "observed": "none",
+                        "coverage": dict.fromkeys(COVERAGE, "off"), "grants": [], "notes": [],
+                        "counts": dict.fromkeys(COVERAGE, 0), "log_hash": None, "end_reason": None}
+        self.tools: dict[str, dict] = {}
+
+    def add(self, record: dict) -> None:
+        action, hook = record["action"], record["_hook"]
+        if action == "session.end":
+            self.session["ended"] = record["time"]
+        call_id = hook["call_id"]
+        if not call_id or not hook["tool"] or action not in ("tool.call", "tool.result", "hook.posttoolusefailure"):
+            return
+        row = self.tools.setdefault(call_id, {"seq": len(self.tools) + 1, "t": record["time"], "source": "tool",
+                                              "tool": hook["tool"], "call_id": call_id, "summary": "", "result": None})
+        if action != "tool.call":
+            row["result"] = "error" if hook["error"] or action == "hook.posttoolusefailure" else "ok"
+
+    def view(self) -> dict:
+        return self.session.copy()
+
+    def page(self, query: dict) -> dict:
+        return page_events(self.tools.values(), query)
 
 
 def interrupted(session: dict) -> tuple[str, str]:
@@ -309,21 +366,66 @@ def launch_terminal(command: list[str], project: Path):
 
 
 class Sessions:
+    def __init__(self, trail=None):
+        self.trail = trail
+        self._outside_key = None
+        self._outside_sessions: dict[str, OutsideSession] = {}
+        self._outside_lock = threading.Lock()
+
+    def _outside(self) -> dict[str, OutsideSession]:
+        if self.trail is None:
+            return {}
+        index = self.trail.index
+        with self._outside_lock:
+            index.refresh()
+            hooks = index.hooks.copy()
+            key = (index.identity, len(hooks), hooks[-1]["id"] if hooks else None)
+            if key == self._outside_key:
+                return self._outside_sessions
+            sessions = {}
+            for record in hooks:
+                hook = record["_hook"]
+                native = hook["native_id"]
+                if isinstance(native, str) and LAUNCHED_ID.fullmatch(native):
+                    continue  # A1 used the launcher id without a provenance field.
+                managed = hook["aqt_session"]
+                if isinstance(managed, str) and LAUNCHED_ID.fullmatch(managed):
+                    sid = managed  # An explicitly unobserved launch has its own session header.
+                else:
+                    sid = "outside-" + hashlib.sha256(str(native or record["id"]).encode()).hexdigest()[:20]
+                if sid not in sessions:
+                    sessions[sid] = OutsideSession(sid, record)
+                sessions[sid].add(record)
+            self._outside_sessions, self._outside_key = sessions, key
+            return sessions
+
     def _logs(self):
         return (SessionLog(path) for path in folder().glob("*")
                 if SESSION_ID.fullmatch(path.name) and (path / "session.json").is_file())
 
     def list(self) -> list[dict]:
-        return sorted((log.view() for log in self._logs()), key=lambda row: row["started"], reverse=True)
+        sessions = [log.view() for log in self._logs()]
+        sessions.extend(session.view() for sid, session in self._outside().items() if sid.startswith("outside-"))
+        return sorted(sessions, key=lambda row: row["started"], reverse=True)
 
     def running(self) -> list[dict]:
         return [session for session in self.list() if session["state"] == "running"]
 
-    def get(self, session: str) -> SessionLog:
-        directory = folder() / session
-        if not SESSION_ID.fullmatch(session) or not (directory / "session.json").is_file():
-            raise ActivityProblem("activity_missing", 404)
-        return SessionLog(directory)
+    def get(self, session: str) -> SessionLog | OutsideSession:
+        if SESSION_ID.fullmatch(session):
+            directory = folder() / session
+            if (directory / "session.json").is_file():
+                return SessionLog(directory)
+            if session.startswith("outside-") and (outside := self._outside().get(session)):
+                return outside
+        raise ActivityProblem("activity_missing", 404)
+
+    def page(self, session: str, query: dict) -> dict:
+        log = self.get(session)
+        if isinstance(log, SessionLog) and log.metadata().get("observed") == "none":
+            if reported := self._outside().get(session):
+                return reported.page(query)
+        return log.page(query)
 
     def recover(self) -> None:
         for log in self._logs():
@@ -341,6 +443,7 @@ class Sessions:
                 if state == "running":
                     state, _ = interrupted(session)
             states[log.directory.name] = state
+        states.update(dict.fromkeys((sid for sid in self._outside() if sid.startswith("outside-")), "ended"))
         return states
 
     def start(self, project, harness, connected, *, observe: bool = True) -> str:
@@ -348,39 +451,26 @@ class Sessions:
             raise ActivityProblem("activity_linux", 501)
         if harness not in ("claude", "codex"):
             raise ActivityProblem("activity_harness_choice", 400)
-        if not isinstance(project, str):
-            raise ActivityProblem("activity_project", 400)
+        from .activity_grants import connected_project
+        selected = connected_project(project, connected)
         try:
-            selected = Path(project).expanduser().resolve()
-            configured = {p.resolve() for p in connected}
-        except (ValueError, OSError, RuntimeError):
-            raise ActivityProblem("activity_project", 400) from None
-        if selected not in configured or not selected.is_dir():
-            raise ActivityProblem("activity_project", 400)
-        try:
-            from .activity_box import check_tools, harness_path
+            from .activity_box import check_tools
             if observe:
                 from .box_setup import box_status
+                check_tools()
                 if not box_status()["available"]:
                     raise ActivityProblem("activity_box_unavailable")
-                check_tools()
         except ImportError:
             raise ActivityProblem("activity_egress") from None
-        harness_path(harness)
-        session = f"s-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:12]}"
-        directory = platform.ensure_private_dir(folder()) / session
-        directory.mkdir(mode=0o700)
-        # A running AppImage owns its temporary mount. Start a fresh invocation
-        # so the launcher keeps its runtime after the desktop image unmounts.
-        image = os.environ.get("APPIMAGE") if getattr(sys, "frozen", False) else None
-        command = [image, "--cli"] if image else [sys.executable]
-        command += ["-m", "aqt_ui.activity_box", session, str(selected), harness]
+        from .activity_wrappers import launcher
+        session, _ = new_session()
+        command = [*launcher(), session, str(selected), harness]
         if not observe:
             command.append("--unobserved")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(control_address(session, startup=True))
             listener.listen(1)
-            listener.settimeout(12)
+            listener.settimeout(30 if getattr(sys, "frozen", False) and os.environ.get("APPIMAGE") else 12)
             try:
                 terminal = launch_terminal(command, selected)
             except OSError:
