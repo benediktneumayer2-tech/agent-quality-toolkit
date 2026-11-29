@@ -23,8 +23,10 @@ from .activity_events import stamp
 from .views import ViewProblem
 
 SOURCES = ("program", "connection", "file", "session")
-COVERAGE = {"programs": "all", "connections": "all", "files": "sampled"}
-SESSION_ID = re.compile(r"s-\d{8}-\d{6}-[0-9a-f]{12}")
+COVERAGE = {"programs": "all", "connections": "all", "files": "all"}
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+LEGACY_REASONS = {"harness exited": "harness_exited", "stopped by you": "stopped", "AQT quit": "aqt_quit",
+                  "tracer lost": "tracer_lost", "launcher lost": "tracer_lost", "network recorder lost": "tracer_lost"}
 ACTOR = actor("service", "service:aqt-activity")
 
 MESSAGES = {
@@ -45,8 +47,8 @@ MESSAGES = {
     "activity_events_query": ("Check the event cursor, page size, and source filter.",
                               "Prüfe Position, Seitengröße und Quellenfilter der Ereignisliste."),
     "activity_missing": ("The observed session was not found.", "Die beobachtete Sitzung wurde nicht gefunden."),
-    "activity_foreign_session": ("Stop this session in the AQT window that started it.",
-                                 "Beende diese Sitzung in dem AQT-Fenster, in dem sie gestartet wurde."),
+    "activity_stop_unreachable": ("AQT could not reach the session launcher.",
+                                  "AQT konnte den Sitzungsstarter nicht erreichen."),
     "activity_start": ("AQT could not start the observed session.", "AQT konnte die beobachtete Sitzung nicht starten."),
 }
 
@@ -146,7 +148,10 @@ class SessionLog:
             self._append({"update": seq, "fields": fields})
 
     def metadata(self) -> dict:
-        return json.loads(self.header.read_bytes())
+        session = json.loads(self.header.read_bytes())
+        if session.get("end_reason") in LEGACY_REASONS:
+            session["end_reason"] = LEGACY_REASONS[session["end_reason"]]
+        return session
 
     def save(self, session: dict) -> None:
         temp = self.header.with_suffix(".tmp")
@@ -158,12 +163,12 @@ class SessionLog:
         counts = dict.fromkeys(COVERAGE, 0)
         for row in rows.values():
             key = row["source"] + "s"
-            if key in counts:
+            if key in counts and not row.get("reverted"):
                 counts[key] += 1
         return counts
 
     def start(self, session: dict) -> str:
-        self.emit("session", t=session["started"], what="started", detail=None)
+        self.emit("session", t=session["started"], what="started", detail_code=None, detail_args={})
         _, digest = self.read(sync=True)
         session["log_hash"] = digest
         self.save(session)
@@ -173,8 +178,8 @@ class SessionLog:
         session = self.metadata()
         if session["state"] != "running":
             return
-        what = ("tracer-lost" if state == "lost" else "stopped" if reason == "stopped by you" else "ended")
-        self.emit("session", t=ended, what=what, detail=reason)
+        what = ("tracer-lost" if state == "lost" else "stopped" if reason == "stopped" else "ended")
+        self.emit("session", t=ended, what=what, detail_code=reason, detail_args={})
         rows, digest = self.read(sync=True)
         session.update(state=state, ended=ended, end_reason=reason, coverage=coverage,
                        observed=observation(coverage), counts=self.counts(rows), log_hash=digest)
@@ -184,7 +189,7 @@ class SessionLog:
     def clear_runtime(self) -> None:
         # Session scratch and the copied profile can contain credentials.
         # Keep the journal and the mount descriptions after the box exits.
-        for name in (self.raw_trace.name, ".claude.json", "resolv.conf"):
+        for name in (self.raw_trace.name, ".claude.json", "resolv.conf", "hook-command", "hook-port"):
             (self.directory / name).unlink(missing_ok=True)
         for name in ("proxy", "scratch"):
             shutil.rmtree(self.directory / name, ignore_errors=True)
@@ -214,11 +219,19 @@ class SessionLog:
             ended = stamp()
             for seq, row in rows.items():
                 if row["source"] == "program" and row["ended"] is None:
-                    self.update(seq, ended=ended)
+                    fields = {"ended_by": "box"} if row.get("detached") else {}
+                    self.update(seq, ended=ended, **fields)
             try:
-                self.finish("lost", "launcher lost", ended, dict.fromkeys(COVERAGE, "off"))
+                self.finish("lost", "tracer_lost", ended, dict.fromkeys(COVERAGE, "off"))
             finally:
                 self.clear_runtime()
+
+    def launcher_alive(self) -> bool:
+        try:
+            with self.claim(create=False) as claimed:
+                return not claimed
+        except FileNotFoundError:
+            return False
 
     def view(self) -> dict:
         session = self.metadata()
@@ -227,14 +240,12 @@ class SessionLog:
         rows, digest = self.read()
         session.update(counts=self.counts(rows), log_hash=digest)
         # A read-only core can show the loss without repairing the journal.
-        if (self.directory / "launcher.lock").exists():
-            with self.claim(create=False) as claimed:
-                if claimed:
-                    current = self.metadata()
-                    if current["state"] != "running":
-                        return current
-                    session.update(state="lost", ended=stamp(self.events.stat().st_mtime), end_reason="launcher lost",
-                                   coverage=dict.fromkeys(COVERAGE, "off"), observed="partial")
+        if not self.launcher_alive():
+            current = self.metadata()
+            if current["state"] != "running":
+                return current
+            session.update(state="lost", ended=stamp(self.events.stat().st_mtime), end_reason="tracer_lost",
+                           coverage=dict.fromkeys(COVERAGE, "off"), observed="partial")
         return session
 
     def page(self, query: dict) -> dict:
@@ -246,7 +257,8 @@ class SessionLog:
         if after < 0 or limit < 1 or source not in (*SOURCES, None):
             raise ActivityProblem("activity_events_query", 400)
         limit = min(limit, 1000)
-        events = [row for seq, row in self.read()[0].items() if seq > after and (source is None or row["source"] == source)]
+        events = [row for seq, row in self.read()[0].items()
+                  if seq > after and not row.get("reverted") and (source is None or row["source"] == source)]
         return {"events": events[:limit], "next": events[limit - 1]["seq"] if len(events) > limit else None}
 
 
@@ -254,10 +266,10 @@ def observation(coverage: dict) -> str:
     return "full" if all(value == "all" for value in coverage.values()) else "partial"
 
 
-def control_address(session: str) -> str:
+def control_address(session: str, *, startup: bool = False) -> str:
     # Linux abstract sockets leave no file on crash. The boxed agent has a
     # separate network namespace, and the launcher checks peer credentials.
-    return "\0aqt-activity-" + session
+    return "\0aqt-" + ("start-" if startup else "stop-") + hashlib.sha256(session.encode("ascii")).hexdigest()
 
 
 def local_peer(sock: socket.socket) -> bool:
@@ -284,22 +296,14 @@ def launch_terminal(command: list[str], project: Path):
                         ("x-terminal-emulator", ["-e"])):
         if terminal := system_tool(name):
             return subprocess.Popen([terminal, *flags, *command], cwd=project, env=system_env(),
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
     raise ActivityProblem("activity_terminal")
 
 
 class Sessions:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.controls: dict[str, socket.socket] = {}
-        self.closed = False
-        self.changed = lambda _body: None
-
-    def _notify(self):
-        self.changed({"running": len(self.running())})
-
     def _logs(self):
-        return (SessionLog(path) for path in sorted(folder().glob("s-*"), reverse=True)
+        return (SessionLog(path) for path in folder().glob("*")
                 if SESSION_ID.fullmatch(path.name) and (path / "session.json").is_file())
 
     def list(self) -> list[dict]:
@@ -317,6 +321,19 @@ class Sessions:
     def recover(self) -> None:
         for log in self._logs():
             log.recover()
+
+    def states(self, *, repair: bool) -> dict[str, str]:
+        states = {}
+        for log in self._logs():
+            state = log.metadata()["state"]
+            if state == "running" and not log.launcher_alive():
+                if repair:
+                    log.recover()
+                state = log.metadata()["state"]
+                if state == "running":
+                    state = "lost"
+            states[log.directory.name] = state
+        return states
 
     def start(self, project, harness, connected) -> str:
         if not platform.IS_LINUX:
@@ -341,9 +358,13 @@ class Sessions:
         session = f"s-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:12]}"
         directory = platform.ensure_private_dir(folder()) / session
         directory.mkdir(mode=0o700)
-        command = [sys.executable, "-m", "aqt_ui.activity_box", session, str(selected), harness]
+        # A running AppImage owns its temporary mount. Start a fresh invocation
+        # so the launcher keeps its runtime after the desktop image unmounts.
+        image = os.environ.get("APPIMAGE") if getattr(sys, "frozen", False) else None
+        command = [image, "--cli"] if image else [sys.executable]
+        command += ["-m", "aqt_ui.activity_box", session, str(selected), harness]
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-            listener.bind(control_address(session))
+            listener.bind(control_address(session, startup=True))
             listener.listen(1)
             listener.settimeout(12)
             try:
@@ -355,67 +376,30 @@ class Sessions:
                 conn, _ = listener.accept()
             except TimeoutError:
                 raise ActivityProblem("activity_terminal") from None
-        try:
-            if not local_peer(conn):
-                raise ActivityProblem("activity_start")
-            with self.lock:
-                if self.closed:
+        with conn:
+            try:
+                if not local_peer(conn):
                     raise ActivityProblem("activity_start")
-                self.controls[session] = conn
-            conn.settimeout(90)
-            with conn.makefile("rb") as hello:
-                response = json.loads(hello.readline(4096))
-            if response.get("ready") is not True:
-                raise ActivityProblem(response.get("code") if response.get("code") in MESSAGES else "activity_start")
-            conn.settimeout(None)
-        except (OSError, ValueError) as error:
-            self._disconnect(session, conn)
-            raise ActivityProblem("activity_start") from error
-        except BaseException:
-            self._disconnect(session, conn)
-            raise
-        self._notify()
-        threading.Thread(target=self._watch, args=(session, conn), daemon=True, name="aqt-activity-watch").start()
+                conn.settimeout(90)
+                with conn.makefile("rb") as hello:
+                    response = json.loads(hello.readline(4096))
+            except (OSError, ValueError) as error:
+                raise ActivityProblem("activity_start") from error
+        if response.get("ready") is not True:
+            raise ActivityProblem(response.get("code") if response.get("code") in MESSAGES else "activity_start")
         return session
-
-    def _disconnect(self, session: str, conn) -> None:
-        with self.lock:
-            self.controls.pop(session, None)
-        try:
-            conn.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        conn.close()
-
-    def _watch(self, session: str, conn) -> None:
-        try:
-            conn.recv(1)
-        except OSError:
-            pass
-        finally:
-            self._disconnect(session, conn)
-        log = self.get(session)
-        log.recover()
-        self._notify()
 
     def stop(self, session: str) -> dict:
         log = self.get(session)
         if log.view()["state"] == "running":
-            with self.lock:
-                conn = self.controls.get(session)
-                if conn is None:
-                    raise ActivityProblem("activity_foreign_session", 409)
-                try:
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                    conn.settimeout(2)
+                    conn.connect(control_address(session))
+                    if not local_peer(conn):
+                        raise ActivityProblem("activity_stop_unreachable", 409)
                     conn.sendall(b"s")
-                except OSError:
-                    pass      # the process is already on its way out
+            except OSError:
+                if log.view()["state"] == "running":
+                    raise ActivityProblem("activity_stop_unreachable", 409) from None
         return {"ok": True}
-
-    def close(self) -> None:
-        with self.lock:
-            self.closed = True
-            for conn in self.controls.values():
-                try:
-                    conn.shutdown(socket.SHUT_WR)
-                except OSError:
-                    pass

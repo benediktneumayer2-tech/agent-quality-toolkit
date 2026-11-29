@@ -214,7 +214,9 @@ def cmd_released(args) -> int:
     cases, _ = decider.fold()
     _report_journal(store)
     case = cases.get(case_id)
-    if case is None or case.state != "released" or case.band != "hold" or not case.released_by:
+    session = os.environ.get("AQT_SESSION_ID")
+    if (case is None or case.state != "released" or case.band != "hold" or not case.released_by
+            or (session and case.session != session)):
         print(f"aqt-quarantine: case {case_id} is not a released held case", file=sys.stderr)
         return 1
     try:

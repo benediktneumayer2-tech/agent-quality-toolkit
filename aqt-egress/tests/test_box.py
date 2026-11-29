@@ -6,6 +6,7 @@ writer and the trail must verify. They skip themselves where bubblewrap or user 
 missing (the reason is in the skip message).
 """
 
+import io
 import json
 import os
 import shutil
@@ -330,7 +331,7 @@ def test_launcher_killed_before_release_never_starts_the_command(env):
 
 
 @pytest.mark.skipif(bool(NEEDS), reason=f"needs {', '.join(NEEDS)} in the box")
-@pytest.mark.parametrize("finish", ["normal", "stop", "tracer", "launcher", "owner"])
+@pytest.mark.parametrize("finish", ["normal", "stop", "tracer", "launcher", "reopen"])
 def test_activity_linux_session(env, monkeypatch, trail, finish):
     """The normal API launch path, with only the system-terminal process stubbed."""
     from aqt_egress.netns import system_tool
@@ -348,7 +349,7 @@ def test_activity_linux_session(env, monkeypatch, trail, finish):
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(ui_src), os.environ.get("PYTHONPATH")))))
     from aqt_ui import activity
     from aqt_ui.config import UiConfig
-    from aqt_ui.core import Core
+    from aqt_ui.core import Core, serve
     from aqt_ui.guard import Guard, Mode
 
     project = env / "project"
@@ -369,7 +370,8 @@ printf 'observed file\n' > notes.txt
 if curl -fsS --noproxy "" --proxy "$HTTP_PROXY" --max-time 5 http://127.0.0.1:9 >/dev/null 2>&1; then exit 93; fi
 (setsid nohup sleep 300 >/dev/null 2>&1 &)
 for i in $(seq 200); do /bin/true; done
-""" + ("sleep 0.15\nexit 7\n" if finish == "normal" else "sleep 60\n"))
+""" + {"normal": "sleep 0.15\nexit 7\n",
+       "reopen": "while [ ! -f finish ]; do sleep 0.02; done\n"}.get(finish, "sleep 60\n"))
     harness.chmod(0o700)
 
     mode = Mode(True)
@@ -429,8 +431,15 @@ for i in $(seq 200); do /bin/true; done
                 os.kill(tracer, 9)
             elif finish == "launcher":
                 launcher.kill()
-            elif finish == "owner":
-                core.activity.close()
+                launcher.wait(timeout=5)
+                core.activity.recover()
+            elif finish == "reopen":
+                assert serve(core, io.BytesIO(), io.BytesIO()) == 0
+                core = Core(UiConfig(projects=[project]), mode, guard)
+                core.activity.recover()
+                assert core.handle("GET", base, {}).body["state"] == "running"
+                assert launcher.poll() is None
+                (project / "finish").touch()
             else:
                 assert core.handle("POST", base + "/stop", {}, {}).status == 200
 
@@ -444,10 +453,10 @@ for i in $(seq 200); do /bin/true; done
               and activity.SessionLog(activity.folder() / session).metadata()["state"] != "running")
         launcher.wait(timeout=5)
         result = core.handle("GET", base, {}).body
-        assert result["state"] == ("ended" if finish in ("normal", "stop") else "lost")
+        assert result["state"] == ("lost" if finish in ("tracer", "launcher") else "ended")
         assert result["ended"] is not None
-        assert result["end_reason"] == {"normal": "harness exited", "stop": "stopped by you", "tracer": "tracer lost",
-                                        "launcher": "launcher lost", "owner": "AQT quit"}[finish]
+        assert result["end_reason"] == {"normal": "harness_exited", "stop": "stopped", "tracer": "tracer_lost",
+                                        "launcher": "tracer_lost", "reopen": "harness_exited"}[finish]
         assert str(project) in result["grants"]["write"] and "~/.ssh" in result["grants"]["hidden"]
         programs = events(base, "program")
         assert sum(row["exe"] == "/bin/true" for row in programs) == 200
@@ -455,16 +464,16 @@ for i in $(seq 200); do /bin/true; done
         if finish == "normal":
             curl = next(row for row in programs if row["exe"].endswith("/curl"))
             assert curl["exit"] and curl["cwd"] == str(project) and curl["ppid"]
-            assert any(row["path"] == "notes.txt" and "+observed file\n" in row["diff"] for row in events(base, "file"))
+            assert any(row["path"] == "notes.txt" and row["diff"] == "observed file\n" for row in events(base, "file"))
             assert [row["result"] for row in events(base, "connection") if row["host"] == "127.0.0.1"] == ["refused"]
-        assert any(row["detached"] and row["ended"] and row["argv"] == ["sleep", "300"] for row in programs)
+        assert any(row["detached"] and row["ended"] and row.get("ended_by") == "box" and row["argv"] == ["sleep", "300"]
+                   for row in programs)
         anchors = until(lambda: (rows if len(rows := [r for r in read_jsonl(trail) if r["type"] == "activity.session"]) == 2
                                  else None))
         assert [row["action"] for row in anchors] == ["started", "ended"]
         assert all(row["sig"] for row in anchors)
         assert anchors[-1]["subject"]["sha256"] == result["log_hash"]
     finally:
-        core.activity.close()
         for child in children:
             if child.poll() is None:
                 child.kill()

@@ -85,7 +85,7 @@ def claude_work(start: datetime, *, running: bool, end: datetime | None) -> Log:
     if not running:
         done = iso(end)
         harness.update(exit=0, ended=done)
-        sleep.update(ended=done)                       # the detached job: ended by the box at the session's end
+        sleep.update(ended=done, ended_by="box")
         log.add((end - start).total_seconds(), "session", what="ended", detail="Claude Code exited")
     return log
 

@@ -9,7 +9,8 @@ export const WORDS = {
   titleFull: "Observed by AQT, not reported by the agent.",
   titlePartial: "Partly observed by AQT, not reported by the agent.",
   titleNone: "Not observed. Started outside AQT. This is the agent's own account.",
-  whatFull: "Every program this session started, every connection it opened, every change in the folders it could write to.",
+  whatFull: "This view shows every program the session started and every connection it opened outside the box.",
+  whatFiles: "This view shows every file that differs from the start in the folders the agent could write to.",
   whatPartial: "Only the sources whose lamp says all were recorded completely.",
   notShown: "Not shown: what it read, what happens on other computers and services, the content of encrypted connections.",
   network: "It ran in a closed box and reached the network only through AQT.",
@@ -40,6 +41,10 @@ export const WORDS = {
   // session events
   ev_started: "Session started", ev_ended: "Session ended", ev_stopped: "You stopped the session",
   "ev_tracer-lost": "Observation lost", "ev_source-off": "A source stopped recording", ev_other: "Session event",
+  snapshot_start: "The file comparison had no complete starting snapshot.",
+  snapshot_rescan: "A file snapshot during the session was incomplete.",
+  snapshot_end: "The final file snapshot was incomplete.",
+  network_recorder_lost: "AQT's network recorder stopped.",
   // durations
   ms: "{n} ms", s: "{n} s", min: "{m} min {s} s", h: "{h} h {m} min",
 };
@@ -92,6 +97,7 @@ export function observedWords(session) {
     stamp: { full: W.stampFull, partial: W.stampPartial, none: W.stampNone }[level],
     title: { full: W.titleFull, partial: W.titlePartial, none: W.titleNone }[level],
     what: level === "full" ? W.whatFull : level === "partial" ? W.whatPartial : null,
+    whatFiles: level !== "none" && coverage.files === "all" ? W.whatFiles : null,
     network: level !== "none" && coverage.connections === "all" ? W.network : null,
     filesNote: level !== "none" && coverage.files !== "off" ? W.filesNote : null,
     byAqt: level === "none" ? null : W.byAqt,
@@ -102,8 +108,12 @@ function ms(iso) { const at = iso ? Date.parse(iso) : NaN; return Number.isFinit
 function span(from, to) { const a = ms(from), b = ms(to); return a === null || b === null ? null : Math.max(0, b - a); }
 
 // Why a session ended, in words; an unknown reason comes back as null and the page shows it as it came.
-const REASONS = { "harness exited": W.reason_harness, "stopped by you": W.reason_you, "AQT quit": W.reason_aqt, "tracer lost": W.reason_tracer };
-export function reasonWords(reason) { return REASONS[reason] || null; }
+const REASONS = {
+  harness_exited: W.reason_harness, stopped: W.reason_you, aqt_quit: W.reason_aqt, tracer_lost: W.reason_tracer,
+  "harness exited": W.reason_harness, "stopped by you": W.reason_you, "AQT quit": W.reason_aqt, "tracer lost": W.reason_tracer,
+  "launcher lost": W.reason_tracer, "network recorder lost": W.network_recorder_lost,
+};
+export function reasonWords(reason) { return Object.hasOwn(REASONS, reason) ? REASONS[reason] : null; }
 
 // running: since when and for how long; ended: when, how long it ran, why; lost: when AQT lost sight of it.
 export function stateWords(session, now = Date.now()) {
@@ -142,8 +152,7 @@ export function commandText(event) {
 export function programOutcome(event, session, now = Date.now()) {
   const e = event || {};
   const running = (session && session.state) === "running";
-  const endedWithBox = !!(e.detached && e.ended && (e.ended_by === "box" || e.exit === null || e.exit === undefined
-    || (session && session.ended && Math.abs((ms(session.ended) ?? 0) - (ms(e.ended) ?? 0)) <= 2000)));
+  const endedWithBox = e.detached && e.ended && e.ended_by === "box";
   const duration = span(e.t, e.ended || (running && !e.ended ? new Date(now).toISOString() : null));
   if (!e.ended && (e.exit === null || e.exit === undefined)) {
     if (running) return { tone: "working", word: W.stillRunning, vars: {}, note: e.detached ? W.background : null, duration, live: true };
@@ -164,8 +173,14 @@ export function fileOutcome(event) {
 }
 const EVENT_TONE = { started: "working", ended: "finished", stopped: "finished", "tracer-lost": "blocked", "source-off": "warn" };
 export function sessionEventWords(event) {
-  const what = event && event.what;
-  return { tone: EVENT_TONE[what] || "later", words: W[`ev_${what}`] || W.ev_other, detail: event && event.detail ? String(event.detail) : "" };
+  const { what, detail_code: code, detail_args: args, detail } = event || {};
+  let detailWords = reasonWords(code || detail);
+  if (code === "file_snapshot_failed")
+    detailWords = W[`snapshot_${args?.phase}`] || W.snapshot_rescan;
+  if (code === "network_recorder_lost") detailWords = W.network_recorder_lost;
+  if (!code && detail === "files") detailWords = W.snapshot_rescan;
+  return { tone: EVENT_TONE[what] || "later", words: W[`ev_${what}`] || W.ev_other, detail: detailWords || (detail ? String(detail) : ""),
+    translated: !!detailWords };
 }
 
 // The events in order of seq, each once (a page and a live poll can overlap).

@@ -8,7 +8,7 @@ import { initMachines, machineLine, machineName, machinesPart, onMachine, pageLo
 import { MESSAGES } from "./messages.js";
 import { deskState, laneOf } from "./state.js";
 import { HARNESSES, SESSION_ID, baseName, burstOutcome, burstWords, commandText, connectionOutcome, depths, diffLines, durationWords, fileOutcome,
-  groupRows, harnessName, lastSeq, mergeEvents, observedLevel, observedWords, programOf, programOutcome, reasonWords, sessionEventWords,
+  groupRows, harnessName, mergeEvents, observedLevel, observedWords, programOf, programOutcome, sessionEventWords,
   stateWords } from "./activity.js";
 import { vis } from "./text.js";
 
@@ -76,7 +76,10 @@ function msg(code, args, english) {
   return render(found.code, found.args, "de") ?? text;
 }
 // obj[name] in the chosen language, with its code and parameters from obj[name + "_code" / "_args"].
-function msgOf(obj, name) { return obj ? msg(obj[`${name}_code`], obj[`${name}_args`], obj[name]) : ""; }
+function msgOf(obj, name) {
+  if (!obj) return "";
+  return (LANG === "de" && obj[`${name}_de`]) || msg(obj[`${name}_code`], obj[`${name}_args`], obj[name]);
+}
 // A list of sentences with their codes (the {name}_codes field beside it).
 function msgList(list, codes) { return (list || []).map((text, i) => (codes && codes[i] ? msg(codes[i].code, codes[i].args, text) : text)); }
 // A code word of a tool (validate kinds, chain status ...) in German, else the code itself.
@@ -286,12 +289,12 @@ async function api(path) {
   if (APP) {
     const answer = await core("GET", path);
     const data = answer.body ?? { message: answer.text || `HTTP ${answer.status}` };
-    if (!answered(answer)) throw Object.assign(new Error(data.message || `HTTP ${answer.status}`), { status: answer.status, data });
+    if (!answered(answer)) throw Object.assign(new Error(msgOf(data, "message") || `HTTP ${answer.status}`), { status: answer.status, data });
     return data;
   }
   const response = await fetch(path, { headers: { Accept: "application/json", "X-AQT-CSRF": S.csrf }, credentials: "same-origin" });
   const data = await response.json().catch(() => ({ message: `HTTP ${response.status}` }));
-  if (!response.ok) throw Object.assign(new Error(data.message || `HTTP ${response.status}`), { status: response.status, data });
+  if (!response.ok) throw Object.assign(new Error(msgOf(data, "message") || `HTTP ${response.status}`), { status: response.status, data });
   return data;
 }
 async function post(path, body) {
@@ -1153,11 +1156,13 @@ function healthSections(data) {
 // The overview again: the header, and the Overview itself when it is on screen and something changed. Runs
 // every 15 s, on each queue event of the desktop app and when the window becomes visible.
 async function refresh(force) {
+  const sessions = sessionListKey(S.sessions);
   const [data] = await Promise.all([api("/api/overview"), loadSessions()]);
   S.overview = data;
   if ($("more").hidden) renderMore();          // an open menu keeps its keys (and the focus on them)
   renderTopbar();
   if (S.homeShown && (force || overviewKey(data) !== shownKey)) drawHome();
+  else if (S.path === "/activity" && sessions !== sessionListKey(S.sessions)) renderActivity($("main"), false);
   else if (force && S.view === "settings" && !S.page) route();
   if (data.status.verifying) pollVerify();
   return data;
@@ -3382,6 +3387,7 @@ async function loadSessions() {
   return S.sessions;
 }
 function connectedProjects() { return (S.projects || []).map((p) => (typeof p === "string" ? p : p && !p.missing ? p.root : null)).filter(Boolean); }
+function sessionListKey(sessions) { return JSON.stringify(sessions?.map((s) => [s.id, s.state, s.counts])); }
 
 // numbers in the reader's language ("2,4 s"), and the words of a [key, values] pair from activity.js
 function fmtNum(value) { return typeof value === "number" ? value.toLocaleString(LANG === "de" ? "de-DE" : "en-US", { maximumFractionDigits: 1 }) : value; }
@@ -3483,8 +3489,8 @@ async function startSession(project, harness, key, out) {
 }
 
 // /activity: start a session, the running ones, the past ones (newest first).
-async function renderActivity(main) {
-  await loadSessions();
+async function renderActivity(main, reload = true) {
+  if (reload) await loadSessions();
   const out = h("div", { class: "col overview act-list" });
   put(clear(main), out);
   put(out, h("p", { class: "act-lede", text: t("Sessions that AQT started and observed: what ran, which connections opened, which files changed.") }));
@@ -3514,17 +3520,21 @@ async function renderSession(main) {
   if (ACT.id !== id) Object.assign(ACT, { id, source: "", events: [], next: null, loaded: false, session: null, open: new Set(), confirm: false, details: false });
   const session = await api(sessionApi(id));
   if (token !== ACT.token) return;
-  ACT.session = session;
   if (!ACT.loaded) await loadEvents(token, 0);
+  else if (ACT.session?.log_hash !== session.log_hash) await reloadEvents(token);
   if (token !== ACT.token) return;
+  ACT.session = session;
   drawSession(main);
   document.title = vis(`${sessionTitle(session)} · ${t("AQT quality desk")}`);
   livePoll(token);
 }
-async function loadEvents(token, after) {
+function eventPage(after) {
   const q = new URLSearchParams({ after: String(after || 0), limit: String(EVENT_PAGE) });
   if (ACT.source) q.set("source", ACT.source);
-  const data = await api(sessionApi(ACT.id, `/events?${q}`));
+  return api(sessionApi(ACT.id, `/events?${q}`));
+}
+async function loadEvents(token, after) {
+  const data = await eventPage(after);
   if (token !== ACT.token) return 0;
   const before = ACT.events.length;
   ACT.events = mergeEvents(ACT.events, data.events);
@@ -3532,7 +3542,21 @@ async function loadEvents(token, after) {
   ACT.loaded = true;
   return ACT.events.length - before;
 }
-// While the session runs: look again every LIVE_MS (not while the window is hidden) and add what is new.
+// Existing rows can gain an exit code or revert to the starting file state.
+async function reloadEvents(token) {
+  const pages = Math.max(1, Math.ceil(ACT.events.length / EVENT_PAGE));
+  const events = [];
+  let next = 0;
+  for (let i = 0; i < pages && next !== null; i++) {
+    const data = await eventPage(next);
+    if (token !== ACT.token) return;
+    events.push(...(data.events || []));
+    next = data.next ?? null;
+  }
+  ACT.events = events;
+  ACT.next = next;
+}
+// Look again while the session runs and the window is visible.
 function livePoll(token) {
   clearTimeout(ACT.timer);
   if (!ACT.session || ACT.session.state !== "running") return;
@@ -3544,10 +3568,20 @@ function livePoll(token) {
 }
 const coreOf = (s) => JSON.stringify([s.state, s.ended, s.end_reason, s.observed, s.coverage, s.grants]);
 async function pollOnce(token) {
+  if (ACT.polling === token) return;
+  ACT.polling = token;
+  try {
+    await refreshSession(token);
+  } finally {
+    if (ACT.polling === token) ACT.polling = null;
+  }
+}
+async function refreshSession(token) {
   const before = ACT.session;
   const session = await api(sessionApi(ACT.id));
   if (token !== ACT.token) return;
-  const added = ACT.next === null ? await loadEvents(token, lastSeq(ACT.events)) : 0;
+  const journalChanged = before.log_hash !== session.log_hash;
+  if (journalChanged) await reloadEvents(token);
   if (token !== ACT.token) return;
   ACT.session = session;
   const changed = coreOf(before) !== coreOf(session);
@@ -3560,7 +3594,7 @@ async function pollOnce(token) {
       if (node) node.textContent = vis(lamp.count === null ? "–" : num(lamp.count));
     }
   }
-  if (added || changed || counted) drawLog();
+  if (journalChanged || changed || counted) drawLog();
 }
 if (APP) window.aqtSessions = () => {        // the desktop app: a session started, ended or was lost
   refresh().catch(() => {});
@@ -3656,7 +3690,7 @@ function observedScreen(s, o) {
       h("span", { text: o.until ? `${t(o.stamp)} · ${t("until {time}", { time: clock(o.until) })}` : t(o.stamp) }),
       h("span", { class: `led ${o.level === "full" ? "finished" : o.level === "partial" ? "warn" : "off"}` })),
     h("p", { class: "act-title", text: t(o.title) }),
-    o.what ? h("p", { class: "act-what-all", text: t(o.what) }) : null,
+    o.what ? h("p", { class: "act-what-all", text: [o.what, o.whatFiles].filter(Boolean).map((word) => t(word)).join(" ") }) : null,
     lamps.length ? h("ul", { class: "act-lamps", "aria-label": t("What AQT recorded") }, lamps) : null,
     o.limits.length ? h("ul", { class: "act-limits" }, o.limits.map((x) => h("li", {}, icon("alert-triangle"), h("span", { text: t(x) })))) : null,
     h("p", { class: "act-not-shown" }, rest.length ? [h("strong", { text: `${head}:` }), ` ${rest.join(": ")}`] : head));
@@ -3667,7 +3701,8 @@ function boxPart(s, o) {
   const line = (glyph, label, list) => (Array.isArray(list) && list.length
     ? [h("dt", {}, icon(glyph), h("span", { text: label })), h("dd", { text: list.join(" · ") })] : null);
   return h("section", { class: "block act-box" }, h("h2", { class: "legend", text: t("What the box allowed") }),
-    h("dl", { class: "act-grants" }, line("pencil", t("Write"), g.write), line("eye", t("Read"), g.read), line("lock", t("Hidden"), g.hidden)),
+    h("dl", { class: "act-grants" }, line("pencil", t("Write"), g.write), line("eye", t("Read"), g.read),
+      line("lock", t("Hidden"), Array.isArray(g.hidden) ? g.hidden.map((item) => t(item)) : null)),
     o.network ? h("p", { class: "rev" }, icon("world"), h("span", { text: t(o.network) })) : null,
     o.filesNote ? h("p", { class: "rev" }, icon("file-diff"), h("span", { text: t(o.filesNote) })) : null);
 }
@@ -3797,7 +3832,7 @@ function programParts(e, member) {
       [t("Process"), `pid ${e.pid ?? "–"} · ${t("parent")} ${e.ppid ?? "–"}`, "mono"],
       [t("Started"), clock(e.t, true)],
       [t("Ended"), e.ended ? clock(e.ended, true) : "–"],
-      [t("Exit code"), e.exit === null || e.exit === undefined ? "–" : String(e.exit), "mono"],
+      [t(e.exit < 0 ? "Signal" : "Exit code"), e.exit == null ? "–" : String(Math.abs(e.exit)), "mono"],
       e.detached ? [t("Background"), t("Started in the background (detached from the agent).")] : null,
     ])),
   };
@@ -3826,8 +3861,9 @@ function fileParts(e) {
   return {
     title: e.path || "–", mono: true, sub, outcome: { tone: o.tone, words: t(o.word) },
     details: () => h("div", { class: "screen au-screen act-diff" },
-      e.diff ? h("pre", { class: "act-diff-text" }, diffLines(e.diff).map((line) => h("span", { class: `dl ${line.kind}`, text: line.text })))
-        : h("p", { class: "screen-note", text: e.change === "deleted" ? t("The file was deleted.") : t("No text to compare (binary or too large).") }),
+      e.diff == null ? h("p", { class: "screen-note", text: e.change === "deleted" ? t("The file was deleted.") : t("Text preview unavailable.") })
+        : h("pre", { class: "act-diff-text" }, e.change === "added" ? e.diff
+          : diffLines(e.diff).map((line) => h("span", { class: `dl ${line.kind}`, text: line.text }))),
       e.diff_truncated ? h("p", { class: "screen-note", text: t("Shortened: the change is longer than shown.") }) : null,
       h("p", { class: "screen-note", text: `${e.root || s.project || ""}${e.root || s.project ? " · " : ""}${t("seen at {time}", { time: clock(e.t) })}` })),
   };
@@ -3837,7 +3873,8 @@ function sessionEventNode(e) {
   return h("li", { class: `act-row session ${w.tone}` }, h("div", { class: "act-line session" },
     h("span", { class: "act-time", text: clock(e.t) }),
     h("span", { class: "act-glyph", role: "img", "aria-label": t("Session") }, icon(w.tone === "blocked" ? "alert-triangle" : "flag")),
-    h("span", { class: "act-main" }, h("span", { class: "act-what", text: t(w.words) }), w.detail ? h("span", { class: "act-sub", text: w.detail }) : null)));
+    h("span", { class: "act-main" }, h("span", { class: "act-what", text: t(w.words) }),
+      w.detail ? h("span", { class: "act-sub", text: w.translated ? t(w.detail) : w.detail }) : null)));
 }
 function burstNode(b) {
   return openable(b.key, () => {

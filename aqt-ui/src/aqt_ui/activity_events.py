@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import codecs
 import hashlib
 import os
 import re
@@ -83,6 +84,9 @@ class Programs:
         self.init_pid = init_pid
         self.root_pid: int | None = None
         self.root_exit: int | None = None
+        self.harness_pid: int | None = None
+        self.harness_ended: float | None = None
+        self.detached_kills: list[tuple[int, float]] = []
         self.inflight: dict[int, tuple[str, str]] = {}
         self.processes: dict[int, Process] = {}
         self.pending: dict[int, list[tuple[str, str]]] = {}
@@ -118,6 +122,7 @@ class Programs:
             if execution is None or execution[1][3:4] != [GATE_NAME]:
                 return
             self.began = True
+            self.harness_pid = pid
             self.processes[pid] = Process(self.init_pid, pid, [self.project])
             return
         if pid in (self.root_pid, self.init_pid):
@@ -128,7 +133,12 @@ class Programs:
             self.pending.setdefault(pid, []).append((t, call))
             return
         if exit_match:
-            self._end(pid, t, self._exit(exit_match))
+            code = self._exit(exit_match)
+            if pid == self.harness_pid:
+                self.harness_ended = float(t)
+            if proc.detached and code == -signal.SIGKILL and pid in self.active:
+                self.detached_kills.append((self.active[pid], float(t)))
+            self._end(pid, t, code)
             self.processes.pop(pid, None)
             return
         result = _RETURN.search(call)
@@ -171,22 +181,27 @@ class Programs:
         if match[1] is not None:
             return int(match[1])
         signum = getattr(signal, match[2], None)
-        return 128 + int(signum) if signum is not None else None
+        return -int(signum) if signum is not None else None
 
     def _end(self, pid: int, t: str, code: int | None) -> None:
         seq = self.active.pop(pid, None)
         if seq is not None:
             self.update(seq, exit=code, ended=stamp(float(t)))
 
-    def finish(self, ended: str) -> bool:
+    def finish(self, ended: str, *, stopped_at: float | None = None) -> bool:
         # Salvage successful execs whose fork line did not make it out before the tracer died.
         complete = not self.pending and not self.inflight
         for pid, pending in list(self.pending.items()):
             self.processes[pid] = Process(None, pid, [self.project])
             for t, call in pending:
                 self._handle(pid, t, call)
-        for seq in self.active.values():
-            self.update(seq, ended=ended)
+        for seq, when in self.detached_kills:
+            if ((stopped_at is not None and when >= stopped_at)
+                    or (self.harness_ended is not None and when >= self.harness_ended)):
+                self.update(seq, ended_by="box")
+        for pid, seq in self.active.items():
+            fields = {"ended_by": "box"} if self.processes[pid].detached else {}
+            self.update(seq, ended=ended, **fields)
         self.active.clear()
         return complete
 
@@ -200,7 +215,7 @@ class File:
     digest: str
     size: int
     text: str | None
-    kind: str
+    mode: int
 
 
 def _regular(fd: int, name: str, preview: bool) -> File | None:
@@ -208,7 +223,8 @@ def _regular(fd: int, name: str, preview: bool) -> File | None:
     # out of the granted roots, and don't let a substituted pipe block a scan.
     f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
     with os.fdopen(f, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(f).st_mode):
+        mode = os.fstat(f).st_mode
+        if not stat.S_ISREG(mode):
             return None
         digest = hashlib.sha256()
         head = bytearray()
@@ -221,10 +237,10 @@ def _regular(fd: int, name: str, preview: bool) -> File | None:
         text = None
         if preview and b"\x00" not in head:
             try:
-                text = head.decode("utf-8")
+                text = codecs.getincrementaldecoder("utf-8")().decode(head, final=size <= len(head))
             except UnicodeError:
                 pass
-        return File(digest.hexdigest(), size, text, "file")
+        return File(digest.hexdigest(), size, text, mode)
 
 
 def manifest(roots: dict[str, Path], *, private: set[str] = frozenset()) -> tuple[dict, bool]:
@@ -247,12 +263,16 @@ def manifest(roots: dict[str, Path], *, private: set[str] = frozenset()) -> tupl
                             os.close(child)
                     elif stat.S_ISLNK(info.st_mode):
                         target = os.fsencode(os.readlink(entry.name, dir_fd=fd))
-                        files[label, rel] = File(hashlib.sha256(target).hexdigest(), len(target), None, "link")
+                        files[label, rel] = File(hashlib.sha256(target).hexdigest(), len(target), None, info.st_mode)
                     elif stat.S_ISREG(info.st_mode):
                         preview = label not in private and entry.name not in (".credentials.json", "auth.json")
                         item = _regular(fd, entry.name, preview)
                         if item is not None:
                             files[label, rel] = item
+                        else:
+                            complete = False
+                    else:
+                        files[label, rel] = File("", 0, None, info.st_mode)
                 except FileNotFoundError:
                     continue            # gone while listing
                 except OSError:
@@ -279,30 +299,31 @@ def manifest(roots: dict[str, Path], *, private: set[str] = frozenset()) -> tupl
     return files, complete
 
 
-def _diff(name: str, old: File | None, new: File | None) -> str | None:
+def _diff(name: str, old: File | None, new: File | None) -> tuple[str | None, bool]:
     if any(item is not None and item.text is None for item in (old, new)):
-        return None
-    before = old.text if old else ""
-    after = new.text if new else ""
-    lines = unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
-                         fromfile=f"a/{name}" if old else "/dev/null",
-                         tofile=f"b/{name}" if new else "/dev/null")
-    result = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
-                     for line in lines)
-    if not result:
-        return None
-    raw = result.encode("utf-8", "replace")
-    if len(raw) > DIFF_BYTES or any(item and item.size > PREVIEW_BYTES for item in (old, new)):
-        return raw[:DIFF_BYTES].decode("utf-8", "ignore")
-    return result
+        return None, False
+    if old is None:
+        result = new.text
+    else:
+        after = new.text if new else ""
+        lines = unified_diff(old.text.splitlines(keepends=True), after.splitlines(keepends=True),
+                             fromfile=f"a/{name}", tofile=f"b/{name}" if new else "/dev/null")
+        result = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                         for line in lines) or None
+    raw = (result or "").encode("utf-8")
+    clipped = len(raw) > DIFF_BYTES or any(item and item.size > PREVIEW_BYTES for item in (old, new))
+    if result is not None and clipped:
+        result = raw[:DIFF_BYTES].decode("utf-8", "ignore")
+    return result, clipped
 
 
 def file_changes(before: dict, after: dict):
     for root, path in sorted(before.keys() | after.keys()):
         old, new = before.get((root, path)), after.get((root, path))
-        if old and new and (old.kind, old.digest) == (new.kind, new.digest):
+        if old and new and (old.mode, old.digest) == (new.mode, new.digest):
             continue
         # Unix filenames need not be valid UTF-8. The hashes still cover the underlying bytes.
         display = os.fsencode(path).decode("utf-8", "replace")
+        diff, clipped = _diff(display, old, new)
         yield {"root": root, "path": display, "change": "deleted" if new is None else "added" if old is None else "modified",
-               "diff": _diff(display, old, new), "size": (new or old).size}
+               "diff": diff, "diff_truncated": clipped, "size": (new or old).size}

@@ -26,6 +26,7 @@ Protocol 1 of ``--stdio``: newline-delimited UTF-8 JSON, one object per line.
   ``key``, ``args``, ``lane`` and ``state`` come from the overview. The core looks every few seconds
   (``AQT_CORE_QUEUE_SECONDS``, default 5; 0 turns it off) without verifying the trail again. An event
   follows a change in a case's presence or state. On the first event, ``new`` and ``removed`` are empty.
+  The same watch sends ``sessions`` with ``{"running": n}`` when observed sessions change state.
 - End of input (stdin closed) lets running requests finish, then the core exits with code 0.
 
 Stdout carries protocol lines only: at start the real stdout is kept for them and file descriptor 1 is
@@ -60,7 +61,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from aqt_evidence import HumanCheckError
+from aqt_evidence import HumanCheckError, platform
 
 from . import __version__
 from .activity import ActivityProblem, Sessions, words as activity_words
@@ -236,6 +237,8 @@ class Core:
             return Response(200, {**build(self), "project_count": sum(p.is_dir() for p in self.config.projects),
                                   "running_sessions": self.activity.running()})
         if route == ("GET", "sessions"):
+            if not platform.IS_LINUX:
+                raise ActivityProblem("activity_linux", 501)
             return Response(200, {"sessions": self.activity.list()})
         if req.method == "GET" and len(parts) in (2, 3) and parts[0] == "sessions":
             if len(parts) == 2:
@@ -576,8 +579,9 @@ class QueueWatch:
 
 
 def watch_queue(core: Core, write: Callable[[dict], None], stop: threading.Event, seconds: float, lang: str) -> None:
-    """Every ``seconds`` until ``stop`` is set: a ``queue`` event when the queue changed."""
+    """Publish queue and observed-session changes until the core shuts down."""
     watch = QueueWatch(core, lang=lang)
+    sessions = {}
     while True:
         try:
             body = watch.poll()
@@ -586,6 +590,14 @@ def watch_queue(core: Core, write: Callable[[dict], None], stop: threading.Event
             body = None
         if body is not None:
             write({"event": "queue", "body": body})
+        if platform.IS_LINUX:
+            try:
+                fresh = core.activity.states(repair=core.mode.decisions)
+                if fresh != sessions:
+                    sessions = fresh
+                    write({"event": "sessions", "body": {"running": sum(state == "running" for state in fresh.values())}})
+            except Exception:  # noqa: BLE001 - try again at the next queue refresh
+                core.log(f"aqt core: the sessions could not be read: {traceback.format_exc()}")
         if stop.wait(seconds):
             return
 
@@ -636,42 +648,36 @@ def serve(core: Core, stdin, stdout, *, workers: int = WORKERS, queue_seconds: f
     if queue_seconds > 0:
         threading.Thread(target=watch_queue, args=(core, write, stop, queue_seconds, queue_lang), daemon=True,
                          name="aqt-core-queue").start()
-    core.activity.changed = lambda body: write({"event": "sessions", "body": body})
     try:
-        _answer_lines(stdin, write, answer, workers, core.activity.close)
+        _answer_lines(stdin, write, answer, workers)
     finally:
         stop.set()
-        core.activity.changed = lambda _body: None
     return 0
 
 
-def _answer_lines(stdin, write, answer, workers: int, on_eof) -> None:
+def _answer_lines(stdin, write, answer, workers: int) -> None:
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="aqt-core") as pool:
-        try:
-            for raw in stdin:
-                if not raw.strip():
-                    continue
-                request_id = None
-                try:
-                    request = json.loads(raw.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    write(problem(400, "the request line is not valid JSON").message(None))
-                    continue
-                if not isinstance(request, dict):
-                    write(problem(400, "a request must be a JSON object").message(None))
-                    continue
-                request_id = request.get("id")
-                method, path = request.get("method"), request.get("path")
-                if not isinstance(request_id, str):
-                    write(problem(400, "a request needs a string id").message(request_id))
-                elif method not in ("GET", "POST"):
-                    write(problem(405, "the method must be GET or POST").message(request_id))
-                elif not isinstance(path, str) or not path.startswith("/api/"):
-                    write(problem(404, "not found").message(request_id))
-                else:
-                    pool.submit(answer, request_id, method, path, request.get("body"))
-        finally:
-            on_eof()
+        for raw in stdin:
+            if not raw.strip():
+                continue
+            try:
+                request = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                write(problem(400, "the request line is not valid JSON").message(None))
+                continue
+            if not isinstance(request, dict):
+                write(problem(400, "a request must be a JSON object").message(None))
+                continue
+            request_id = request.get("id")
+            method, path = request.get("method"), request.get("path")
+            if not isinstance(request_id, str):
+                write(problem(400, "a request needs a string id").message(request_id))
+            elif method not in ("GET", "POST"):
+                write(problem(405, "the method must be GET or POST").message(request_id))
+            elif not isinstance(path, str) or not path.startswith("/api/"):
+                write(problem(404, "not found").message(request_id))
+            else:
+                pool.submit(answer, request_id, method, path, request.get("body"))
 
 
 def _protocol_streams():

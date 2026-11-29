@@ -1,8 +1,4 @@
-"""Terminal entry point for a Linux observed session.
-
-The terminal runs this launcher outside the box. A control socket ties its
-lifetime to the core even when the system terminal uses a separate server.
-"""
+"""Terminal entry point for a Linux observed session, independent of the core."""
 
 from __future__ import annotations
 
@@ -21,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -31,6 +28,7 @@ from aqt_evidence import platform, state_dir
 from .activity import (COVERAGE, SESSION_ID, ActivityProblem, SessionLog, _dump, _write_private,
                        control_address, folder, local_peer, observation, words)
 from .activity_events import GATE_NAME, TRACE_CALLS, Programs, file_changes, manifest, stamp
+from .activity_hooks import bind_commands, serve_hooks
 
 CLAUDE_RO = ("settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json",
              "hooks", "plugins", "skills", "agents", "commands", "output-styles")
@@ -165,17 +163,19 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         env[key] = env[key.lower()] = proxy
     env["NO_PROXY"] = env["no_proxy"] = "localhost,127.0.0.1,::1"
-    env.update(HOME=str(home), PATH=f"{binary.parent}:/usr/local/bin:/usr/bin:/bin", TMPDIR="/tmp", SHELL="/bin/bash",
+    env.update(HOME=str(home), PATH=f"{binary.parent}:{home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin",
+               TMPDIR="/tmp", SHELL="/bin/bash",
                XDG_CACHE_HOME="/tmp/cache", XDG_RUNTIME_DIR="/tmp/runtime",
-               AQT_AGENT_SESSION=log.directory.name, AQT_EGRESS_SESSION=log.directory.name,
+               AQT_AGENT_SESSION=log.directory.name, AQT_SESSION_ID=log.directory.name, AQT_EGRESS_SESSION=log.directory.name,
                DISABLE_AUTOUPDATER="1", NODE_USE_ENV_PROXY="1")
+    hook_port = bind_commands(args, read, log.directory, home) if harness == "claude" else None
     if harness == "codex":
         env["CODEX_HOME"] = str(secret_state)
     (scratch / "runtime").mkdir(mode=0o700)
     args += ["--remount-ro", "/", "--remount-ro", "/dev", "--chdir", str(project)]
     if _legacy_tiocsti():
         args.append("--new-session")
-    return args, command + list(extra), env, roots, {"write": list(roots), "read": read, "hidden": HIDDEN}, version
+    return args, command + list(extra), env, roots, {"write": list(roots), "read": read, "hidden": HIDDEN}, version, hook_port
 
 
 class SeccompArg(ctypes.Structure):
@@ -218,27 +218,37 @@ def socket_filter(fd: int) -> None:
 
 
 class Control:
-    def __init__(self, sock: socket.socket):
-        self.socket = sock
-        self.reason = None
+    def __init__(self, session: str, listener: socket.socket, startup: socket.socket):
+        self.startup = startup
+        self.stopped_at: float | None = None
         self.process: subprocess.Popen | None = None
-        threading.Thread(target=self._watch, daemon=True, name="aqt-activity-owner").start()
+        listener.bind(control_address(session))
+        listener.listen(4)
+        threading.Thread(target=self._listen, args=(listener,), daemon=True, name="aqt-activity-stop").start()
 
-    def _watch(self):
+    def _listen(self, listener):
         try:
-            message = self.socket.recv(1)
+            while True:
+                conn, _ = listener.accept()
+                with conn:
+                    conn.settimeout(1)
+                    try:
+                        if not local_peer(conn) or conn.recv(1) != b"s":
+                            continue
+                    except OSError:
+                        continue
+                    self.stopped_at = time.time()
+                    if self.process is not None:
+                        self.process.kill()
+                    return
         except OSError:
-            message = b""
-        self.cancel("stopped by you" if message == b"s" else "AQT quit")
-
-    def cancel(self, reason: str):
-        if self.reason is None:
-            self.reason = reason
-        if self.process is not None:
-            self.process.kill()
+            return
 
     def reply(self, **result):
-        self.socket.sendall(_dump(result))
+        try:
+            self.startup.sendall(_dump(result))
+        except OSError:
+            pass  # The viewer may have closed while the launcher was starting.
 
 
 def _box_pid(fd: int) -> int:
@@ -272,12 +282,12 @@ class TracedBox:
                      "--decode-pids=pidns", "-o", str(log.raw_trace)]
             inner = [bwrap, *args, "--seccomp", str(seccomp), "--info-fd", str(inner_w),
                      "--", "/bin/sh", "-c", GATE, GATE_NAME, str(gate_r), self.token, *command]
-            if control.reason:
+            if control.stopped_at is not None:
                 raise ActivityProblem("activity_start")
             self.process = subprocess.Popen([*outer, "--", *trace, "--", *inner],
                                             pass_fds=(outer_w, inner_w, gate_r, seccomp), env=env)
             control.process = self.process
-            if control.reason:
+            if control.stopped_at is not None:
                 self.process.kill()
             for fd in (outer_w, inner_w, gate_r, seccomp):
                 os.close(fd)
@@ -352,7 +362,7 @@ class Connections:
         return True
 
 
-async def observe(log: SessionLog, control: Control, session: dict, box_args, command, env, tools, roots, baseline) -> int:
+async def observe(log: SessionLog, control: Control, session: dict, box_args, command, env, tools, roots, hook_port) -> int:
     from aqt_egress.attribution import Box
     from aqt_egress.proxy import Egress, host_addresses, make_master, serve_listeners
     from aqt_egress.resolver import ResolverProtocol
@@ -370,43 +380,63 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
     start_record = None
     reason = None
     ended = None
-    current = baseline
+    visible: dict[tuple[str, str], tuple[int, dict]] = {}
+    baseline = None
 
     def read_trace(handle) -> None:
         # Do not consume the tail of a line still being written by strace.
         position = handle.tell()
         for raw in handle:
-            if not raw.endswith("\n"):
+            if not raw.endswith(b"\n"):
                 handle.seek(position)
                 break
-            programs.line(raw)
-            position += len(raw.encode("ascii"))
+            programs.line(raw.decode("ascii", "replace"))
+            position += len(raw)
 
     def scan_files():
         return manifest(roots, private={"~/.claude.json"})
 
-    def changes(snapshot, t: str | None = None) -> None:
-        nonlocal current
+    def source_off(code: str, **args) -> None:
+        log.emit("session", what="source-off", detail_code=code, detail_args=args)
+        if log.header.exists():
+            session["observed"] = observation(coverage)
+            log.save(session)
+
+    def changes(snapshot, *, phase: str, t: str | None = None) -> None:
         fresh, complete = snapshot
         if not complete:
-            log.emit("session", what="source-off", detail="files")
-        # Keep the previous snapshot when a read failed. An unreadable path
-        # is not evidence of a deletion.
-        if complete:
-            for row in file_changes(current, fresh):
-                log.emit("file", t=t or stamp(), **row)
-            current = fresh
+            if coverage["files"] != "off":
+                coverage["files"] = "sampled"
+                source_off("file_snapshot_failed", phase=phase)
+            return  # An unreadable path is not evidence of a deletion.
+        if baseline is None:
+            return
+        now = t or stamp()
+        changed = {}
+        for row in file_changes(baseline, fresh):
+            key = (row["root"], row["path"])
+            if key in visible:
+                seq, previous = visible[key]
+                if row != previous:
+                    log.update(seq, t=now, **row)
+            else:
+                seq = log.emit("file", t=now, **row)
+            changed[key] = (seq, row)
+        for key in visible.keys() - changed.keys():
+            log.update(visible[key][0], reverted=True)
+            del visible[key]
+        visible.update(changed)
 
     async def rescan():
         while True:
             await asyncio.sleep(RUNNING_RESCAN)
-            changes(await asyncio.to_thread(scan_files))
+            changes(await asyncio.to_thread(scan_files), phase="rescan")
             addon.refresh_addresses(await asyncio.to_thread(host_addresses))
 
     scan_task = None
     try:
         box = TracedBox(log, control, box_args, command, env, *tools)
-        facts, sockets = open_listeners(box.init_pid, proc=str(box.proc))
+        facts, sockets = open_listeners(box.init_pid, proc=str(box.proc), local_ports=(0,) if hook_port else ())
         if not facts.get("loopback"):
             raise ActivityProblem("activity_egress")
         try:
@@ -415,51 +445,61 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
             raise ActivityProblem("activity_box_unavailable") from None
         if not facts["redirect"]:
             coverage["connections"] = "sampled"
-        servers = await serve_listeners(master, addon, sockets)
+        if hook_port:
+            listener = sockets.pop("local4:0")
+            if ipv6 := sockets.pop("local6:0", None):
+                ipv6.close()
+            hook_port.write_text(str(listener.getsockname()[1]), encoding="ascii")
+            servers.append(await serve_hooks(listener, log.directory))
+        servers.extend(await serve_listeners(master, addon, sockets))
         loop = asyncio.get_running_loop()
         for name in ("dns", "dns6"):
             if name in sockets:
                 transport, _ = await loop.create_datagram_endpoint(lambda: ResolverProtocol(addon.on_lookup),
                                                                     sock=sockets[name])
                 transports.append(transport)
-        # bwrap may create mount-point files in private /tmp during setup.
-        # Establish their state before releasing the harness.
-        temp, _ = await asyncio.to_thread(manifest, {"/tmp": roots["/tmp"]})
-        current.update(temp)
-        if control.reason:
+        initial, complete = await asyncio.to_thread(scan_files)
+        if complete:
+            baseline = initial
+        else:
+            coverage["files"] = "off"
+        if control.stopped_at is not None:
             raise ActivityProblem("activity_start")
         session["started"] = stamp()
         session["observed"] = observation(coverage)
         start_record = await asyncio.to_thread(log.start, session)
+        if not complete:
+            source_off("file_snapshot_failed", phase="start")
         programs = Programs(session["project"], log.emit, log.update, init_pid=box.init_pid)
         scan_task = asyncio.create_task(rescan())
         box.release()
         control.reply(ready=True)
-        with log.raw_trace.open(encoding="ascii", newline="") as trace:
+        with log.raw_trace.open("rb") as trace:
             waiting = asyncio.create_task(asyncio.to_thread(box.process.wait))
             while not waiting.done():
                 read_trace(trace)
-                await asyncio.wait((waiting, proxy_task), timeout=0.10, return_when=asyncio.FIRST_COMPLETED)
-                if proxy_task.done() and not waiting.done():
-                    control.cancel("network recorder lost")
-                    await waiting
+                if proxy_task.done() and coverage["connections"] != "off":
+                    coverage["connections"] = "off"
+                    source_off("network_recorder_lost")
+                await asyncio.wait((waiting,), timeout=0.10)
             ended = stamp()
             read_trace(trace)
-            if not programs.finish(ended):
+            if not programs.finish(ended, stopped_at=control.stopped_at):
                 coverage["programs"] = "sampled"
-        reason = control.reason or ("harness exited" if programs.began and box.process.returncode == programs.root_exit
-                                    else "tracer lost")
+        if control.stopped_at is not None:
+            reason = "stopped"
+        else:
+            reason = ("harness_exited" if programs.began and box.process.returncode == programs.root_exit
+                      else "tracer_lost")
         # A connection that just closed needs time to report its byte counts.
         for _ in range(10):
             if not addon.conns:
                 break
             await asyncio.sleep(0.025)
-        if addon.counts["hook_errors"] or addon.conns:
+        if coverage["connections"] == "all" and (addon.counts["hook_errors"] or addon.conns):
             coverage["connections"] = "sampled"
-        if reason in ("tracer lost", "launcher lost", "AQT quit"):
+        if reason == "tracer_lost":
             coverage["programs"] = "sampled"
-        if reason == "network recorder lost":
-            coverage["connections"] = "off"
     finally:
         if box:
             box.close()
@@ -477,31 +517,29 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
         await asyncio.gather(proxy_task, return_exceptions=True)
         if log.header.is_file():
             ended = ended or stamp()
-            changes(await asyncio.to_thread(scan_files), t=ended)
-            reason = reason or control.reason or "launcher lost"
-            state = "ended" if reason in ("harness exited", "stopped by you") else "lost"
+            changes(await asyncio.to_thread(scan_files), phase="end", t=ended)
+            reason = reason or "tracer_lost"
+            state = "ended" if reason in ("harness_exited", "stopped") else "lost"
             log.finish(state, reason, ended, coverage, start_record=start_record)
 
-    return box.process.returncode if reason == "harness exited" else int(reason != "stopped by you")
+    return box.process.returncode if reason == "harness_exited" else int(reason != "stopped")
 
 
 def run(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, extra: tuple[str, ...] = ()) -> int:
-    control = Control(sock)
-    with log.claim() as claimed:
+    with log.claim() as claimed, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         if not claimed or log.header.exists():
             raise ActivityProblem("activity_start")
+        control = Control(log.directory.name, listener, sock)
         try:
             tools = check_tools()
-            box_args, command, env, roots, grants, version = prepare(log, project, harness, extra)
-            baseline, complete = manifest(roots, private={"~/.claude.json"})
-            if not complete:
-                log.emit("session", what="source-off", detail="files")
+            box_args, command, env, roots, grants, version, hook_port = prepare(log, project, harness, extra)
             session = {"id": log.directory.name, "project": str(project), "harness": harness, "harness_version": version,
                        "started": stamp(), "ended": None, "state": "running", "observed": "partial",
                        "coverage": dict(COVERAGE), "grants": grants, "counts": dict.fromkeys(COVERAGE, 0),
                        "log_hash": None, "end_reason": None}
-            return asyncio.run(observe(log, control, session, box_args, command, env, tools, roots, baseline))
+            return asyncio.run(observe(log, control, session, box_args, command, env, tools, roots, hook_port))
         finally:
+            listener.shutdown(socket.SHUT_RDWR)
             log.clear_runtime()
 
 
@@ -511,7 +549,7 @@ def main() -> int:
         return 2
     signal.signal(signal.SIGINT, lambda *_: None)     # leave Ctrl-C for the command in the terminal
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.connect(control_address(session))
+        sock.connect(control_address(session, startup=True))
         if not local_peer(sock):
             return 2
         log = SessionLog(folder() / session)

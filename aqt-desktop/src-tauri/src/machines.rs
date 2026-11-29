@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::core::{self, Core, Ended, Launch};
 use crate::desktop;
@@ -452,7 +452,11 @@ fn launch_remote(app: &AppHandle, generation: &Arc<AtomicU64>, machine: Machine,
 fn forward_event(app: &AppHandle, event: &str, body: &Value) {
     match event {
         "queue" => desktop::queue(app, body),
-        "sessions" => { let _ = app.emit("sessions", body); }
+        "sessions" => {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.eval("window.aqtSessions && window.aqtSessions()");
+            }
+        }
         "connection" => tell_page(app, body),
         _ => {}
     }

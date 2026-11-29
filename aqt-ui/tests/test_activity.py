@@ -51,6 +51,7 @@ def test_strace_resumed_execs_context_and_exit():
     assert rows[3]["detached"] and rows[3]["ended"] is None
     assert parser.finish("1970-01-01T00:01:40.120+00:00")
     assert rows[3]["ended"] == "1970-01-01T00:01:40.120+00:00"
+    assert rows[3]["ended_by"] == "box"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses Linux directory file descriptors")
@@ -85,9 +86,10 @@ def test_manifest_text_binary_and_links(tmp_path):
     assert by_path["binary"]["diff"] is None and by_path["binary"]["size"] == 3
     assert by_path[".credentials.json"]["diff"] is None
     assert len(by_path["long"]["diff"].encode()) <= DIFF_BYTES
-    assert by_path["long"]["diff"].startswith("--- /dev/null\n+++ b/long\n")
+    assert by_path["long"]["diff"] == "x" * DIFF_BYTES and by_path["long"]["diff_truncated"]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="A1 is available on Linux")
 def test_activity_paging_and_filter(env):
     sid = "s-20261129-100000-aabbccddeeff"
     directory = folder() / sid
@@ -96,18 +98,20 @@ def test_activity_paging_and_filter(env):
     with log.claim():
         log.emit("session", what="started", detail=None)
         first = log.emit("program", argv=["first"], exit=None)
-        log.emit("file", path="example.txt")
+        reverted = log.emit("file", path="example.txt")
         second = log.emit("program", argv=["second"], exit=0)
-        log.update(first, exit=7)
+        log.update(first, exit=-15)
+        log.update(reverted, reverted=True)
         log.save({"id": sid, "started": "2026-11-29T10:00:00+00:00", "state": "ended"})
     core = Core(UiConfig(), Mode(False))
     base = f"/api/sessions/{sid}"
     page = core.handle("GET", base + "/events", {"limit": "1", "source": "program"})
     assert page.status == 200
     assert page.body["next"] == first
-    assert page.body["events"][0]["seq"] == first and page.body["events"][0]["exit"] == 7
+    assert page.body["events"][0]["seq"] == first and page.body["events"][0]["exit"] == -15
     last = core.handle("GET", base + "/events", {"after": str(first), "source": "program"})
     assert last.body["next"] is None and [row["seq"] for row in last.body["events"]] == [second]
+    assert core.handle("GET", base + "/events", {"source": "file"}).body == {"events": [], "next": None}
     assert core.handle("GET", base + "/events", {"source": "unknown"}).status == 400
     assert core.handle("GET", "/api/sessions", {}).body["sessions"][0]["id"] == sid
     assert core.handle("GET", base, {}).body["id"] == sid

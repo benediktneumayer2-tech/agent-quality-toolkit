@@ -126,9 +126,8 @@ def main(argv: list[str] | None = None) -> int:
             app.activity.recover()
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
-        print("\naqt-ui: stopped; all sessions ended")
+        print("\naqt-ui: stopped")
     finally:
-        app.activity.close()
         server.server_close()
         app.recorder.close()
         if login_page is not None:
