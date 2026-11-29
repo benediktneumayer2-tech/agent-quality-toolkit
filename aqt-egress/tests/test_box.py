@@ -349,6 +349,7 @@ def test_activity_linux_session(env, monkeypatch, trail, finish):
     monkeypatch.syspath_prepend(str(ui_src))
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(ui_src), os.environ.get("PYTHONPATH")))))
     from aqt_ui import activity
+    from aqt_ui.box_setup import box_status
     from aqt_ui.config import UiConfig
     from aqt_ui.core import Core, serve
     from aqt_ui.guard import Guard, Mode
@@ -458,13 +459,19 @@ for i in $(seq 200); do /bin/true; done
         assert response.status == 200
         return response.body["events"]
 
+    def terminal_output():
+        try:
+            return terminal.read_text(errors="replace")[-1000:]
+        except FileNotFoundError:
+            return "terminal did not start"
+
     def until(check, seconds=5):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if result := check():
                 return result
             time.sleep(0.01)
-        pytest.fail(f"session did not reach its expected state. Terminal: {terminal.read_text()[-1000:]}")
+        pytest.fail(f"session did not reach its expected state. Terminal: {terminal_output()}")
 
     def descendants(pid):
         try:
@@ -483,7 +490,7 @@ for i in $(seq 200); do /bin/true; done
     monkeypatch.setattr(activity, "launch_terminal", headless)
     try:
         started = core.handle("POST", "/api/sessions", {}, {"project": str(project), "harness": "claude"})
-        assert started.status == 200, (started.body, terminal.read_text())
+        assert started.status == 200, (started.body, box_status(), terminal_output())
         session = started.body["id"]
         base = f"/api/sessions/{session}"
         subprocess.run(["/bin/echo", "aqt-activity-outside-probe"], stdout=subprocess.DEVNULL, check=True)
