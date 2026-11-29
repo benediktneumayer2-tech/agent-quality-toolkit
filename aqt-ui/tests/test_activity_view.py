@@ -23,7 +23,9 @@ node = pytest.mark.skipif(not shutil.which("node"), reason="node is not installe
 def run(module: str, script: str, value=None):
     source = (f'import * as m from {json.dumps((STATIC / module).as_uri())};\nconst input = {json.dumps(value)};\n'
               f'console.log(JSON.stringify({script}));')
-    done = subprocess.run(["node", "--input-type=module", "-e", source], capture_output=True, text=True, timeout=30)
+    # The script goes in on stdin: a fixture inline would pass Windows' command-line length limit.
+    done = subprocess.run(["node", "--input-type=module"], input=source, capture_output=True, text=True,
+                          encoding="utf-8", timeout=30)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 

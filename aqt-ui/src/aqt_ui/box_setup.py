@@ -68,7 +68,9 @@ def _probe(bwrap: str) -> tuple[bool, str | None]:
 
 def _can_fix() -> bool:
     try:
-        return (os.freedesktop_os_release().get("ID") == "ubuntu"
+        import platform as os_platform  # the standard library's, not aqt_evidence.platform
+
+        return (os_platform.freedesktop_os_release().get("ID") == "ubuntu"
                 and Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").read_text().strip() == "1"
                 and all(_root_executable(tool) for tool in (SYSTEM_BWRAP, PKEXEC, PARSER)))
     except OSError:

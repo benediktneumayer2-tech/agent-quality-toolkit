@@ -12,6 +12,7 @@ from aqt_ui.core import Core
 from aqt_ui.guard import Guard, Mode
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="strace traces and their paths exist only on Linux")
 def test_strace_resumed_execs_context_and_exit():
     rows = {}
 
