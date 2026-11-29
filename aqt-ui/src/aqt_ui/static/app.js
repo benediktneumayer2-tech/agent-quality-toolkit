@@ -93,7 +93,7 @@ function setLang(lang) {
   try { localStorage.setItem("aqt-ui-lang", LANG); } catch (e) { /* not remembered; works for this page */ }
   shellLabels();
   renderTopbar();
-  trayWords();
+  desktopLanguage();
   route();
 }
 
@@ -864,6 +864,14 @@ async function route(keepInspector) {
   const moved = MOVED[location.pathname];
   if (moved) history.replaceState(null, "", moved + location.search + location.hash);
   const path = location.pathname;
+  const query = new URLSearchParams(location.search);
+  const otherMachine = query.get("notification-machine");
+  const forLater = path === "/" && query.get("lane") === "later";
+  if (otherMachine !== null) {
+    query.delete("notification-machine");
+    history.replaceState(null, "", path + (query.size ? `?${query}` : "") + location.hash);
+  }
+  if (forLater) S.laterOpen = true;
   const page = path.startsWith("/case/") ? "case" : path.startsWith("/change/") ? "change" : path.startsWith("/activity/") ? "session" : null;
   const part = path.startsWith("/evidence/") ? EVIDENCE.find((x) => x.id === path.slice("/evidence/".length)) : null;
   const area = page === "case" ? AREAS[0] : page === "change" ? AREAS[1] : page === "session" ? ACTIVITY : part ? AREAS[3]
@@ -901,6 +909,10 @@ async function route(keepInspector) {
   try {
     await (page === "case" ? renderCase(main) : page === "change" ? renderChangeRoute(main) : page === "session" ? renderSession(main)
       : part ? renderEvidence(main, part) : RENDER[area.id](main));
+    if (forLater) main.querySelector(".later-block")?.scrollIntoView({ block: "nearest" });
+    if (otherMachine !== null) toast(otherMachine
+      ? t("This case is on {machine}. Select it under More to open the case.", { machine: otherMachine })
+      : t("This case is on this computer. Select it under More to open the case."));
     if (page && changed && !location.hash) (document.getElementById("case-sentence") || main).focus({ preventScroll: true });
     if (location.hash.startsWith("#check-")) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "center" });
   } catch (error) {
@@ -924,32 +936,32 @@ function needText(item) {
   const detail = de[1] === null ? msgOf(item, "detail") : de[1] === "@reason" ? (REASONS_DE[item.args.reason_code] || item.detail) : fill(de[1]);
   return [fill(de[0]), detail];
 }
-// The desktop app hands each "queue" event of the core here and shows the system notifications in the words
-// the page gives back in its language (show_notifications); without an answer it uses the core's English.
-const NOTICE = { case_held: "Quarantine holds content from {source}", case_warned: "Quarantine warns about content from {source}" };
-if (APP) window.aqtQueue = (seq, body) => {
-  const cases = {};
-  for (const item of body.new || []) {
-    try { cases[item.id] = NOTICE[item.key] ? t(NOTICE[item.key], item.args) : needText(item)[0]; } catch (e) { /* the core's English */ }
-  }
-  const words = { cases, many: t("{n} new cases need you", { n: (body.new || []).length }), review: t("Review it in Agent Quality Toolkit"), show: t("Show the case") };
-  APP.invoke("show_notifications", { seq, words }).catch(() => {});
-  refresh().catch(() => {});
-};
-// ... and the tray menu's words, when the page starts and after each change of language (setLang).
-function trayWords() {
-  if (APP) APP.invoke("desktop_settings", { change: { menu: {
-    open: t("Show / hide AQT"), needs: t("Needs you ({n})"), on_top: t("Keep on top"), mode: t("Slim / Wide"), quit: t("Quit"),
-  } } }).catch(() => {});
+// The shell applies notification policy. The page refreshes the queue and signals attention in place.
+function desktopLanguage() {
+  if (APP) APP.invoke("desktop_settings", { change: { language: LANG } }).catch(() => {});
 }
-trayWords();
+if (APP) {
+  let queueRefresh = Promise.resolve();
+  window.aqtQueue = () => { queueRefresh = refresh().catch(() => {}); };
+  window.aqtBlink = () => queueRefresh.then(() => {
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      $("status-pill").querySelector(".led")?.animate([{ opacity: 1 }, { opacity: .2 }, { opacity: 1 }],
+        { duration: 420, iterations: 3 });
+    }
+  });
+  desktopLanguage();
+}
 // ... and whether the app has an update (updates): at start, and from the app when a check finds one.
 if (APP) {
   window.aqtUpdate = (status) => { S.update = status; renderMore(); };
   APP.invoke("updates").then(window.aqtUpdate, () => {});
 }
 // The page of a case: /case/<id> (the id is readable: "quarantine:Q7SEGGW", "plan:0:s01" ...).
-function casePath(item) { return `/case/${encodeURIComponent(item.id).replace(/%3A/gi, ":")}`; }
+function casePath(item) {
+  const session = item.key === "observation_interrupted" && item.id.slice("activity:".length);
+  if (session && SESSION_ID.test(session)) return `/activity/${session}`;
+  return `/case/${encodeURIComponent(item.id).replace(/%3A/gi, ":")}`;
+}
 // How long a case has been waiting ("waiting for 3 h"), or "" when its start is unknown.
 function sinceText(item) {
   const moment = item.since ? new Date(item.since) : null;
@@ -1087,12 +1099,20 @@ function drawHome(target) {
   if (focused) [...main.querySelectorAll("[data-id]")].find((el) => el.dataset.id === focused)?.focus({ preventScroll: true });
   shownKey = overviewKey(S.overview);
   S.homeShown = true;
+  overviewSeen();
+}
+
+function overviewSeen() {
+  if (!APP || !S.homeShown || location.pathname !== "/" || !document.hasFocus()
+      || document.visibilityState !== "visible") return;
+  const later = lanes(S.overview).later.map(({ item }) => [item.id, item.state || item.key || ""]);
+  if (later.length) APP.invoke("overview_seen", { machine: machineName(), later }).catch(() => {});
 }
 // What the Overview shows, as one string: a redraw only when it changed (ages count by the minute).
 function overviewKey(data) {
   if (!data) return "";
   const s = data.status || {};
-  return JSON.stringify([(data.needs || []).map((n) => [n.id, n.key, n.lane, n.severity, n.detail, n.args]), s.state, s.verifying,
+  return JSON.stringify([(data.needs || []).map((n) => [n.id, n.key, n.lane, n.state, n.severity, n.detail, n.args]), s.state, s.verifying,
     !!(s.writer && s.writer.running), s.check && s.check.checked_at, data.setup && data.setup.needed, data.project_count,
     S.sessions === null ? null : (S.sessions || []).map((x) => [x.id, x.state, x.counts]), Math.floor(Date.now() / 60000)]);
 }
@@ -1225,6 +1245,7 @@ function stopMark(kind) {
 const KIND_NAMES = { case_held: "Held page", case_held_tool: "Held tool result", case_warned: "Warned content",
   case_warned_tool: "Warned content", action_prepared: "Action waiting for approval", action_unknown: "Did this action run?",
   plan_approval: "Plan to approve", release: "Change ready to release", finish_unbound: "Finish does not match the change",
+  observation_interrupted: "Observation interrupted",
   plan_error: "Change cannot be shown", trail_missing: "No audit trail", trail_broken: "The log does not verify",
   trail_changed: "The log does not verify", trail_problems: "The log does not verify", writer_down: "Recording is paused",
   spooled: "Records waiting to be filed", alcoa_fail: "Evidence check failed", capa_candidates: "Possible deviations",
@@ -1239,7 +1260,7 @@ function kindName(item) {
 // What a case is about: the source of a page, the plan, the action, the subject, or how many.
 function subjectOf(item) {
   const a = (item && item.args) || {};
-  return String(a.source || a.plan || a.action || a.subject || (a.n !== undefined ? a.n : ""));
+  return String(a.source || a.plan || a.action || a.subject || a.project_name || (a.n !== undefined ? a.n : ""));
 }
 // An Overview row: the kind and the subject, then the case's own detail (or its title when it has none).
 function rowWords(item) {
@@ -1601,7 +1622,7 @@ const CASES = {
           if (data.ok) await checkAgain();
           else outcome.textContent = vis(recorderProblem(data));
         });
-        f.decide(t("What to do"), todo([retry, outcome]));
+        f.decide(t("What to do"), todo([retry]), outcome);
       } else {
         f.decide(t("What to do"), todo(down ? agentRow(prompt) : fixRow("spool", t("File them now")), againRow(() => checkAgain())));
         if (down) f.details(promptPart(prompt));
@@ -2850,7 +2871,8 @@ function appSettingRows(d, { keys, onChange }) {
   const fail = (error) => put(clear(out), h("div", { class: "result refused", text: String(error.message || error) }));
   const rows = [];
   const words = { autostart: [t("Start in the background at login"), null],
-    close_to_tray: [t("Keep running in the tray when the window is closed"), d.tray ? null : t("With this setting on, closing AQT minimises it when there is no tray icon.")] };
+    close_to_tray: [t("Keep running in the tray when the window is closed"), d.tray ? null : t("With this setting on, closing AQT minimises it when there is no tray icon.")],
+    later_digest: [t("Send a daily digest for unseen items"), t("AQT sends at most one digest a day, after 18:00 local time.")] };
   for (const key of keys.filter((k) => words[k])) {
     const input = h("input", { type: "checkbox", id: `app-${key}`, checked: !!d[key], disabled: !can });
     input.addEventListener("change", async () => {
@@ -2885,7 +2907,7 @@ async function appSection() {
   if (!APP) return null;
   let d;
   try { d = await desktopSettings(); } catch (error) { return section(t("This app"), errorBox(error), machinesPart()); }
-  return section(t("This app"), await updatePart(), appSettingRows(d, { keys: ["autostart", "close_to_tray", "aqt_command", "links"] }), machinesPart());
+  return section(t("This app"), await updatePart(), appSettingRows(d, { keys: ["autostart", "close_to_tray", "later_digest", "aqt_command", "links"] }), machinesPart());
 }
 // ---- updates of the app itself (updates), only in a build that has the updater's key: a newer version shows here
 // and as a dot at Settings. Agreeing downloads it and checks its signature; it installs when the app next starts.
@@ -3920,8 +3942,9 @@ async function start() {
   $("back").addEventListener("click", () => go(backTarget()));
   $("mark").addEventListener("click", (event) => { event.preventDefault(); go("/"); });
   // the list goes stale while the window is hidden: look again when it shows
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh().catch(() => {}); });
-  window.addEventListener("focus", () => refresh().catch(() => {}));
+  const refreshVisible = () => { if (document.visibilityState === "visible") refresh().then(overviewSeen, () => {}); };
+  document.addEventListener("visibilitychange", refreshVisible);
+  window.addEventListener("focus", refreshVisible);
   if (APP) {
     loadWindowState();
     try { window.__TAURI__.event.listen("window-state", (event) => { SHELL.state = event.payload; if ($("more").hidden) renderMore(); }); }

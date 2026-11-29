@@ -52,6 +52,7 @@ name = "aqt-desktop"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "gtk",
  "notify-rust",
  "serde",

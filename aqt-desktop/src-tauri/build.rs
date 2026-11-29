@@ -5,7 +5,7 @@ fn main() {
         "core_request",
         "save_file",
         "desktop_settings",
-        "show_notifications",
+        "overview_seen",
         "window_state",
         "set_window_mode",
         "set_keep_on_top",
