@@ -148,14 +148,14 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
             mounts.add(real_target, target, grant["mode"], "allowed_folder")
     mounts.add(source, secret_state, "write", "harness_state")
 
-    for root in DEV_TOOLS:
+    for root, name in DEV_TOOLS.items():
         path = home / root
         if path.is_dir():
             actual = path.resolve()
             safe_grant(actual, home)
-            mounts.add(actual, path, "read", "dev_tools")
+            mounts.add(actual, path, "read", "dev_tools", name=name)
             if path != actual:
-                mounts.add(actual, actual, "read", "dev_tools")
+                mounts.add(actual, actual, "read", "dev_tools", name=name)
 
     cache_root = platform.ensure_private_dir(state_dir() / "activity-downloads")
     for location, name in CACHE_PATHS.items():
@@ -204,11 +204,14 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
 
     if (project / ".git").is_file():
         git_dirs = _git(project, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
-        for directory in git_dirs:
-            path = Path(directory).resolve()
-            safe_grant(path, home)
-            if not any(path.is_relative_to(m.target) and m.code == "worktree_git" for m in mounts.entries.values()):
-                mounts.add(path, path, "write", "worktree_git")
+        if git_dirs:
+            common = Path(git_dirs[0])
+            repo = common.parent.name if common.name == ".git" else common.name.removesuffix(".git")
+            for directory in git_dirs:
+                path = Path(directory).resolve()
+                safe_grant(path, home)
+                if not any(path.is_relative_to(m.target) and m.code == "worktree_git" for m in mounts.entries.values()):
+                    mounts.add(path, path, "write", "worktree_git", repo=repo)
 
     env = {key: os.environ[key] for key in LOCAL_ENV if key in os.environ}
     has_author = True
@@ -219,7 +222,7 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
         else:
             has_author = False
     if has_author:
-        mounts.notes.append({"code": "git_author_passed"})
+        mounts.notes.append("git_author_passed")
     proxy = f"http://127.0.0.1:{PROXY_PORT}"
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         env[key] = env[key.lower()] = proxy
@@ -238,9 +241,9 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
         env["CODEX_HOME"] = str(secret_state)
     env["PATH"] = (f"{HOOK_BIN}:" if hook_port else "") + _paths(mounts)
     mounts.mask_sockets()
-    mounts.notes += [{"code": "local_sockets_inside"}, {"code": "no_ssh_or_git_login"},
+    mounts.notes += ["local_sockets_inside", "no_ssh_or_git_login",
                      {"code": "files_checked_every_n", "args": {"n": int(RUNNING_RESCAN)}},
-                     {"code": "cache_dependencies_checked_at_start_end"}]
+                     "cache_dependencies_checked_at_start_end"]
     settings = []
     for key, value in env.items():
         settings += ["--setenv", key, value]

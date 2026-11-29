@@ -16,15 +16,19 @@ from .config import replace_text
 
 SYSTEM_FOLDERS = ("/usr", "/etc", "/opt")
 SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
-DEV_TOOLS = (".local/bin", ".local/share/uv", ".cargo/bin", ".rustup", ".nvm")
+DEV_TOOLS = {".local/bin": "your own programs", ".local/share/uv": "uv", ".cargo/bin": "Rust", ".rustup": "Rust",
+             ".nvm": "Node (nvm)"}
 CACHE_PATHS = {".cache": "xdg", ".npm": "npm", ".cargo/registry": "cargo-registry", ".cargo/git": "cargo-git"}
-PRIVATE_HOME = (
-    ".ssh", ".gnupg", ".config", ".local/share/keyrings", ".local/share/kwalletd",
-    ".mozilla", ".pki", ".var/app/org.mozilla.firefox", ".var/app/org.chromium.Chromium",
-    "snap/firefox", "snap/chromium", ".aws", ".kube", ".docker", ".npmrc", ".netrc",
-    ".gitconfig", ".git-credentials", ".cargo/credentials", ".cargo/credentials.toml",
-    ".claude", ".claude.json", ".codex", ".local/share/claude", *CACHE_PATHS,
-)
+PRIVATE_HOME = {
+    "ssh_keys": (".ssh",),
+    "gpg_keys": (".gnupg",),
+    "keyring": (".local/share/keyrings", ".local/share/kwalletd"),
+    "browser_profile": (".mozilla", ".pki", ".config/chromium", ".config/google-chrome", ".var/app/org.mozilla.firefox",
+                        ".var/app/org.chromium.Chromium", "snap/firefox", "snap/chromium"),
+    "login_folder": (".aws", ".kube", ".docker", ".config/gh", ".npmrc", ".netrc", ".git-credentials",
+                     ".cargo/credentials", ".cargo/credentials.toml"),
+    "contains_secrets": (".config", ".gitconfig", ".claude", ".claude.json", ".codex", ".local/share/claude", *CACHE_PATHS),
+}
 WRITABLE_PLACES = {
     "project": "project", "worktree_git": "worktree_git", "harness_state": "harness",
     "aqt_cache": "cache", "box_home_tmp": "temp", "allowed_folder": "allowed",
@@ -46,25 +50,41 @@ def _overlaps(a: Path, b: Path) -> bool:
     return a.is_relative_to(b) or b.is_relative_to(a)
 
 
-def safe_grant(path: Path, home: Path, *, harness: str | None = None) -> None:
+def _grant_refusal(path: Path, home: Path, *, harness: str | None = None) -> str | None:
     from aqt_trail.config import load_config
 
-    private = [home / name for name in PRIVATE_HOME
-               if name != harness]
+    if path == home or path in home.parents:
+        return "home_folder"
+    contains_private = False
+    for reason, names in PRIVATE_HOME.items():
+        for name in names:
+            if name == harness:
+                continue
+            item = home / name
+            for target in (item, item.resolve()):
+                if path.is_relative_to(target):
+                    return reason
+                contains_private |= target.is_relative_to(path)
+    if contains_private or path == Path("/tmp"):
+        return "contains_secrets"
     trail = load_config()
     protected = [*(Path(p) for p in (*SYSTEM_FOLDERS, *SYSTEM_LINKS, "/dev", "/proc", "/sys", "/run")),
-                 state_dir(), platform.config_dir(), trail.state.absolute(), trail.socket_path.absolute(), *private]
+                 state_dir(), platform.config_dir(), trail.state.absolute(), trail.socket_path.absolute()]
     sink, _, location = os.environ.get("AQT_SINK", "").partition(":")
     if location and sink in ("file", "unix"):
         protected.append(Path(location).expanduser().absolute())
     for name in ("AQT_QUARANTINE_STATE", "AQT_QUARANTINE_CONFIG", "AQT_SIGNERS"):
         if location := os.environ.get(name):
             protected.append(Path(location).expanduser().absolute())
-    if path in home.parents or path == home or path == Path("/tmp"):
-        raise ActivityProblem("activity_grants", 400)
     for item in protected:
         if _overlaps(path, item) or _overlaps(path, item.resolve()):
-            raise ActivityProblem("activity_grants", 400)
+            return "contains_secrets"
+    return None
+
+
+def safe_grant(path: Path, home: Path, *, harness: str | None = None) -> None:
+    if _grant_refusal(path, home, harness=harness):
+        raise ActivityProblem("activity_grants", 400)
 
 
 def _grants_file() -> Path:
@@ -92,10 +112,18 @@ def set_grant(project: Path, value, mode, *, remove: bool = False) -> dict:
             raise ActivityProblem("activity_grant_input", 400)
         path = candidate.resolve()
         if not remove:
-            safe_grant(candidate, home)
-            safe_grant(path, home)
-            if path == project or not path.is_dir():
-                raise ActivityProblem("activity_grant_input", 400)
+            if reason := _grant_refusal(candidate, home) or _grant_refusal(path, home):
+                raise ActivityProblem(reason, 400)
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                raise ActivityProblem("not_found", 400) from None
+            except NotADirectoryError:
+                raise ActivityProblem("not_a_folder", 400) from None
+            if not stat.S_ISDIR(info.st_mode):
+                raise ActivityProblem("not_a_folder", 400)
+            if path.is_relative_to(project):
+                raise ActivityProblem("inside_project", 400)
     except (OSError, ValueError, RuntimeError):
         raise ActivityProblem("activity_grant_input", 400) from None
 
@@ -105,14 +133,23 @@ def set_grant(project: Path, value, mode, *, remove: bool = False) -> dict:
     try:
         platform.lock(fd)
         all_grants = _load()
-        grants = [row for row in all_grants.get(str(project), []) if row["path"] not in (str(candidate), str(path))]
-        if not remove:
-            grants.append({"path": str(path), "mode": mode})
+        current = all_grants.get(str(project), [])
+        grants = [row for row in current if row["path"] not in (str(candidate), str(path))]
+        if remove:
+            if len(grants) == len(current):
+                raise ActivityProblem("not_allowed", 404)
+            result = {"ok": True, "grants": grants}
+        else:
+            if len(grants) != len(current):
+                raise ActivityProblem("already_allowed", 400)
+            grant = {"path": str(path), "mode": mode}
+            grants.append(grant)
+            result = {"ok": True, "grant": grant, "grants": grants}
         all_grants[str(project)] = grants
         replace_text(file, json.dumps(all_grants, indent=2) + "\n")
     finally:
         os.close(fd)
-    return {"ok": True, "grants": grants}
+    return result
 
 
 @dataclass(frozen=True)
@@ -123,18 +160,21 @@ class Mount:
     code: str
     option: str
     by_user: bool = False
+    name: str | None = None
+    repo: str | None = None
 
 
 class Mounts:
     def __init__(self):
         self.entries: dict[Path, Mount] = {}
-        self.notes: list[dict] = []
+        self.notes: list[str | dict] = []
 
-    def add(self, source: Path | str | None, target: Path | str, mode: str, code: str, *, option=None) -> None:
+    def add(self, source: Path | str | None, target: Path | str, mode: str, code: str, *, option=None,
+            name: str | None = None, repo: str | None = None) -> None:
         dest = Path(target)
         self.entries[dest] = Mount(source, dest, mode, code,
                                    option or ("--bind" if mode.startswith("write") else "--ro-bind"),
-                                   code == "allowed_folder")
+                                   code == "allowed_folder", name=name, repo=repo)
 
     def mount_order(self) -> list[Mount]:
         return sorted(self.entries.values(), key=lambda mount: len(mount.target.parts))
@@ -152,11 +192,20 @@ class Mounts:
         return args
 
     def grants(self) -> list[dict]:
-        return [dict(mode=mount.mode, code=mount.code, path=str(mount.target), by_user=mount.by_user)
-                for mount in self.entries.values() if mount.code != "socket_masked"] + [
-                    {"mode": "network", "code": "web_via_recorder", "path": "", "by_user": False},
-                    {"mode": "hidden", "code": "everything_else", "path": "", "by_user": False},
-                ]
+        rows = []
+        for mount in self.entries.values():
+            if mount.code == "socket_masked":
+                continue
+            row = dict(mode=mount.mode, code=mount.code, path=str(mount.target), by_user=mount.by_user)
+            if mount.name:
+                row["name"] = mount.name
+            if mount.repo:
+                row["repo"] = mount.repo
+            rows.append(row)
+        return rows + [
+            {"mode": "network", "code": "web_via_recorder", "path": "", "by_user": False},
+            {"mode": "hidden", "code": "everything_else", "path": "", "by_user": False},
+        ]
 
     def roots(self) -> dict[str, FileRoot]:
         return {str(m.target): FileRoot(m.source, WRITABLE_PLACES[m.code], self.covered(m.target))

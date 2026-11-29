@@ -21,7 +21,6 @@ def _text(value, limit: int) -> str:
 @dataclass
 class ToolCall:
     seq: int
-    tool: str
     start: str | None
     end: str | None = None
     command: str | None = None
@@ -52,22 +51,29 @@ class ToolReports:
         if not isinstance(args, dict):
             args = {}
         now = stamp()
+        command = _text(args.get("command"), 16_384) if tool.casefold() == "bash" else None
+        path = None
+        if tool.casefold() in FILE_TOOLS:
+            file = _text(args.get("file_path") or args.get("notebook_path"), 4096)
+            if file:
+                cwd = _text(event.get("cwd"), 4096)
+                path = os.path.normpath(os.path.join(cwd, file))
+        # A report need not repeat edit text, file content, or the tool result.
+        description = excerpt(_text(args.get("description"), 200), 160)
+        summary = description or (Path(path).name if path else excerpt(command, 160)) or ""
         call = self.calls.get(call_id)
         if call is None:
-            command = _text(args.get("command"), 16_384) if tool.casefold() == "bash" else None
-            path = None
-            if tool.casefold() in FILE_TOOLS:
-                file = _text(args.get("file_path") or args.get("notebook_path"), 4096)
-                if file:
-                    cwd = _text(event.get("cwd"), 4096)
-                    path = os.path.normpath(os.path.join(cwd, file))
-            # A report need not repeat edit text, file content, or the tool result.
-            description = excerpt(_text(args.get("description"), 200), 160)
-            summary = description or (Path(path).name if path else excerpt(command, 160)) or ""
             seq = self.log.emit("tool", t=now, tool=tool, call_id=call_id, summary=summary, result=result)
-            call = self.calls[call_id] = ToolCall(seq, tool, now if start else None, command=command, path=path)
-        elif result is not None:
-            self.log.update(call.seq, result=result)
+            call = self.calls[call_id] = ToolCall(seq, now if start else None, command=command, path=path)
+        else:
+            fields = {"tool": tool}
+            if summary:
+                fields["summary"] = summary
+            if result is not None:
+                fields["result"] = result
+            self.log.update(call.seq, **fields)
+            call.command = command or call.command
+            call.path = path or call.path
         if result is not None:
             call.end = now
 

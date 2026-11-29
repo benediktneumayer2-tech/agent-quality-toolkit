@@ -44,6 +44,18 @@ MESSAGES = {
                         "Der Projektordner überschneidet sich mit Ordnern, die AQT außerhalb der Box hält."),
     "activity_grant_input": ("Choose an existing folder and how the agent may use it.",
                              "Wähle einen vorhandenen Ordner und wie der Agent ihn nutzen darf."),
+    "home_folder": ("Choose a folder inside your home folder.", "Wähle einen Ordner innerhalb deines Home-Ordners."),
+    "ssh_keys": ("This folder holds SSH keys.", "Dieser Ordner enthält SSH-Schlüssel."),
+    "gpg_keys": ("This folder holds GnuPG keys.", "Dieser Ordner enthält GnuPG-Schlüssel."),
+    "keyring": ("This folder holds a password store.", "Dieser Ordner enthält einen Passwortspeicher."),
+    "browser_profile": ("This folder holds a browser profile.", "Dieser Ordner enthält ein Browserprofil."),
+    "login_folder": ("This path holds service or registry logins.", "Dieser Pfad enthält Anmeldedaten für Dienste oder Paketquellen."),
+    "contains_secrets": ("This folder overlaps private or system files.", "Dieser Ordner überschneidet sich mit privaten Dateien oder Systemdateien."),
+    "not_found": ("This folder does not exist.", "Diesen Ordner gibt es nicht."),
+    "not_a_folder": ("Choose a folder.", "Wähle einen Ordner."),
+    "inside_project": ("The agent can already write inside the project.", "Der Agent kann bereits in den Projektordner schreiben."),
+    "already_allowed": ("This folder is already allowed.", "Dieser Ordner ist bereits freigegeben."),
+    "not_allowed": ("This folder is no longer allowed.", "Dieser Ordner ist nicht mehr freigegeben."),
     "activity_socket_scan": ("AQT could not check a folder for local sockets.",
                              "AQT konnte einen Ordner nicht auf lokale Sockets prüfen."),
     "activity_harness_choice": ("Choose Claude Code or Codex.", "Wähle Claude Code oder Codex."),
@@ -62,8 +74,12 @@ MESSAGES = {
                                "AQT konnte die Shell-Startdateien nicht aktualisieren."),
     "activity_stop_unreachable": ("AQT could not reach the session launcher.",
                                   "AQT konnte den Sitzungsstarter nicht erreichen."),
+    "activity_stop_outside": ("Stop this session in the terminal where it was started.",
+                              "Beende diese Sitzung in dem Terminal, in dem sie gestartet wurde."),
     "activity_start": ("AQT could not start the observed session.", "AQT konnte die beobachtete Sitzung nicht starten."),
 }
+
+COUNT_KEYS = (*COVERAGE, "tools", "unmatched", "runs_later")
 
 
 def words(code: str) -> dict:
@@ -180,11 +196,21 @@ class SessionLog:
 
     @staticmethod
     def counts(rows) -> dict:
-        counts = dict.fromkeys(COVERAGE, 0)
-        for row in rows.values():
-            key = row["source"] + "s"
-            if key in counts and not row.get("reverted"):
-                counts[key] += 1
+        counts = dict.fromkeys(COUNT_KEYS, 0)
+        tools = {}
+        pins = set()
+        for seq, row in rows.items():
+            if row.get("reverted"):
+                continue
+            source = row["source"]
+            if source == "tool":
+                call = row.get("call_id") or seq
+                tools[call] = row.get("unmatched", tools.get(call, False))
+            elif source + "s" in COVERAGE:
+                counts[source + "s"] += 1
+                if source == "file" and row.get("runs_later"):
+                    pins.add((row.get("root"), row["path"]))
+        counts.update(tools=len(tools), unmatched=sum(bool(flag) for flag in tools.values()), runs_later=len(pins))
         return counts
 
     def start(self, session: dict) -> str:
@@ -257,18 +283,22 @@ class SessionLog:
 
     def view(self) -> dict:
         session = self.metadata()
-        if session["state"] != "running":
-            return session
-        rows, digest = self.read()
-        session.update(counts=self.counts(rows), log_hash=digest)
-        # A read-only core can show the loss without repairing the journal.
-        if not self.launcher_alive():
-            current = self.metadata()
-            if current["state"] != "running":
-                return current
-            state, reason = interrupted(session)
-            session.update(state=state, ended=stamp(self.events.stat().st_mtime), end_reason=reason,
-                           coverage=dict.fromkeys(COVERAGE, "off"), observed="none" if state == "ended" else "partial")
+        if session["state"] == "running":
+            rows, digest = self.read()
+            session.update(counts=self.counts(rows), log_hash=digest)
+            # A read-only core can show the loss without repairing the journal.
+            if not self.launcher_alive():
+                current = self.metadata()
+                if current["state"] != "running":
+                    session = current
+                else:
+                    state, reason = interrupted(session)
+                    session.update(state=state, ended=stamp(self.events.stat().st_mtime), end_reason=reason,
+                                   coverage=dict.fromkeys(COVERAGE, "off"), observed="none" if state == "ended" else "partial")
+        if not all(key in session.get("counts", {}) for key in COUNT_KEYS):
+            session["counts"] = self.counts(self.read()[0])
+        if session.get("observed") == "none":
+            session["origin"] = "aqt"
         return session
 
     def page(self, query: dict) -> dict:
@@ -298,9 +328,9 @@ class OutsideSession:
     def __init__(self, sid: str, record: dict):
         hook = record["_hook"]
         self.session = {"id": sid, "project": hook["cwd"], "harness": "claude", "harness_version": hook["version"],
-                        "started": record["time"], "ended": None, "state": "ended", "observed": "none",
+                        "started": record["time"], "ended": None, "state": "ended", "observed": "none", "origin": "outside",
                         "coverage": dict.fromkeys(COVERAGE, "off"), "grants": [], "notes": [],
-                        "counts": dict.fromkeys(COVERAGE, 0), "log_hash": None, "end_reason": None}
+                        "log_hash": None, "end_reason": None}
         self.tools: dict[str, dict] = {}
 
     def add(self, record: dict) -> None:
@@ -316,7 +346,7 @@ class OutsideSession:
             row["result"] = "error" if hook["error"] or action == "hook.posttoolusefailure" else "ok"
 
     def view(self) -> dict:
-        return self.session.copy()
+        return {**self.session, "counts": SessionLog.counts(self.tools)}
 
     def page(self, query: dict) -> dict:
         return page_events(self.tools.values(), query)
@@ -403,8 +433,17 @@ class Sessions:
         return (SessionLog(path) for path in folder().glob("*")
                 if SESSION_ID.fullmatch(path.name) and (path / "session.json").is_file())
 
+    def _view(self, log: SessionLog | OutsideSession) -> dict:
+        session = log.view()
+        if session.get("origin") == "aqt" and (reported := self._outside().get(session["id"])):
+            session["counts"] = reported.view()["counts"]
+        return session
+
+    def view(self, session: str) -> dict:
+        return self._view(self.get(session))
+
     def list(self) -> list[dict]:
-        sessions = [log.view() for log in self._logs()]
+        sessions = [self._view(log) for log in self._logs()]
         sessions.extend(session.view() for sid, session in self._outside().items() if sid.startswith("outside-"))
         return sorted(sessions, key=lambda row: row["started"], reverse=True)
 
@@ -495,6 +534,8 @@ class Sessions:
 
     def stop(self, session: str) -> dict:
         log = self.get(session)
+        if isinstance(log, OutsideSession):
+            raise ActivityProblem("activity_stop_outside", 409)
         if log.view()["state"] == "running":
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:

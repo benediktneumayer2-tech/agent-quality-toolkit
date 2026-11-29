@@ -251,18 +251,20 @@ def test_project_grants_are_per_project_and_refuse_private_locations(env, monkey
     mode = Mode(True)
     core = Core(UiConfig(projects=[project, other]), mode, Guard(mode, environ={}, peer_lookup=lambda *_: ["desktop", "systemd"]))
     url = "/api/projects/grants"
-    for name in (".", ".ssh", ".gnupg", ".local/share/keyrings", ".mozilla", ".config/chromium",
-                 ".aws", ".kube", ".docker", ".config/gh", ".npmrc", ".netrc", ".cargo"):
+    for name, reason in {".": "home_folder", ".ssh": "ssh_keys", ".gnupg": "gpg_keys",
+                         ".local/share/keyrings": "keyring", ".mozilla": "browser_profile", ".config/chromium": "browser_profile",
+                         ".aws": "login_folder", ".kube": "login_folder", ".docker": "login_folder", ".config/gh": "login_folder",
+                         ".npmrc": "login_folder", ".netrc": "login_folder", ".cargo": "contains_secrets"}.items():
         denied = core.handle("POST", url, {}, {"project": str(project), "path": str(home / name), "mode": "read"})
-        assert denied.status == 400 and denied.body["reason_code"] == "activity_grants"
+        assert denied.status == 400 and denied.body["reason_code"] == reason and denied.body["reason_text"]
     with monkeypatch.context() as context:
         context.setenv("AQT_SINK", f"unix:{allowed / 'trail.sock'}")
         denied = core.handle("POST", url, {}, {"project": str(project), "path": str(allowed), "mode": "read"})
-        assert denied.status == 400 and denied.body["reason_code"] == "activity_grants"
+        assert denied.status == 400 and denied.body["reason_code"] == "contains_secrets"
     grant = {"path": str(allowed), "mode": "write"}
     assert core.handle("POST", url, {}, {"project": str(project), **grant}).body["grants"] == [grant]
-    assert core.handle("GET", url, {"project": str(project)}).body == {"grants": [grant]}
-    assert core.handle("GET", url, {"project": str(other)}).body == {"grants": []}
+    assert core.handle("GET", url, {"project": str(project)}).body == {"project": str(project.resolve()), "grants": [grant]}
+    assert core.handle("GET", url, {"project": str(other)}).body == {"project": str(other.resolve()), "grants": []}
     assert core.handle("POST", url + "/remove", {}, {"project": str(project), "path": str(allowed)}).body["grants"] == []
 
 
@@ -301,6 +303,7 @@ def test_tool_account_links_bash_and_edit_and_marks_missing_program(tmp_path, mo
     assert "DO_NOT_COPY_THIS" not in log.events.read_text()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the Activity session routes support Linux")
 def test_terminal_hook_projects_only_the_agent_account_and_a_later_item(trail):
     from aqt_evidence import open_sink
     from aqt_trail.importers import claude_hook, to_records
@@ -324,6 +327,7 @@ def test_terminal_hook_projects_only_the_agent_account_and_a_later_item(trail):
     assert not folder().exists()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the Activity session routes support Linux")
 def test_aqt_start_without_observation_uses_its_own_hook_lane(trail, monkeypatch):
     from io import BytesIO
     from types import SimpleNamespace
@@ -342,7 +346,9 @@ def test_aqt_start_without_observation_uses_its_own_hook_lane(trail, monkeypatch
     assert cmd_hook(None, trail) == 0
 
     core = Core(UiConfig(), Mode(False))
-    assert [s["id"] for s in core.handle("GET", "/api/sessions", {}).body["sessions"]] == [sid]
+    [session] = core.handle("GET", "/api/sessions", {}).body["sessions"]
+    assert session["id"] == sid and session["origin"] == "aqt" and session["counts"]["tools"] == 1
+    assert core.handle("GET", f"/api/sessions/{sid}", {}).body == session
     events = core.handle("GET", f"/api/sessions/{sid}/events", {}).body["events"]
     assert len(events) == 1 and events[0]["source"] == "tool" and events[0]["result"] == "ok"
 
@@ -361,7 +367,8 @@ def test_observe_every_start_backs_up_and_restores_shell_files(env, monkeypatch)
     mode = Mode(True)
     core = Core(UiConfig(), mode, Guard(mode, environ={}, peer_lookup=lambda *_: ["desktop", "systemd"]))
     route = "/api/settings/observe-every-start"
-    assert core.handle("GET", route, {}).body == {"on": False, "available": True}
+    assert core.handle("GET", route, {}).body == {"on": False, "harnesses": ["claude", "codex"],
+                                                   "folder": str(wrapper_dir()), "changed": []}
     assert core.handle("POST", route, {}, {"on": True}).body["on"]
     assert {entry.name for entry in wrapper_dir().iterdir()} == {"claude", "codex"}
     assert (wrapper_dir().parent / "shell-file-0.bak").read_bytes() == original

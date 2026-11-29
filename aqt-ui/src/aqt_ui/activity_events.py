@@ -9,7 +9,7 @@ import os
 import re
 import signal
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from difflib import unified_diff
 from pathlib import Path
@@ -90,6 +90,7 @@ class Process:
     group: int
     cwd: list[str]                  # shared when the kernel shares CLONE_FS
     hook: bool = False
+    chain: list[int] = field(default_factory=list)
 
 
 class Programs:
@@ -106,6 +107,7 @@ class Programs:
         self.root_pid: int | None = None
         self.root_exit: int | None = None
         self.harness_pid: int | None = None
+        self.harness_marked = False
         self.harness_ended: float | None = None
         self.kills: list[tuple[int, float]] = []
         self.inflight: dict[int, tuple[str, str]] = {}
@@ -199,14 +201,23 @@ class Programs:
         if match and (execution := _exec_arguments(match[1], match[2], proc.cwd[0])):
             exe, argv = execution
             self._end(pid, t, None)
-            proc.hook = _aqt_hook(exe, argv) or proc.hook
             tags = {}
+            if pid == self.harness_pid and not self.harness_marked:
+                tags["harness"] = self.harness_marked = True
             if proc.parent in self.exits and self.exits[proc.parent] <= float(t):
                 tags["background"] = True
+            if not proc.hook and _aqt_hook(exe, argv):
+                proc.hook = True
+                for seq in proc.chain:
+                    self.update(seq, aqt_hook=True)
+                proc.chain.clear()
             if proc.hook:
                 tags["aqt_hook"] = True
-            self.active[pid] = self.emit("program", t=stamp(float(t)), pid=pid, ppid=proc.parent, exe=exe,
-                                         argv=argv, cwd=proc.cwd[0], exit=None, ended=None, **tags)
+            seq = self.emit("program", t=stamp(float(t)), pid=pid, ppid=proc.parent, exe=exe,
+                            argv=argv, cwd=proc.cwd[0], exit=None, ended=None, **tags)
+            self.active[pid] = seq
+            if not proc.hook:
+                proc.chain.append(seq)
 
     @staticmethod
     def _exit(match) -> int | None:

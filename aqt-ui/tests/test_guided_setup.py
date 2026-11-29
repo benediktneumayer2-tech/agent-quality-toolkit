@@ -164,6 +164,7 @@ def test_box_probe_and_explicit_admin_fix_are_wired_without_running_pkexec(env, 
 
 def test_box_setup_reports_missing_strace(env, monkeypatch):
     core = core_for()
+    monkeypatch.setattr(box_setup.platform, "IS_LINUX", True)
     monkeypatch.setattr(box_setup, "box_path", lambda: "/usr/bin/bwrap")
     monkeypatch.setattr(box_setup, "strace_path", lambda: None)
     status = get(core, "/api/setup/box")

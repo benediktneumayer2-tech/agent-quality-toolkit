@@ -930,7 +930,8 @@ async function route(keepInspector) {
 const SEVERITY_KIND = { critical: "fail", high: "warn", medium: "info", low: "neutral" };
 // Title and detail of a "Needs you" entry in the chosen language (English comes from the server).
 function needText(item) {
-  const entry = LANG === "de" && NEEDS[item.key];
+  const key = item.key === "session_unobserved" && item.origin === "aqt" ? "session_unobserved_aqt" : item.key;
+  const entry = LANG === "de" && NEEDS[key];
   const de = typeof entry === "function" ? entry(item.args || {}) : entry;
   if (!de) return [item.title, msgOf(item, "detail")];
   // Only enumerated words are translated (ALCOA++ attributes, validate kinds and triggers); ids, sources and
@@ -3730,17 +3731,17 @@ async function renderWelcome(main) {
       body: [connected, W.box && W.box.fixed ? h("p", { class: "fr-done-line" }, stateMark("finished"), h("span", { text: t("Helper installed. AQT can watch your agent now.") })) : null,
         command,
         h("div", { class: "screen au-screen fr-grants" }, h("p", { class: "legend", text: t("What Claude Code may do there") }),
-          h("dl", {}, grant("pencil", t("Write"), t("This project folder, its own settings and temporary files.")),
-            grant("eye", t("Read"), t("The system's programs and Claude Code's own installation.")),
-            grant("lock", t("Cannot see"), t("Your other folders, SSH keys, passwords, browser data and the desktop.")),
+          h("dl", {}, grant("pencil", t("Write"), t("This project and its linked Git data, Claude Code's own state, a download cache and temporary files.")),
+            grant("eye", t("Read"), t("System programs, Claude Code, AQT's recorder and installed developer tools.")),
+            grant("lock", t("Cannot see"), t("The rest of your home folder, SSH keys, passwords, browser data and local services.")),
             grant("world", t("Reach"), t("The internet, only through AQT. AQT notes every connection.")))),
         restart, codex, out],
       does: t("Records every program, connection and file change of the session. You find them under Activity."),
       key: frKey(t("Start Claude Code"), () => start(true), "player-play"),
       after: frQuiet(t("Start it later"), async () => { if (await markStep("project")) await advance(); }),
       details: [h("p", { class: "small muted break", text: t("Project folder: {path}", { path: W.project }) }),
-        h("p", { class: "small muted break", text: t("Writable: the project folder, ~/.claude and a scratch folder mounted as /tmp. Read-only: /usr, /etc, /opt and Claude Code's installation. Hidden: ~/.ssh, ~/.gnupg, keyrings, browser profiles, the session bus and the Docker socket.") }),
-        h("p", { class: "small muted break", text: t("The box is bubblewrap (bwrap) without network; connections go through AQT's proxy, programs are traced with strace.") })] });
+        h("p", { class: "small muted break", text: t("The box gives Claude Code write access to the project, linked Git worktree data, its own state, a download cache kept between observed sessions, and a temporary home and /tmp. It gives read access to /usr, /etc, /opt, Claude Code's installation, AQT's recorder and developer tools such as uv, Node and Rust. Extra folders use the access you chose for the project. The rest of your home folder, SSH and GnuPG keys, password stores, browser profiles, the desktop session and the Docker socket stay hidden.") }),
+        h("p", { class: "small muted break", text: t("The box uses bubblewrap (bwrap) and a private network. AQT's proxy records web connections and strace records programs.") })] });
   }
   function startedScreen() {
     const observed = !W.session || W.session.observed;
@@ -4037,7 +4038,7 @@ async function renderSession(main) {
   const session = await api(sessionApi(id));
   if (token !== ACT.token) return;
   if (!ACT.loaded) await loadEvents(token, 0);
-  else if (ACT.session?.log_hash !== session.log_hash) await reloadEvents(token);
+  else if (ACT.session?.log_hash !== session.log_hash || session.observed === "none") await reloadEvents(token);
   if (token !== ACT.token) return;
   ACT.session = session;
   await loadPins(token).catch(() => { ACT.pins = []; });
@@ -4098,8 +4099,14 @@ async function refreshSession(token) {
   const before = ACT.session;
   const session = await api(sessionApi(ACT.id));
   if (token !== ACT.token) return;
-  const journalChanged = before.log_hash !== session.log_hash;
+  let journalChanged = before.log_hash !== session.log_hash;
   if (journalChanged) await reloadEvents(token);
+  else if (session.observed === "none") {
+    // The agent's account comes from the trail. Its updates do not change the session journal hash.
+    const previous = ACT.events;
+    await reloadEvents(token);
+    journalChanged = JSON.stringify(previous) !== JSON.stringify(ACT.events);
+  }
   if (token !== ACT.token) return;
   ACT.session = session;
   if (journalChanged) await loadPins(token).catch(() => null);

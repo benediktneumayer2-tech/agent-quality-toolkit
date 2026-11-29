@@ -292,7 +292,8 @@ def test_observe_every_start_switches_and_says_what_it_changed():
     mock = MockSessions(NOW)
     assert mock.handle("GET", "/api/settings/observe-every-start")[1]["on"] is False
     status, body = mock.handle("POST", "/api/settings/observe-every-start", {}, {"on": True})
-    assert status == 200 and body["on"] and body["changed"] and body["harnesses"] == ["claude", "codex"]
+    assert status == 200 and body["on"] and body["changed"] and body["folder"]
+    assert mock.handle("GET", "/api/settings/observe-every-start")[1]["harnesses"] == ["claude", "codex"]
     assert mock.handle("POST", "/api/settings/observe-every-start", {}, {"on": False})[1]["changed"] == []
 
 

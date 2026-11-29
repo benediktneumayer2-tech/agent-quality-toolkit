@@ -34,7 +34,11 @@ def _shell() -> str:
 
 
 def observe_status() -> dict:
-    return {"on": _manifest().is_file(), "available": platform.IS_LINUX and _shell() in ("bash", "zsh", "fish")}
+    try:
+        changed = [step["path"] for step in json.loads(_manifest().read_bytes())["files"]]
+    except FileNotFoundError:
+        changed = []
+    return {"on": bool(changed), "harnesses": list(HARNESSES), "folder": str(wrapper_dir()), "changed": changed}
 
 
 def launcher() -> list[str]:
@@ -136,7 +140,7 @@ def set_observe(body: dict) -> dict:
     on = body.get("on")
     if not isinstance(on, bool):
         raise ActivityProblem("activity_observe_input", 400)
-    if on and not observe_status()["available"]:
+    if on and (not platform.IS_LINUX or _shell() not in ("bash", "zsh", "fish")):
         raise ActivityProblem("activity_observe_shell", 501)
     manifest = _manifest()
     platform.ensure_private_dir(manifest.parent)
@@ -147,11 +151,12 @@ def set_observe(body: dict) -> dict:
             _enable(manifest)
         if not on and manifest.is_file():
             _restore(manifest)
+        status = observe_status()
     except OSError:
         raise ActivityProblem("activity_observe_write") from None
     finally:
         os.close(fd)
-    return {"ok": True, **observe_status()}
+    return {"ok": True, "on": status["on"], "folder": status["folder"], "changed": status["changed"]}
 
 
 def without_wrappers(path: str) -> str:

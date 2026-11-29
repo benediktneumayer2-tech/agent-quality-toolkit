@@ -447,7 +447,7 @@ class MockSessions:
                 return 403, {"ok": False, "reason_code": "read_only", "message": "refused: this window is read-only"}
             on = bool((body or {}).get("on"))
             self.observe.update(on=on, changed=[f"{HOME}/.profile", f"{HOME}/.bashrc"] if on else [])
-            return 200, {"ok": True, **copy.deepcopy(self.observe)}
+            return 200, {"ok": True, **{key: copy.deepcopy(self.observe[key]) for key in ("on", "folder", "changed")}}
         return 200, copy.deepcopy(self.observe)
 
     def find(self, sid):

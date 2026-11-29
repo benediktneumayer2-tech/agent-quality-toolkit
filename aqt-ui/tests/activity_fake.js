@@ -58,7 +58,7 @@
       if (method === "POST") {
         D.observe.on = !!body.on;
         D.observe.changed = D.observe.on ? ["/home/you/.profile", "/home/you/.bashrc"] : [];
-        return ok({ ok: true, ...copy(D.observe) });
+        return ok({ ok: true, on: D.observe.on, folder: D.observe.folder, changed: copy(D.observe.changed) });
       }
       return ok(copy(D.observe));
     }

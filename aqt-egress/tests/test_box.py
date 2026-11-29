@@ -555,3 +555,201 @@ for i in $(seq 200); do /bin/true; done
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=5)
+
+
+def test_activity_a2_real_core(env, monkeypatch, trail):
+    """Drive the Activity screens' routes with the real launcher, tracer and hook relay."""
+    from aqt_evidence import open_sink
+    from aqt_trail.importers import claude_hook, to_records
+
+    root = Path(__file__).resolve().parents[2]
+    sources = [root / package / "src" for package in ("aqt-ui", "aqt-cli")]
+    for source in sources:
+        monkeypatch.syspath_prepend(str(source))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([*map(str, sources), os.environ.get("PYTHONPATH", "")]))
+    monkeypatch.setenv("SHELL", "/bin/bash")
+
+    from aqt_ui import activity
+    from aqt_ui.activity_wrappers import wrapper_dir
+    from aqt_ui.box_setup import box_status
+    from aqt_ui.config import UiConfig
+    from aqt_ui.core import Core, serve
+    from aqt_ui.guard import Guard, Mode
+
+    repo, project = env / "repo", env / "project"
+    repo.mkdir()
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "Initial"],
+                 ["worktree", "add", "-q", "--detach", str(project)]):
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=you@example.invalid",
+                        "-c", "commit.gpgsign=false", *args], cwd=repo, check=True, capture_output=True)
+    (project / "src").mkdir()
+    (project / "src" / "app.py").write_text("before\n")
+    allowed, invoices = env / "data", env / "invoices"
+    allowed.mkdir()
+    invoices.mkdir()
+    home = Path.home()
+    harness = home / ".local" / "bin" / "claude"
+    harness.parent.mkdir(parents=True)
+    (home / ".local" / "share" / "uv").mkdir(parents=True)
+    mode = Mode(True)
+    core = Core(UiConfig(projects=[project]), mode, Guard(mode, environ={}, peer_lookup=lambda *_: ["desktop", "systemd"]))
+
+    def api(method, route, *, query=None, body=None, status=200):
+        response = core.handle(method, route, query or {}, body)
+        assert response.status == status, (route, response.status, response.body)
+        return response.body
+
+    grants = "/api/projects/grants"
+    remove = grants + "/remove"
+    query = {"project": str(project)}
+    grant = {"path": str(allowed), "mode": "read"}
+    assert api("GET", grants, query=query) == {**query, "grants": []}
+    assert api("POST", grants, body={**query, **grant}) == {"ok": True, "grant": grant, "grants": [grant]}
+    assert api("GET", grants, query=query) == {**query, "grants": [grant]}
+    for path, reason in ((home, "home_folder"), (home / ".ssh", "ssh_keys"), (home / ".gnupg", "gpg_keys"),
+                         (home / ".local/share/keyrings", "keyring"), (home / ".config/chromium", "browser_profile"),
+                         (home / ".config/gh", "login_folder"), (home / ".config", "contains_secrets"),
+                         (env / "missing", "not_found"), (project / "src/app.py", "not_a_folder"),
+                         (project / "src", "inside_project"), (allowed, "already_allowed")):
+        refused = api("POST", grants, body={**query, "path": str(path), "mode": "read"}, status=400)
+        assert refused["reason_code"] == reason and refused["reason_text"]
+    assert api("POST", remove, body={**query, "path": str(allowed)}) == {"ok": True, "grants": []}
+    assert api("POST", remove, body={**query, "path": str(allowed)}, status=404)["reason_code"] == "not_allowed"
+    assert "reason_code" not in api("GET", grants + "/missing", query=query, status=404)
+    api("POST", grants, body={**query, **grant})
+
+    setting = "/api/settings/observe-every-start"
+    wrappers = {"folder": str(wrapper_dir())}
+    off = {"on": False, **wrappers, "changed": []}
+    assert api("GET", setting) == {**off, "harnesses": ["claude", "codex"]}
+    on = api("POST", setting, body={"on": True})
+    assert on == {"ok": True, "on": True, **wrappers, "changed": [str(home / ".bashrc"), str(home / ".profile")]}
+    assert api("GET", setting) == {**{key: on[key] for key in off}, "harnesses": ["claude", "codex"]}
+    assert api("POST", setting, body={"on": False}) == {"ok": True, **off}
+
+    def headless(args, cwd):
+        with (env / "activity-terminal.txt").open("wb") as output:
+            child = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+        children.append(child)
+        return child
+
+    def start(observe):
+        children.clear()
+        try:
+            sid = api("POST", "/api/sessions", body={**query, "harness": "claude", "observe": observe})["id"]
+            [child] = children
+            assert child.wait(timeout=20) == 0, (env / "activity-terminal.txt").read_text(errors="replace")
+            return sid
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+
+    def row(sid):
+        return api("GET", f"/api/sessions/{sid}")
+
+    def events(sid, source=None):
+        return api("GET", f"/api/sessions/{sid}/events", query={"source": source} if source else {})["events"]
+
+    children = []
+    monkeypatch.setattr(activity, "launch_terminal", headless)
+    harness.write_text("#!/bin/sh\nexit 0\n")
+    harness.chmod(0o700)
+    owned = start(False)
+    for name in ("SessionStart", "PreToolUse", "PostToolUse", "SessionEnd"):
+        raw = json.dumps({"hook_event_name": name, "session_id": "terminal-session", "cwd": str(project),
+                          "tool_name": "Bash", "tool_use_id": "terminal-step"}).encode()
+        for record in to_records(claude_hook(raw, excerpt_chars=0))[0]:
+            open_sink().append(record)
+    listed = {item["origin"]: item for item in api("GET", "/api/sessions")["sessions"]}
+    outside = listed["outside"]["id"]
+    assert listed["aqt"]["id"] == owned and set(listed) == {"aqt", "outside"}
+    overview = {item["id"]: item for item in api("GET", "/api/overview")["needs"]}
+    for sid, origin, tools in ((owned, "aqt", 0), (outside, "outside", 1)):
+        detail = row(sid)
+        assert detail == listed[origin] and detail["observed"] == "none" and detail["origin"] == origin
+        assert detail["counts"] == {"programs": 0, "connections": 0, "files": 0, "tools": tools, "unmatched": 0, "runs_later": 0}
+        one = overview[f"activity:{sid}"]
+        assert (one["key"], one["lane"], one["since"]) == ("session_unobserved", "later", detail["started"])
+        assert one["args"] == {"agent": "Claude Code", "project_name": project.name, "session": sid}
+    assert [(event["source"], event["call_id"], event["result"]) for event in events(outside)] == [
+        ("tool", "terminal-step", "ok")]
+    assert api("POST", f"/api/sessions/{outside}/stop", body={}, status=409)["reason_code"] == "activity_stop_outside"
+
+    box = box_status()
+    if not box["available"]:
+        pytest.skip(f"observed sessions unavailable ({box['reason_code']}): {box.get('details') or box.get('message', '')}")
+    harness.write_text(r"""#!/bin/sh
+set -eu
+if [ "${1:-}" = "--version" ]; then echo "Claude Code 2.1.332"; exit 0; fi
+report() {
+    printf '%s\n' "$1" | /bin/sh -c 'exec "$@"' hook /run/aqt-activity/bin/aqt-trail hook claude-code
+}
+report '{"hook_event_name":"PreToolUse","tool_use_id":"bash","tool_name":"Bash","tool_input":{"command":"exec git status --short","description":"Checking Git"}}'
+/bin/bash -c 'exec git status --short'
+report '{"hook_event_name":"PostToolUse","tool_use_id":"bash","tool_name":"Bash","tool_input":{"description":"git status --short"}}'
+report '{"hook_event_name":"PreToolUse","tool_use_id":"edit","tool_name":"Edit","cwd":"'"$PWD"'","tool_input":{"file_path":"src/app.py"}}'
+printf 'after\n' > src/app.py
+report '{"hook_event_name":"PostToolUse","tool_use_id":"edit","tool_name":"Edit"}'
+report '{"hook_event_name":"PreToolUse","tool_use_id":"missing","tool_name":"Bash","tool_input":{"command":"echo never ran"}}'
+report '{"hook_event_name":"PostToolUseFailure","tool_use_id":"missing","tool_name":"Bash"}'
+mkdir -p .claude
+printf '{}\n' > .claude/settings.json
+printf '{}\n' > .mcp.json
+""")
+    observed = start(True)
+    detail = row(observed)
+    assert detail["observed"] in ("full", "partial") and detail["state"] == "ended"
+    assert detail["counts"] == next(item["counts"] for item in api("GET", "/api/sessions")["sessions"] if item["id"] == observed)
+    assert detail["counts"]["tools"] == 3 and detail["counts"]["unmatched"] == 1 and detail["counts"]["runs_later"] == 2
+    assert {item["repo"] for item in detail["grants"] if item["code"] == "worktree_git"} == {repo.name}
+    assert {item["name"] for item in detail["grants"] if item["code"] == "dev_tools"} == {"uv", "your own programs"}
+    assert {**grant, "code": "allowed_folder", "by_user": True} in detail["grants"]
+    assert "local_sockets_inside" in detail["notes"]
+    assert any(isinstance(note, dict) and note["code"] == "files_checked_every_n" and note["args"]["n"] > 0
+               for note in detail["notes"])
+    programs = events(observed, "program")
+    [own_program] = [event for event in programs if event.get("harness")]
+    assert own_program["exe"] == str(harness)
+    bash = [event for event in programs if event.get("tool_call") == "bash"]
+    assert [Path(event["exe"]).name for event in bash] == ["bash", "git"]
+    assert bash[0]["pid"] == bash[1]["pid"] and [event["exit"] for event in bash] == [None, 0]
+    hook_pids = {event["pid"] for event in programs if event["exe"] == "/run/aqt-activity/bin/aqt-trail"}
+    assert len(hook_pids) == 6
+    for pid in hook_pids:
+        chain = [event for event in programs if event["pid"] == pid]
+        assert chain[0]["exe"] == "/bin/sh" and all(event["aqt_hook"] and event["exit"] is None for event in chain[:-1])
+        assert chain[-1]["aqt_hook"] and chain[-1]["exit"] == 0
+    tools = {event["call_id"]: event for event in events(observed, "tool")}
+    assert (tools["bash"]["tool"], tools["bash"]["summary"], tools["bash"]["result"]) == ("Bash", "git status --short", "ok")
+    assert tools["edit"]["summary"] == "app.py" and tools["edit"]["result"] == "ok"
+    assert tools["missing"]["unmatched"] and tools["missing"]["result"] == "error"
+    files = events(observed, "file")
+    assert [(event["path"], event["place"]) for event in files if event.get("runs_later")] == [
+        (".claude/settings.json", "project"), (".mcp.json", "project")]
+    assert any(event["path"] == "src/app.py" and event["tool_call"] == "edit" for event in files)
+
+    if os.environ.get("AQT_TEST_WEBKIT_REAL") == "1":
+        scenario = env / "webkit.json"
+        scenario.write_text(json.dumps({"observed": observed, "outside": outside, "tools": len(tools),
+                                        "outsideTools": 1, "hooks": len(hook_pids), "grants": 1,
+                                        "denied": str(home / ".gnupg"), "allowed": str(invoices)}))
+        runner = ["xvfb-run", "-a", "-s", "-screen 0 1024x768x24 -nolisten tcp", "dbus-run-session", "--",
+                  "/usr/bin/python3", str(root / "aqt-ui/tests/activity_webkit.py"), "--core", str(scenario)]
+        browser_env = dict(os.environ, GDK_BACKEND="x11", LC_ALL="C", WEBKIT_DISABLE_DMABUF_RENDERER="1",
+                           LIBGL_ALWAYS_SOFTWARE="1", PYTHONPATH="")
+        with tempfile.TemporaryFile() as diagnostic, subprocess.Popen(
+                runner, env=browser_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostic) as browser:
+            def requests():
+                # xvfb-run combines stdout and stderr. Forward only the bridge's requests.
+                for line in browser.stdout:
+                    if line.startswith(b"request "):
+                        yield line.removeprefix(b"request ")
+                    else:
+                        diagnostic.write(line)
+
+            assert serve(core, requests(), browser.stdin) == 0
+            code = browser.wait(timeout=10)
+            diagnostic.seek(0)
+            assert code == 0, diagnostic.read().decode("utf-8", "replace")

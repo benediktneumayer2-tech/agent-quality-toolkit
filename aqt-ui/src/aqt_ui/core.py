@@ -211,7 +211,9 @@ class Core:
         try:
             response = self._route(request)
         except ActivityProblem as error:
-            response = Response(error.status, {"ok": False, "reason_code": error.code, **activity_words(error.code)})
+            fields = {"reason_text": str(error)} if request.path.rstrip("/") in (
+                "/api/projects/grants", "/api/projects/grants/remove") else {}
+            response = Response(error.status, {"ok": False, "reason_code": error.code, **fields, **activity_words(error.code)})
         except ViewProblem as error:
             response = problem(error.status, str(error),
                                **({"install": error.install} if isinstance(error, NotInstalled) else {}),
@@ -244,7 +246,7 @@ class Core:
             return Response(200, {"sessions": self.activity.list()})
         if req.method == "GET" and len(parts) in (2, 3) and parts[0] == "sessions":
             if len(parts) == 2:
-                return Response(200, self.activity.get(parts[1]).view())
+                return Response(200, self.activity.view(parts[1]))
             if parts[2] == "events":
                 return Response(200, self.activity.page(parts[1], query))
         if route == ("POST", "sessions"):
@@ -428,7 +430,7 @@ class Core:
             from .activity_grants import connected_project, project_grants
             self.reload_config()
             project = connected_project(query.get("project"), self.config.projects)
-            return Response(200, {"grants": project_grants(project)})
+            return Response(200, {"project": str(project), "grants": project_grants(project)})
         if route in (("POST", "projects", "grants"), ("POST", "projects", "grants", "remove")):
             from .activity_grants import connected_project, set_grant
 
