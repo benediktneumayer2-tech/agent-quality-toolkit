@@ -24,9 +24,10 @@ from aqt_evidence import platform, read_jsonl
 from aqt_egress.box import available
 
 OK, WHY = available()
-pytestmark = pytest.mark.skipif(not OK or not platform.IS_LINUX,
-                                reason=f"box tests need bubblewrap with user namespaces (macOS: test_box_macos.py): {WHY}")
+pytestmark = pytest.mark.skipif(not platform.IS_LINUX, reason="Linux box tests (macOS: test_box_macos.py)")
 NEEDS = [tool for tool in ("curl", "python3") if not shutil.which(tool)]
+needs_egress_box = pytest.mark.skipif(not OK or bool(NEEDS),
+                                     reason=WHY if not OK else f"needs {', '.join(NEEDS)} in the box")
 
 SCRIPT = r"""
 set -u
@@ -126,7 +127,7 @@ def trail(env):
     writer.wait(10)
 
 
-@pytest.mark.skipif(bool(NEEDS), reason=f"needs {', '.join(NEEDS)} in the box")
+@needs_egress_box
 def test_box_records_attribute_verify_and_hold_against_escapes(env, upstream, trail):
     (env / ".aqt").mkdir()
     (env / ".aqt" / "egress.toml").write_text("require = true\n")
@@ -197,7 +198,7 @@ def test_box_records_attribute_verify_and_hold_against_escapes(env, upstream, tr
     assert verify.returncode == 0 and verify.stdout.startswith("intact"), verify.stdout + verify.stderr
 
 
-@pytest.mark.skipif(bool(NEEDS), reason=f"needs {', '.join(NEEDS)} in the box")
+@needs_egress_box
 def test_box_exit_code_and_report(env, upstream, capsys):
     done, _ = run_box(env, upstream, script="curl -sS -o /dev/null https://upstream.test/report; exit 3")
     assert done.returncode == 3, done.stderr
@@ -223,7 +224,7 @@ test -w /tmp && echo tmp=writable
 """
 
 
-@pytest.mark.skipif(bool(NEEDS), reason=f"needs {', '.join(NEEDS)} in the box")
+@needs_egress_box
 def test_box_local_endpoint_loopback_boundary_private_tmp_and_session(env, upstream):
     marker = Path(tempfile.mkstemp(prefix="aqt-egress-marker-", dir="/tmp" if os.name == "posix" else None)[1])
     try:
@@ -254,7 +255,7 @@ def test_box_local_endpoint_loopback_boundary_private_tmp_and_session(env, upstr
     assert results["agent_session"] == started["session"]
 
 
-@pytest.mark.skipif(bool(NEEDS), reason=f"needs {', '.join(NEEDS)} in the box")
+@needs_egress_box
 def test_x2_04_records_wait_in_a_private_spool_and_are_drained(env, upstream):
     subprocess.run([sys.executable, "-m", "aqt_trail.cli", "init"], check=True, capture_output=True, timeout=60)
     done, results = run_box(env, upstream, script="curl -sS -o /dev/null https://upstream.test/spooled; "
@@ -286,7 +287,7 @@ def test_x2_04_records_wait_in_a_private_spool_and_are_drained(env, upstream):
         writer.wait(10)
 
 
-@pytest.mark.skipif(bool(NEEDS), reason=f"needs {', '.join(NEEDS)} in the box")
+@needs_egress_box
 def test_x2_13_a_failure_before_release_ends_the_box(env, monkeypatch):
     from aqt_egress import run as run_module
     from aqt_egress.settings import Settings
@@ -303,7 +304,7 @@ def test_x2_13_a_failure_before_release_ends_the_box(env, monkeypatch):
     assert left.stdout.strip() == ""
 
 
-@pytest.mark.skipif(bool(NEEDS), reason=f"needs {', '.join(NEEDS)} in the box")
+@needs_egress_box
 def test_launcher_killed_before_release_never_starts_the_command(env):
     marker = env / "gate.marker"
     script = (
@@ -331,29 +332,28 @@ def test_launcher_killed_before_release_never_starts_the_command(env):
     assert left.stdout.strip() == ""
 
 
+def require_activity_box():
+    from aqt_ui.box_setup import box_status
+
+    status = box_status()
+    if not status["available"]:
+        details = status.get("details") or status.get("message") or "no probe details"
+        pytest.skip(f"observed sessions unavailable ({status['reason_code']}): {details}")
+
+
 @pytest.mark.skipif(bool(NEEDS), reason=f"needs {', '.join(NEEDS)} in the box")
 @pytest.mark.parametrize("finish", ["normal", "stop", "tracer", "launcher", "reopen"])
 def test_activity_linux_session(env, monkeypatch, trail, finish):
     """The normal API launch path, with only the system-terminal process stubbed."""
-    from aqt_egress.netns import system_tool
-
-    strace = system_tool("strace")
-    if not strace:
-        pytest.skip("observed sessions need system strace")
-    probe = subprocess.run([strace, "-f", "--seccomp-bpf", "--kill-on-exit", "-o", os.devnull, "--",
-                            system_tool("bwrap"), "--unshare-user", "--unshare-pid", "--unshare-net",
-                            "--ro-bind", "/", "/", "--", "/bin/true"], capture_output=True, text=True, timeout=10)
-    if probe.returncode:
-        pytest.skip(f"bubblewrap under strace is unavailable: {probe.stderr.strip()}")
     ui_src = Path(__file__).resolve().parents[2] / "aqt-ui" / "src"
     monkeypatch.syspath_prepend(str(ui_src))
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(ui_src), os.environ.get("PYTHONPATH")))))
     from aqt_ui import activity
-    from aqt_ui.box_setup import box_status
     from aqt_ui.config import UiConfig
     from aqt_ui.core import Core, serve
     from aqt_ui.guard import Guard, Mode
 
+    require_activity_box()
     project = env / "project"
     project.mkdir()
     home = Path.home()
@@ -490,7 +490,7 @@ for i in $(seq 200); do /bin/true; done
     monkeypatch.setattr(activity, "launch_terminal", headless)
     try:
         started = core.handle("POST", "/api/sessions", {}, {"project": str(project), "harness": "claude"})
-        assert started.status == 200, (started.body, box_status(), terminal_output())
+        assert started.status == 200, (started.body, terminal_output())
         session = started.body["id"]
         base = f"/api/sessions/{session}"
         subprocess.run(["/bin/echo", "aqt-activity-outside-probe"], stdout=subprocess.DEVNULL, check=True)
@@ -571,7 +571,6 @@ def test_activity_a2_real_core(env, monkeypatch, trail):
 
     from aqt_ui import activity
     from aqt_ui.activity_wrappers import wrapper_dir
-    from aqt_ui.box_setup import box_status
     from aqt_ui.config import UiConfig
     from aqt_ui.core import Core, serve
     from aqt_ui.guard import Guard, Mode
@@ -677,9 +676,7 @@ def test_activity_a2_real_core(env, monkeypatch, trail):
         ("tool", "terminal-step", "ok")]
     assert api("POST", f"/api/sessions/{outside}/stop", body={}, status=409)["reason_code"] == "activity_stop_outside"
 
-    box = box_status()
-    if not box["available"]:
-        pytest.skip(f"observed sessions unavailable ({box['reason_code']}): {box.get('details') or box.get('message', '')}")
+    require_activity_box()
     harness.write_text(r"""#!/bin/sh
 set -eu
 if [ "${1:-}" = "--version" ]; then echo "Claude Code 2.1.332"; exit 0; fi
