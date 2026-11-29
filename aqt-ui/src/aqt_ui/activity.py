@@ -1,0 +1,421 @@
+"""Observed-session API, launcher supervision, and the local activity journal."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import uuid
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+from aqt_evidence import actor, new_record, open_sink, platform, state_dir
+
+from .activity_events import stamp
+from .views import ViewProblem
+
+SOURCES = ("program", "connection", "file", "session")
+COVERAGE = {"programs": "all", "connections": "all", "files": "sampled"}
+SESSION_ID = re.compile(r"s-\d{8}-\d{6}-[0-9a-f]{12}")
+ACTOR = actor("service", "service:aqt-activity")
+
+MESSAGES = {
+    "activity_linux": ("Observed sessions need Linux.", "Beobachtete Sitzungen erfordern Linux."),
+    "activity_egress": ("AQT’s network recorder is unavailable.", "Die Netzwerkaufzeichnung von AQT ist nicht verfügbar."),
+    "activity_strace": ("Program tracing needs strace with --kill-on-exit.",
+                        "Die Programmaufzeichnung benötigt strace mit --kill-on-exit."),
+    "activity_box_unavailable": ("The Linux box is unavailable. Check bubblewrap and user namespace support.",
+                                 "Die Linux-Box ist nicht verfügbar. Prüfe bubblewrap und die Unterstützung für Benutzer-Namensräume."),
+    "activity_terminal": ("AQT could not start a system terminal.", "AQT konnte kein Systemterminal starten."),
+    "activity_harness": ("AQT could not find the selected agent.", "AQT konnte den ausgewählten Agenten nicht finden."),
+    "activity_project": ("Choose a connected project folder.", "Wähle einen verbundenen Projektordner."),
+    "activity_grants": ("The project overlaps folders that AQT keeps outside the box.",
+                        "Der Projektordner überschneidet sich mit Ordnern, die AQT außerhalb der Box hält."),
+    "activity_harness_choice": ("Choose Claude Code or Codex.", "Wähle Claude Code oder Codex."),
+    "activity_read_only": ("Observed sessions cannot be changed in read-only mode.",
+                           "Im schreibgeschützten Modus können beobachtete Sitzungen nicht geändert werden."),
+    "activity_events_query": ("Check the event cursor, page size, and source filter.",
+                              "Prüfe Position, Seitengröße und Quellenfilter der Ereignisliste."),
+    "activity_missing": ("The observed session was not found.", "Die beobachtete Sitzung wurde nicht gefunden."),
+    "activity_foreign_session": ("Stop this session in the AQT window that started it.",
+                                 "Beende diese Sitzung in dem AQT-Fenster, in dem sie gestartet wurde."),
+    "activity_start": ("AQT could not start the observed session.", "AQT konnte die beobachtete Sitzung nicht starten."),
+}
+
+
+def words(code: str) -> dict:
+    en, de = MESSAGES[code]
+    return {"message": en, "message_code": code, "message_args": {}, "message_de": de}
+
+
+class ActivityProblem(ViewProblem):
+    def __init__(self, code: str, status: int = 503):
+        self.code, self.status = code, status
+        super().__init__(MESSAGES[code][0])
+
+
+def folder() -> Path:
+    return state_dir().resolve() / "activity"
+
+
+def _dump(value: dict) -> bytes:
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode() + b"\n"
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    with os.fdopen(platform.open_nofollow(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), "wb") as handle:
+        handle.write(data)
+
+
+class SessionLog:
+    """One private JSONL journal. Updates preserve an event's original sequence."""
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+        self.header = directory / "session.json"
+        self.events = directory / "events.jsonl"
+        self.raw_trace = directory / "trace.raw"
+        self.lock = threading.Lock()
+        self.seq = 0
+        self._journal_fd: int | None = None
+
+    @contextmanager
+    def claim(self, *, create: bool = True):
+        # This file is retained across restarts. A dead launcher releases the
+        # OS lock automatically, so recovery needs neither PID guesses nor timeouts.
+        fd = platform.open_nofollow(self.directory / "launcher.lock", os.O_CREAT | os.O_RDWR if create else os.O_RDONLY)
+        try:
+            try:
+                platform.lock(fd, blocking=False)
+            except BlockingIOError:
+                yield False
+            else:
+                if create:
+                    self._journal_fd = platform.open_nofollow(self.events, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+                try:
+                    yield True
+                finally:
+                    if self._journal_fd is not None:
+                        os.close(self._journal_fd)
+                        self._journal_fd = None
+        finally:
+            os.close(fd)
+
+    def read(self, *, sync: bool = False) -> tuple[dict[int, dict], str]:
+        try:
+            with self.events.open("rb") as handle:
+                if sync:
+                    os.fsync(handle.fileno())
+                raw = handle.read()
+        except FileNotFoundError:
+            raw = b""
+        # A GET can arrive during the final write of a line. Ignore that tail.
+        rows = {}
+        for line in raw[:raw.rfind(b"\n") + 1].splitlines():
+            item = json.loads(line)
+            if "seq" in item:
+                rows[item["seq"]] = item
+            elif item["update"] in rows:
+                rows[item["update"]].update(item["fields"])
+        return rows, "sha256:" + hashlib.sha256(raw).hexdigest()
+
+    def _append(self, row: dict) -> None:
+        if self._journal_fd is None:
+            raise RuntimeError("the activity journal requires an active lock")
+        remaining = memoryview(_dump(row))
+        while remaining:
+            remaining = remaining[os.write(self._journal_fd, remaining):]
+
+    def emit(self, source: str, **row) -> int:
+        with self.lock:
+            self.seq += 1
+            row.setdefault("t", stamp())
+            self._append({"seq": self.seq, "source": source, **row})
+            return self.seq
+
+    def update(self, seq: int, **fields) -> None:
+        with self.lock:
+            self._append({"update": seq, "fields": fields})
+
+    def metadata(self) -> dict:
+        return json.loads(self.header.read_bytes())
+
+    def save(self, session: dict) -> None:
+        temp = self.header.with_suffix(".tmp")
+        _write_private(temp, _dump(session))
+        os.replace(temp, self.header)
+
+    @staticmethod
+    def counts(rows) -> dict:
+        counts = dict.fromkeys(COVERAGE, 0)
+        for row in rows.values():
+            key = row["source"] + "s"
+            if key in counts:
+                counts[key] += 1
+        return counts
+
+    def start(self, session: dict) -> str:
+        self.emit("session", t=session["started"], what="started", detail=None)
+        _, digest = self.read(sync=True)
+        session["log_hash"] = digest
+        self.save(session)
+        return self.anchor("started", session)
+
+    def finish(self, state: str, reason: str, ended: str, coverage: dict, *, start_record: str | None = None) -> None:
+        session = self.metadata()
+        if session["state"] != "running":
+            return
+        what = ("tracer-lost" if state == "lost" else "stopped" if reason == "stopped by you" else "ended")
+        self.emit("session", t=ended, what=what, detail=reason)
+        rows, digest = self.read(sync=True)
+        session.update(state=state, ended=ended, end_reason=reason, coverage=coverage,
+                       observed=observation(coverage), counts=self.counts(rows), log_hash=digest)
+        self.save(session)
+        self.anchor("ended", session, start_record=start_record)
+
+    def clear_runtime(self) -> None:
+        # Session scratch and the copied profile can contain credentials.
+        # Keep the journal and the mount descriptions after the box exits.
+        for name in (self.raw_trace.name, ".claude.json", "resolv.conf"):
+            (self.directory / name).unlink(missing_ok=True)
+        for name in ("proxy", "scratch"):
+            shutil.rmtree(self.directory / name, ignore_errors=True)
+
+    def anchor(self, action: str, session: dict, *, start_record: str | None = None) -> str:
+        digest = session["log_hash"]
+        record = new_record("activity.session", ACTOR, action,
+                            subject={"kind": "activity.session", "ref": session["id"], "sha256": digest},
+                            data={key: session[key] for key in ("id", "project", "harness", "state", "log_hash",
+                                                               "started", "ended", "end_reason")},
+                            links=[{"rel": "session", "ref": start_record}] if start_record else None)
+        open_sink().append(record)
+        return record["id"]
+
+    def recover(self) -> None:
+        if not self.header.is_file() or self.metadata()["state"] != "running":
+            return
+        with self.claim() as claimed:
+            if not claimed or self.metadata()["state"] != "running":
+                return
+            with self.events.open("r+b") as handle:
+                raw = handle.read()
+                if raw and not raw.endswith(b"\n"):
+                    handle.truncate(raw.rfind(b"\n") + 1)
+            rows, _ = self.read()
+            self.seq = max(rows, default=0)
+            ended = stamp()
+            for seq, row in rows.items():
+                if row["source"] == "program" and row["ended"] is None:
+                    self.update(seq, ended=ended)
+            try:
+                self.finish("lost", "launcher lost", ended, dict.fromkeys(COVERAGE, "off"))
+            finally:
+                self.clear_runtime()
+
+    def view(self) -> dict:
+        session = self.metadata()
+        if session["state"] != "running":
+            return session
+        rows, digest = self.read()
+        session.update(counts=self.counts(rows), log_hash=digest)
+        # A read-only core can show the loss without repairing the journal.
+        if (self.directory / "launcher.lock").exists():
+            with self.claim(create=False) as claimed:
+                if claimed:
+                    current = self.metadata()
+                    if current["state"] != "running":
+                        return current
+                    session.update(state="lost", ended=stamp(self.events.stat().st_mtime), end_reason="launcher lost",
+                                   coverage=dict.fromkeys(COVERAGE, "off"), observed="partial")
+        return session
+
+    def page(self, query: dict) -> dict:
+        source = query.get("source")
+        try:
+            after, limit = int(query.get("after", 0)), int(query.get("limit", 200))
+        except (TypeError, ValueError):
+            raise ActivityProblem("activity_events_query", 400) from None
+        if after < 0 or limit < 1 or source not in (*SOURCES, None):
+            raise ActivityProblem("activity_events_query", 400)
+        limit = min(limit, 1000)
+        events = [row for seq, row in self.read()[0].items() if seq > after and (source is None or row["source"] == source)]
+        return {"events": events[:limit], "next": events[limit - 1]["seq"] if len(events) > limit else None}
+
+
+def observation(coverage: dict) -> str:
+    return "full" if all(value == "all" for value in coverage.values()) else "partial"
+
+
+def control_address(session: str) -> str:
+    # Linux abstract sockets leave no file on crash. The boxed agent has a
+    # separate network namespace, and the launcher checks peer credentials.
+    return "\0aqt-activity-" + session
+
+
+def local_peer(sock: socket.socket) -> bool:
+    _, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    return uid == os.getuid()
+
+
+def system_env() -> dict:
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        env.pop("LD_LIBRARY_PATH", None)
+        if original:
+            env["LD_LIBRARY_PATH"] = original
+    return env
+
+
+def launch_terminal(command: list[str], project: Path):
+    from aqt_egress.netns import system_tool
+
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise ActivityProblem("activity_terminal")
+    for name, flags in (("xdg-terminal-exec", ["--"]), ("gnome-terminal", ["--wait", "--"]),
+                        ("x-terminal-emulator", ["-e"])):
+        if terminal := system_tool(name):
+            return subprocess.Popen([terminal, *flags, *command], cwd=project, env=system_env(),
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    raise ActivityProblem("activity_terminal")
+
+
+class Sessions:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.controls: dict[str, socket.socket] = {}
+        self.closed = False
+        self.changed = lambda _body: None
+
+    def _notify(self):
+        self.changed({"running": len(self.running())})
+
+    def _logs(self):
+        return (SessionLog(path) for path in sorted(folder().glob("s-*"), reverse=True)
+                if SESSION_ID.fullmatch(path.name) and (path / "session.json").is_file())
+
+    def list(self) -> list[dict]:
+        return sorted((log.view() for log in self._logs()), key=lambda row: row["started"], reverse=True)
+
+    def running(self) -> list[dict]:
+        return [session for session in self.list() if session["state"] == "running"]
+
+    def get(self, session: str) -> SessionLog:
+        directory = folder() / session
+        if not SESSION_ID.fullmatch(session) or not (directory / "session.json").is_file():
+            raise ActivityProblem("activity_missing", 404)
+        return SessionLog(directory)
+
+    def recover(self) -> None:
+        for log in self._logs():
+            log.recover()
+
+    def start(self, project, harness, connected) -> str:
+        if not platform.IS_LINUX:
+            raise ActivityProblem("activity_linux", 501)
+        if harness not in ("claude", "codex"):
+            raise ActivityProblem("activity_harness_choice", 400)
+        if not isinstance(project, str):
+            raise ActivityProblem("activity_project", 400)
+        try:
+            selected = Path(project).expanduser().resolve()
+            configured = {p.resolve() for p in connected}
+        except (ValueError, OSError, RuntimeError):
+            raise ActivityProblem("activity_project", 400) from None
+        if selected not in configured or not selected.is_dir():
+            raise ActivityProblem("activity_project", 400)
+        try:
+            from .activity_box import check_tools, harness_path
+            check_tools()
+        except ImportError:
+            raise ActivityProblem("activity_egress") from None
+        harness_path(harness)
+        session = f"s-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:12]}"
+        directory = platform.ensure_private_dir(folder()) / session
+        directory.mkdir(mode=0o700)
+        command = [sys.executable, "-m", "aqt_ui.activity_box", session, str(selected), harness]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(control_address(session))
+            listener.listen(1)
+            listener.settimeout(12)
+            try:
+                terminal = launch_terminal(command, selected)
+            except OSError:
+                raise ActivityProblem("activity_terminal") from None
+            threading.Thread(target=terminal.wait, daemon=True, name="aqt-terminal").start()
+            try:
+                conn, _ = listener.accept()
+            except TimeoutError:
+                raise ActivityProblem("activity_terminal") from None
+        try:
+            if not local_peer(conn):
+                raise ActivityProblem("activity_start")
+            with self.lock:
+                if self.closed:
+                    raise ActivityProblem("activity_start")
+                self.controls[session] = conn
+            conn.settimeout(90)
+            with conn.makefile("rb") as hello:
+                response = json.loads(hello.readline(4096))
+            if response.get("ready") is not True:
+                raise ActivityProblem(response.get("code") if response.get("code") in MESSAGES else "activity_start")
+            conn.settimeout(None)
+        except (OSError, ValueError) as error:
+            self._disconnect(session, conn)
+            raise ActivityProblem("activity_start") from error
+        except BaseException:
+            self._disconnect(session, conn)
+            raise
+        self._notify()
+        threading.Thread(target=self._watch, args=(session, conn), daemon=True, name="aqt-activity-watch").start()
+        return session
+
+    def _disconnect(self, session: str, conn) -> None:
+        with self.lock:
+            self.controls.pop(session, None)
+        try:
+            conn.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        conn.close()
+
+    def _watch(self, session: str, conn) -> None:
+        try:
+            conn.recv(1)
+        except OSError:
+            pass
+        finally:
+            self._disconnect(session, conn)
+        log = self.get(session)
+        log.recover()
+        self._notify()
+
+    def stop(self, session: str) -> dict:
+        log = self.get(session)
+        if log.view()["state"] == "running":
+            with self.lock:
+                conn = self.controls.get(session)
+                if conn is None:
+                    raise ActivityProblem("activity_foreign_session", 409)
+                try:
+                    conn.sendall(b"s")
+                except OSError:
+                    pass      # the process is already on its way out
+        return {"ok": True}
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            for conn in self.controls.values():
+                try:
+                    conn.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass

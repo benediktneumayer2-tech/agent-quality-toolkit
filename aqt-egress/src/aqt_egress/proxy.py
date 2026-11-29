@@ -325,7 +325,7 @@ def _guarded(name: str, emits: bool):
 class Egress:
     def __init__(self, *, session: str, session_record: str | None, writer, settings, key: bytes,
                  attribute=None, lookups=None, store=None, test_hosts: dict | None = None,
-                 allow_loopback: bool = False, own_addresses: set[str] | None = None):
+                 allow_loopback: bool = False, own_addresses: set[str] | None = None, passthrough_tls: bool = False):
         local = list(getattr(settings, "local_endpoints", []))
         self.local = set(local)                       # (ip, port) on the host the box may reach
         self.local_by_port = {port: (ip, port) for ip, port in local}
@@ -345,6 +345,7 @@ class Egress:
         self.via_by_peer: dict[tuple, str] = {}
         self.io_by_peer: dict[tuple, dict] = {}
         self.conns: dict[str, dict] = {}
+        self.passthrough_tls = passthrough_tls
         self.passthrough_hosts = set(settings.passthrough)                  # configured, by name
         self.learned: dict[tuple, str] = {}           # (server name, destination) -> reason
         self.seq = 0
@@ -434,7 +435,7 @@ class Egress:
             info["server"] = server
         # a configured host passes through only where the proxy really connects to it (SNI alone is a claim)
         configured = sni in self.passthrough_hosts and await self._destination_is(sni, server)
-        reason = "configured" if configured else self.learned.get((sni, server.address))
+        reason = "configured" if self.passthrough_tls or configured else self.learned.get((sni, server.address))
         if info is not None:
             info["tls"] = {"mode": "passthrough", "reason": reason} if reason else {"mode": "intercepted"}
         if reason:

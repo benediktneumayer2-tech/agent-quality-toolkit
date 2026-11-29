@@ -122,10 +122,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"aqt-ui: could not prepare the browser page ({error}); open the link yourself")
     try:
         app.start_recorder()
+        if mode.decisions:
+            app.activity.recover()
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         print("\naqt-ui: stopped; all sessions ended")
     finally:
+        app.activity.close()
         server.server_close()
         app.recorder.close()
         if login_page is not None:

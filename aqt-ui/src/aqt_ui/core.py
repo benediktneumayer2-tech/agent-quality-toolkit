@@ -63,6 +63,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from aqt_evidence import HumanCheckError
 
 from . import __version__
+from .activity import ActivityProblem, Sessions, words as activity_words
 from .config import UiConfig, load_config
 from .guard import Guard, Mode, parent_peer, startup_mode
 from .recorder import Recorder
@@ -165,6 +166,7 @@ class Core:
         self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
         self.trail = TrailView()
         self.recorder = Recorder()
+        self.activity = Sessions()
         self.trail_attention = TrailAttention(clock)
         self.changes = ChangesView(config.projects)
         self.shown: dict = {}       # quarantine pages sent; the core has one session, the HTTP server one per browser
@@ -205,6 +207,8 @@ class Core:
                           self.shown if shown is None else shown)
         try:
             response = self._route(request)
+        except ActivityProblem as error:
+            response = Response(error.status, {"ok": False, **activity_words(error.code)})
         except ViewProblem as error:
             response = problem(error.status, str(error),
                                **({"install": error.install} if isinstance(error, NotInstalled) else {}),
@@ -229,7 +233,22 @@ class Core:
         if route == ("GET", "overview"):
             from .views.overview import build
             self.reload_config()
-            return Response(200, {**build(self), "project_count": sum(p.is_dir() for p in self.config.projects)})
+            return Response(200, {**build(self), "project_count": sum(p.is_dir() for p in self.config.projects),
+                                  "running_sessions": self.activity.running()})
+        if route == ("GET", "sessions"):
+            return Response(200, {"sessions": self.activity.list()})
+        if req.method == "GET" and len(parts) in (2, 3) and parts[0] == "sessions":
+            if len(parts) == 2:
+                return Response(200, self.activity.get(parts[1]).view())
+            if parts[2] == "events":
+                return Response(200, self.activity.get(parts[1]).page(query))
+        if route == ("POST", "sessions"):
+            def start(body):
+                self.reload_config()
+                return {"id": self.activity.start(body.get("project"), body.get("harness"), self.config.projects)}
+            return self._session_change(req, start)
+        if req.method == "POST" and len(parts) == 3 and parts[0] == "sessions" and parts[2] == "stop":
+            return self._session_change(req, lambda _body: self.activity.stop(parts[1]))
         if route == ("POST", "trail", "verify"):
             started = self.trail.verify_now()
             return Response(202, {"ok": True, "started": started})
@@ -413,6 +432,11 @@ class Core:
             self.changes = ChangesView(fresh.projects)
         self.config = fresh
 
+    def _session_change(self, req: Request, call) -> Response:
+        if not self.mode.decisions:
+            raise ActivityProblem("activity_read_only", 403)
+        return self._setup_step(req, call)
+
     def _setup_step(self, req: Request, call) -> Response:
         """A setup step that changes files or services (no signature): refused in read-only mode and checked by
         the same human check as a decision, before anything is done."""
@@ -431,7 +455,7 @@ class Core:
                 return Response(403, {"ok": False, "message": message(error), "reason_code": code,
                                       "reason_text": refusal_text(code)})
             result = call(body)
-            outcome = "done" if result.get("ok") else "not done"
+            outcome = "done" if result.get("ok", True) else "not done"
             return Response(200, result)
         finally:
             who = peer.describe() if peer is not None else "an unidentified process"
@@ -612,37 +636,42 @@ def serve(core: Core, stdin, stdout, *, workers: int = WORKERS, queue_seconds: f
     if queue_seconds > 0:
         threading.Thread(target=watch_queue, args=(core, write, stop, queue_seconds, queue_lang), daemon=True,
                          name="aqt-core-queue").start()
+    core.activity.changed = lambda body: write({"event": "sessions", "body": body})
     try:
-        _answer_lines(stdin, write, answer, workers)
+        _answer_lines(stdin, write, answer, workers, core.activity.close)
     finally:
         stop.set()
+        core.activity.changed = lambda _body: None
     return 0
 
 
-def _answer_lines(stdin, write, answer, workers: int) -> None:
+def _answer_lines(stdin, write, answer, workers: int, on_eof) -> None:
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="aqt-core") as pool:
-        for raw in stdin:
-            if not raw.strip():
-                continue
-            request_id = None
-            try:
-                request = json.loads(raw.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
-                write(problem(400, "the request line is not valid JSON").message(None))
-                continue
-            if not isinstance(request, dict):
-                write(problem(400, "a request must be a JSON object").message(None))
-                continue
-            request_id = request.get("id")
-            method, path = request.get("method"), request.get("path")
-            if not isinstance(request_id, str):
-                write(problem(400, "a request needs a string id").message(request_id))
-            elif method not in ("GET", "POST"):
-                write(problem(405, "the method must be GET or POST").message(request_id))
-            elif not isinstance(path, str) or not path.startswith("/api/"):
-                write(problem(404, "not found").message(request_id))
-            else:
-                pool.submit(answer, request_id, method, path, request.get("body"))
+        try:
+            for raw in stdin:
+                if not raw.strip():
+                    continue
+                request_id = None
+                try:
+                    request = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    write(problem(400, "the request line is not valid JSON").message(None))
+                    continue
+                if not isinstance(request, dict):
+                    write(problem(400, "a request must be a JSON object").message(None))
+                    continue
+                request_id = request.get("id")
+                method, path = request.get("method"), request.get("path")
+                if not isinstance(request_id, str):
+                    write(problem(400, "a request needs a string id").message(request_id))
+                elif method not in ("GET", "POST"):
+                    write(problem(405, "the method must be GET or POST").message(request_id))
+                elif not isinstance(path, str) or not path.startswith("/api/"):
+                    write(problem(404, "not found").message(request_id))
+                else:
+                    pool.submit(answer, request_id, method, path, request.get("body"))
+        finally:
+            on_eof()
 
 
 def _protocol_streams():
@@ -690,6 +719,8 @@ def main(argv: list[str] | None = None) -> int:
     stdin, stdout = _protocol_streams()
     try:
         core.start_recorder()
+        if mode.decisions:
+            core.activity.recover()
         core.trail.verify_now()      # full verification once at start, in the background
         return serve(core, stdin, stdout, queue_seconds=queue_seconds(), queue_lang=args.lang)
     except KeyboardInterrupt:

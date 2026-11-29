@@ -327,3 +327,145 @@ def test_launcher_killed_before_release_never_starts_the_command(env):
     assert not marker.exists()
     left = subprocess.run(["pgrep", "-f", str(marker)], capture_output=True, text=True)
     assert left.stdout.strip() == ""
+
+
+@pytest.mark.skipif(bool(NEEDS), reason=f"needs {', '.join(NEEDS)} in the box")
+@pytest.mark.parametrize("finish", ["normal", "stop", "tracer", "launcher", "owner"])
+def test_activity_linux_session(env, monkeypatch, trail, finish):
+    """The normal API launch path, with only the system-terminal process stubbed."""
+    from aqt_egress.netns import system_tool
+
+    strace = system_tool("strace")
+    if not strace:
+        pytest.skip("observed sessions need system strace")
+    probe = subprocess.run([strace, "-f", "--seccomp-bpf", "--kill-on-exit", "-o", os.devnull, "--",
+                            system_tool("bwrap"), "--unshare-user", "--unshare-pid", "--unshare-net",
+                            "--ro-bind", "/", "/", "--", "/bin/true"], capture_output=True, text=True, timeout=10)
+    if probe.returncode:
+        pytest.skip(f"bubblewrap under strace is unavailable: {probe.stderr.strip()}")
+    ui_src = Path(__file__).resolve().parents[2] / "aqt-ui" / "src"
+    monkeypatch.syspath_prepend(str(ui_src))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(ui_src), os.environ.get("PYTHONPATH")))))
+    from aqt_ui import activity
+    from aqt_ui.config import UiConfig
+    from aqt_ui.core import Core
+    from aqt_ui.guard import Guard, Mode
+
+    project = env / "project"
+    project.mkdir()
+    home = Path.home()
+    (home / ".ssh").mkdir()
+    (home / ".ssh" / "probe").write_text("hidden\n")
+    harness = home / ".local" / "bin" / "claude"
+    harness.parent.mkdir(parents=True)
+    harness.write_text(r"""#!/bin/sh
+set -eu
+test ! -r "$HOME/.ssh/probe"
+test ! -S "/run/user/$(id -u)/bus"
+if touch /outside-the-grants 2>/dev/null; then exit 90; fi
+if /usr/bin/python3 -c 'import socket; socket.socket(socket.AF_UNIX)' 2>/dev/null; then exit 91; fi
+if command -v sudo >/dev/null && sudo -n true 2>/dev/null; then exit 92; fi
+printf 'observed file\n' > notes.txt
+if curl -fsS --noproxy "" --proxy "$HTTP_PROXY" --max-time 5 http://127.0.0.1:9 >/dev/null 2>&1; then exit 93; fi
+(setsid nohup sleep 300 >/dev/null 2>&1 &)
+for i in $(seq 200); do /bin/true; done
+""" + ("sleep 0.15\nexit 7\n" if finish == "normal" else "sleep 60\n"))
+    harness.chmod(0o700)
+
+    mode = Mode(True)
+    guard = Guard(mode, environ={}, peer_lookup=lambda *_: ["desktop", "systemd"])
+    core = Core(UiConfig(projects=[project]), mode, guard)
+    children = []
+    terminal = env / "terminal.txt"
+
+    def headless(args, project):
+        with terminal.open("wb") as output:
+            proc = subprocess.Popen(args, cwd=project, stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+        children.append(proc)
+        return proc
+
+    def events(base, source):
+        response = core.handle("GET", base + "/events", {"source": source, "limit": "1000"})
+        assert response.status == 200
+        return response.body["events"]
+
+    def until(check, seconds=5):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if result := check():
+                return result
+            time.sleep(0.01)
+        pytest.fail(f"session did not reach its expected state. Terminal: {terminal.read_text()[-1000:]}")
+
+    def descendants(pid):
+        try:
+            children_path = Path(f"/proc/{pid}/task/{pid}/children")
+            children = [int(child) for child in children_path.read_text().split()]
+        except FileNotFoundError:
+            return []
+        return children + [descendant for child in children for descendant in descendants(child)]
+
+    def proc_text(pid, name):
+        try:
+            return Path(f"/proc/{pid}/{name}").read_text()
+        except FileNotFoundError:
+            return ""
+
+    monkeypatch.setattr(activity, "launch_terminal", headless)
+    try:
+        started = core.handle("POST", "/api/sessions", {}, {"project": str(project), "harness": "claude"})
+        assert started.status == 200, (started.body, terminal.read_text())
+        session = started.body["id"]
+        base = f"/api/sessions/{session}"
+        subprocess.run(["/bin/echo", "aqt-activity-outside-probe"], stdout=subprocess.DEVNULL, check=True)
+        launcher = children[0]
+        if finish != "normal":
+            until(lambda: len([row for row in events(base, "program") if row["exe"] == "/bin/true"]) == 200)
+            assert any(row["id"] == session for row in core.handle("GET", "/api/overview", {}).body["running_sessions"])
+            owned = descendants(launcher.pid)
+            tracer = next(pid for pid in owned if proc_text(pid, "comm").strip() == "strace")
+            detached = next(pid for pid in owned if proc_text(pid, "cmdline").split("\0")[:2] == ["sleep", "300"])
+            if finish == "tracer":
+                os.kill(tracer, 9)
+            elif finish == "launcher":
+                launcher.kill()
+            elif finish == "owner":
+                core.activity.close()
+            else:
+                assert core.handle("POST", base + "/stop", {}, {}).status == 200
+
+            def detached_ended():
+                stat = proc_text(detached, "stat")
+                return not stat or stat.rsplit(")", 1)[1].split()[0] == "Z"
+
+            until(detached_ended, seconds=1)
+
+        until(lambda: (activity.folder() / session / "session.json").is_file()
+              and activity.SessionLog(activity.folder() / session).metadata()["state"] != "running")
+        launcher.wait(timeout=5)
+        result = core.handle("GET", base, {}).body
+        assert result["state"] == ("ended" if finish in ("normal", "stop") else "lost")
+        assert result["ended"] is not None
+        assert result["end_reason"] == {"normal": "harness exited", "stop": "stopped by you", "tracer": "tracer lost",
+                                        "launcher": "launcher lost", "owner": "AQT quit"}[finish]
+        assert str(project) in result["grants"]["write"] and "~/.ssh" in result["grants"]["hidden"]
+        programs = events(base, "program")
+        assert sum(row["exe"] == "/bin/true" for row in programs) == 200
+        assert all("aqt-activity-outside-probe" not in row["argv"] for row in programs)
+        if finish == "normal":
+            curl = next(row for row in programs if row["exe"].endswith("/curl"))
+            assert curl["exit"] and curl["cwd"] == str(project) and curl["ppid"]
+            assert any(row["path"] == "notes.txt" and "+observed file\n" in row["diff"] for row in events(base, "file"))
+            assert [row["result"] for row in events(base, "connection") if row["host"] == "127.0.0.1"] == ["refused"]
+        assert any(row["detached"] and row["ended"] and row["argv"] == ["sleep", "300"] for row in programs)
+        anchors = until(lambda: (rows if len(rows := [r for r in read_jsonl(trail) if r["type"] == "activity.session"]) == 2
+                                 else None))
+        assert [row["action"] for row in anchors] == ["started", "ended"]
+        assert all(row["sig"] for row in anchors)
+        assert anchors[-1]["subject"]["sha256"] == result["log_hash"]
+    finally:
+        core.activity.close()
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
