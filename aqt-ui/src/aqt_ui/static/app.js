@@ -963,7 +963,7 @@ if (APP) {
 }
 // The page of a case: /case/<id> (the id is readable: "quarantine:Q7SEGGW", "plan:0:s01" ...).
 function casePath(item) {
-  const session = item.key === "observation_interrupted" && item.id.slice("activity:".length);
+  const session = item.id.startsWith("activity:") && item.id.slice("activity:".length);
   if (session && SESSION_ID.test(session)) return `/activity/${session}`;
   return `/case/${encodeURIComponent(item.id).replace(/%3A/gi, ":")}`;
 }
@@ -3718,7 +3718,7 @@ async function renderWelcome(main) {
         key: frKey(t("Continue"), async () => { if (await markStep("project")) await advance(); }),
         after: W.box.declined ? frQuiet(t("Try the helper again"), () => { W.sub = "admin"; draw(); }) : null,
         details: [W.box.reason_code ? h("p", { class: "small muted break", text: `${t("Reason")}: ${W.box.reason_code}` }) : null,
-          W.box.message ? h("p", { class: "small muted break", text: W.box.message }) : null,
+          W.box.message ? h("p", { class: "small muted break", text: msgOf(W.box, "message") }) : null,
           h("p", { class: "small muted break", text: t("Project folder: {path}", { path: W.project }) })] });
     }
     const grant = (glyph, label, words) => h("div", { class: "fr-grant" }, icon(glyph), h("dt", { text: label }), h("dd", { text: words }));

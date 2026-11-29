@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 from pathlib import Path
 
@@ -26,18 +27,19 @@ from aqt_egress.netns import PROXY_PORT, open_listeners, system_tool
 from aqt_evidence import platform, state_dir
 
 from .activity import (COVERAGE, SESSION_ID, ActivityProblem, SessionLog, _dump, _write_private,
-                       control_address, folder, local_peer, observation, system_env, words)
-from .activity_events import GATE_NAME, TRACE_CALLS, Programs, file_changes, manifest, stamp
-from .activity_hooks import bind_commands, serve_hooks
-from .box_setup import box_path
+                       control_address, folder, local_peer, new_session, observation, system_env, words)
+from .activity_events import GATE_NAME, TRACE_CALLS, Programs, file_changes, interim_baseline, manifest, stamp
+from .activity_grants import (CACHE_PATHS, DEV_TOOLS, SYSTEM_FOLDERS, SYSTEM_LINKS, Mounts,
+                              project_grants, safe_grant)
+from .activity_hooks import HOOK_BIN, bind_commands, serve_hooks
+from .activity_reports import ToolReports
+from .activity_wrappers import HARNESSES, observe_status, terminal_path, without_wrappers
+from .box_setup import box_path, strace_path
+from .config import load_config
 
 CLAUDE_RO = ("settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json",
              "hooks", "plugins", "skills", "agents", "commands", "output-styles")
-HIDDEN = ["~/.ssh", "~/.gnupg", "keyrings", "browser profiles", "session bus", "Docker socket"]
-SYSTEM_FOLDERS = ("/usr", "/etc", "/opt")
 LOCAL_ENV = ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "USER", "LOGNAME", "TZ")
-API_ENV = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"),
-           "codex": ("OPENAI_API_KEY", "OPENAI_BASE_URL")}
 RUNNING_RESCAN = 5.0
 
 
@@ -47,7 +49,7 @@ def check_tools() -> tuple[str, str]:
     bwrap = box_path()
     if not bwrap:
         raise ActivityProblem("activity_box_unavailable")
-    tracer = system_tool("strace")
+    tracer = strace_path()
     if not tracer:
         raise ActivityProblem("activity_strace")
     return bwrap, tracer
@@ -58,68 +60,113 @@ def harness_path(harness: str) -> Path:
     preferred = home / (".local/bin/claude" if harness == "claude" else ".codex/packages/standalone/current/codex")
     if preferred.is_file() and os.access(preferred, os.X_OK):
         return preferred
-    if binary := shutil.which(harness):
+    if binary := shutil.which(harness, path=without_wrappers(os.environ.get("PATH", os.defpath))):
         return Path(binary).absolute()
     raise ActivityProblem("activity_harness")
 
 
-def _protected(home: Path) -> list[Path]:
-    return [*(Path(p) for p in (*SYSTEM_FOLDERS, "/dev", "/proc", "/sys", "/run")),
-            *(home / name for name in (".ssh", ".gnupg", ".config", ".cache", ".mozilla",
-                                       ".local/share/keyrings", ".local/share/kwalletd", ".local/share/claude")),
-            state_dir().resolve(), platform.config_dir().resolve()]
+def _git(project: Path, *args: str) -> list[str]:
+    git = system_tool("git")
+    if git:
+        # Read repository and user author settings without inheriting Git environment overrides.
+        env = {key: os.environ[key] for key in ("HOME", "XDG_CONFIG_HOME") if key in os.environ}
+        try:
+            result = subprocess.run([git, *args], cwd=project, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=3)
+            if result.returncode == 0:
+                return result.stdout.splitlines()
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    return []
 
 
-def _safe_grant(path: Path, home: Path) -> None:
-    if path == home or any(path == item or path.is_relative_to(item) or item.is_relative_to(path)
-                           for item in _protected(home)):
-        raise ActivityProblem("activity_grants", 400)
+def _paths(mounts: Mounts) -> str:
+    return os.pathsep.join(entry for entry in dict.fromkeys(os.environ.get("PATH", os.defpath).split(os.pathsep))
+                           if entry.startswith("/") and mounts.contains_dir(Path(entry)))
 
 
-def _bind(args: list[str], source: Path, destination: Path | str, *, write: bool = False) -> None:
-    args.extend(("--bind" if write else "--ro-bind", str(source), str(destination)))
+def _harness_version(real: Path, command: list[str], bwrap: str, args: list[str]) -> str | None:
+    for part in reversed(real.parts):
+        if match := re.fullmatch(r"(?:codex-|v)?(\d+\.\d+\.\d+)(?:-[\w.-]+)?", part):
+            return match[1]
+    try:
+        version_command = command[:2] if command[1:2] == ["--no-daemon"] else command[:1]
+        result = subprocess.run([bwrap, *args, "--", *version_command, "--version"],
+                                env={"PATH": os.defpath, "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=4)
+        if result.returncode == 0 and (match := re.search(r"\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b", result.stdout)):
+            return match[0]
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
 
 
-def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]):
-    """Bind a hidden home, the selected harness, and the connected project."""
+def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...], *, bwrap: str, cwd: Path | None = None):
+    """Use a single mount description for bwrap, the session header and file observation."""
     home = Path.home().resolve()
-    _safe_grant(project, home)
+    private_home = cwd is not None and cwd == project == home
+    if not private_home:
+        safe_grant(project, home)
     binary = harness_path(harness)
     real = binary.resolve()
     secret_state = home / (".claude" if harness == "claude" else ".codex")
-    _safe_grant(secret_state.resolve(), home)
+    source = secret_state.resolve()
+    safe_grant(source, home, harness=secret_state.name)
     secret_state.mkdir(mode=0o700, exist_ok=True)
 
     args = ["--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
-            "--unshare-cgroup-try", "--disable-userns", "--die-with-parent", "--dev", "/dev", "--proc", "/proc"]
-    read = [name for name in SYSTEM_FOLDERS if Path(name).is_dir()]
-    for name in read:
-        _bind(args, Path(name), name)
-    for name in ("/bin", "/sbin", "/lib", "/lib32", "/lib64"):
+            "--unshare-cgroup-try", "--disable-userns", "--die-with-parent", "--clearenv"]
+    mounts = Mounts()
+    mounts.add(None, "/dev", "read", "system", option="--dev")
+    mounts.add(None, "/proc", "read", "system", option="--proc")
+    for name in SYSTEM_FOLDERS:
+        if Path(name).is_dir():
+            mounts.add(Path(name), name, "read", "system")
+    for name in SYSTEM_LINKS:
         path = Path(name)
         if path.is_symlink():
-            args += ["--symlink", os.readlink(path), name]
+            mounts.add(os.readlink(path), path, "read", "system", option="--symlink")
         elif path.is_dir():
-            _bind(args, path, name)
-            read.append(name)
+            mounts.add(path, path, "read", "system")
 
     scratch = log.directory / "scratch"
-    scratch.mkdir(mode=0o700)
-    _bind(args, scratch, "/tmp", write=True)
-    args += ["--dir", str(home)]
-    roots = {str(project): project, f"~/{secret_state.name}": secret_state.resolve(), "/tmp": scratch}
-    _bind(args, project, project, write=True)
-    _bind(args, secret_state.resolve(), secret_state, write=True)
+    for name, target in (("tmp", Path("/tmp")), ("home", home)):
+        private = scratch / name
+        private.mkdir(mode=0o700, parents=True)
+        mounts.add(private, target, "write_temp", "box_home_tmp")
+    (scratch / "tmp" / "runtime").mkdir(mode=0o700)
+    if not private_home:
+        mounts.add(project, project, "write", "project")
+    grants = project_grants(project)
+    for grant in grants:
+        target = Path(grant["path"])
+        if not target.is_dir():
+            continue
+        real_target = target.resolve()
+        safe_grant(real_target, home)
+        if target == real_target:
+            mounts.add(real_target, target, grant["mode"], "allowed_folder")
+    mounts.add(source, secret_state, "write", "harness_state")
 
-    command = [str(binary)]
-    binary_in_packages = False
-    version = next((match[1] for part in reversed(real.parts)
-                    if (match := re.fullmatch(r"(?:codex-|v)?(\d+\.\d+\.\d+)(?:-[\w.-]+)?", part))), None)
+    for root in DEV_TOOLS:
+        path = home / root
+        if path.is_dir():
+            actual = path.resolve()
+            safe_grant(actual, home)
+            mounts.add(actual, path, "read", "dev_tools")
+            if path != actual:
+                mounts.add(actual, actual, "read", "dev_tools")
+
+    cache_root = platform.ensure_private_dir(state_dir() / "activity-downloads")
+    for location, name in CACHE_PATHS.items():
+        cache = platform.ensure_private_dir(cache_root / name)
+        mounts.add(cache.resolve(), home / location, "write", "aqt_cache")
+
+    command = [str(real)]
     if harness == "claude":
         installation = home / ".local/share/claude"
         if installation.is_dir():
-            _bind(args, installation, installation)
-            read.append("~/.local/share/claude")
+            mounts.add(installation.resolve(), installation, "read", "harness_program")
         try:
             config = json.loads((home / ".claude.json").read_bytes())
         except (OSError, ValueError):
@@ -127,56 +174,81 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
         if not isinstance(config, dict):
             config = {}
         config.pop("mcpServers", None)
-        config["projects"] = {str(project): {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}}
+        config["projects"] = {str(path): {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}
+                              for path in {project, cwd or project}}
         config["hasSeenAutoDefaultNudge"] = True
         local_config = log.directory / ".claude.json"
         _write_private(local_config, _dump(config))
-        _bind(args, local_config, home / ".claude.json", write=True)
-        roots["~/.claude.json"] = local_config
+        mounts.add(local_config, home / ".claude.json", "write_temp", "harness_state")
         readonly = CLAUDE_RO
         command += ["--strict-mcp-config", "--settings", '{"sandbox":{"enabled":false}}']
     else:
         readonly = ("config.toml", "hooks.json", "packages")
-        if "standalone" in binary.parts:
-            command += ["--no-daemon"]
-        if real.is_relative_to(secret_state.resolve() / "packages"):
-            binary = secret_state / real.relative_to(secret_state.resolve())
-            binary_in_packages = True
-        elif binary.is_relative_to(secret_state):
-            binary = Path("/run/aqt-activity/codex")
-        command[0] = str(binary)
-        command += ["-s", "danger-full-access"]
+        command += ["--no-daemon", "-s", "danger-full-access"]
     for name in readonly:
         path = secret_state / name
-        if path.exists() and path.resolve().is_relative_to(secret_state.resolve()):
-            _bind(args, path, path)
-            read.append(f"~/{secret_state.name}/{name}")
-    if not binary_in_packages and not any(real.is_relative_to(name) and binary == real for name in SYSTEM_FOLDERS):
-        _bind(args, real, binary)
-        read.append(str(binary))
+        if path.exists() and path.resolve().is_relative_to(source):
+            mounts.add(path.resolve(), path, "read", "harness_state")
+    if real.is_relative_to(source):
+        command[0] = str(secret_state / real.relative_to(source))
+    else:
+        mounts.add(real, real, "read", "harness_program")
+        # Point the harness' normal PATH entry to the chosen executable even
+        # when the symlink itself sits outside the granted developer roots.
+        if binary != real and not binary.is_relative_to(home / ".local/bin"):
+            mounts.add(real, binary, "read", "harness_program")
 
     resolver = log.directory / "resolv.conf"
     _write_private(resolver, b"nameserver 127.0.0.1\noptions edns0\n")
-    _bind(args, resolver, os.path.realpath("/etc/resolv.conf"))
+    mounts.add(resolver, os.path.realpath("/etc/resolv.conf"), "read", "aqt_parts")
 
-    env = {key: os.environ[key] for key in (*LOCAL_ENV, *API_ENV[harness]) if key in os.environ}
+    if (project / ".git").is_file():
+        git_dirs = _git(project, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
+        for directory in git_dirs:
+            path = Path(directory).resolve()
+            safe_grant(path, home)
+            if not any(path.is_relative_to(m.target) and m.code == "worktree_git" for m in mounts.entries.values()):
+                mounts.add(path, path, "write", "worktree_git")
+
+    env = {key: os.environ[key] for key in LOCAL_ENV if key in os.environ}
+    has_author = True
+    for key in ("NAME", "EMAIL"):
+        value = _git(project, "config", "--get", f"user.{key.lower()}")
+        if value:
+            env[f"GIT_AUTHOR_{key}"] = env[f"GIT_COMMITTER_{key}"] = value[0]
+        else:
+            has_author = False
+    if has_author:
+        mounts.notes.append({"code": "git_author_passed"})
     proxy = f"http://127.0.0.1:{PROXY_PORT}"
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         env[key] = env[key.lower()] = proxy
     env["NO_PROXY"] = env["no_proxy"] = "localhost,127.0.0.1,::1"
-    env.update(HOME=str(home), PATH=f"{binary.parent}:{home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin",
-               TMPDIR="/tmp", SHELL="/bin/bash",
-               XDG_CACHE_HOME="/tmp/cache", XDG_RUNTIME_DIR="/tmp/runtime",
+    env.update(HOME=str(home), TMPDIR="/tmp", SHELL="/bin/bash", XDG_CACHE_HOME=str(home / ".cache"),
+               XDG_RUNTIME_DIR="/tmp/runtime", UV_LINK_MODE="copy",
                AQT_AGENT_SESSION=log.directory.name, AQT_SESSION_ID=log.directory.name, AQT_EGRESS_SESSION=log.directory.name,
-               DISABLE_AUTOUPDATER="1", NODE_USE_ENV_PROXY="1")
-    hook_port = bind_commands(args, read, log.directory, home) if harness == "claude" else None
+               DISABLE_AUTOUPDATER="1", NODE_USE_ENV_PROXY="1",
+               GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
+               GIT_CONFIG_COUNT="3", GIT_CONFIG_KEY_0="credential.helper", GIT_CONFIG_VALUE_0="",
+               GIT_CONFIG_KEY_1="http.extraHeader", GIT_CONFIG_VALUE_1="",
+               GIT_CONFIG_KEY_2="commit.gpgSign", GIT_CONFIG_VALUE_2="false",
+               GIT_SSH_COMMAND="ssh -F /dev/null -oBatchMode=yes -oIdentityAgent=none -oIdentitiesOnly=yes -oConnectTimeout=5")
+    hook_port = bind_commands(mounts, log.directory) if harness == "claude" else None
     if harness == "codex":
         env["CODEX_HOME"] = str(secret_state)
-    (scratch / "runtime").mkdir(mode=0o700)
-    args += ["--remount-ro", "/", "--remount-ro", "/dev", "--chdir", str(project)]
+    env["PATH"] = (f"{HOOK_BIN}:" if hook_port else "") + _paths(mounts)
+    mounts.mask_sockets()
+    mounts.notes += [{"code": "local_sockets_inside"}, {"code": "no_ssh_or_git_login"},
+                     {"code": "files_checked_every_n", "args": {"n": int(RUNNING_RESCAN)}},
+                     {"code": "cache_dependencies_checked_at_start_end"}]
+    settings = []
+    for key, value in env.items():
+        settings += ["--setenv", key, value]
+    settings += ["--remount-ro", "/", "--remount-ro", "/dev", "--chdir", str(cwd or project)]
     if _legacy_tiocsti():
-        args.append("--new-session")
-    return args, command + list(extra), env, roots, {"write": list(roots), "read": read, "hidden": HIDDEN}, version, hook_port
+        settings.append("--new-session")
+    version = _harness_version(real, command, bwrap, [*args, *mounts.arguments(readonly=True), *settings])
+    return [*args, *mounts.arguments(), *settings], command + list(extra), mounts, version, hook_port
 
 
 class SeccompArg(ctypes.Structure):
@@ -184,8 +256,8 @@ class SeccompArg(ctypes.Structure):
 
 
 def socket_filter(fd: int) -> None:
-    # A named Unix socket under a writable bind can reach a host service even
-    # over a separate network namespace. Keep socketpair for internal IPC.
+    # Unix sockets in granted folders are masked by the mount list. The
+    # network namespace does not isolate AF_VSOCK; keep the existing denial.
     try:
         lib = ctypes.CDLL("libseccomp.so.2")
         lib.seccomp_init.argtypes = [ctypes.c_uint32]
@@ -203,9 +275,8 @@ def socket_filter(fd: int) -> None:
     try:
         deny = 0x00050000 | errno.EPERM    # SCMP_ACT_ERRNO
         # io_uring can create and connect sockets without a socket syscall.
-        rules = [(b"socket", SeccompArg(0, 4, domain, 0))   # SCMP_CMP_EQ
-                 for domain in (socket.AF_UNIX, getattr(socket, "AF_VSOCK", 40))]
-        rules.append((b"io_uring_setup", None))
+        rules = [(b"socket", SeccompArg(0, 4, getattr(socket, "AF_VSOCK", 40), 0)),  # SCMP_CMP_EQ
+                 (b"io_uring_setup", None)]
         for syscall, arg in rules:
             number = lib.seccomp_syscall_resolve_name(syscall)
             if number >= 0 and lib.seccomp_rule_add_array(ctx, deny, number, int(arg is not None),
@@ -261,7 +332,7 @@ def _box_pid(fd: int) -> int:
 
 
 class TracedBox:
-    def __init__(self, log: SessionLog, control: Control, args: list[str], command: list[str], env: dict, bwrap: str, tracer: str):
+    def __init__(self, log: SessionLog, control: Control, args: list[str], command: list[str], bwrap: str, tracer: str, *, stderr=None):
         self.log = log
         self.token = uuid.uuid4().hex
         self.block = None
@@ -286,7 +357,8 @@ class TracedBox:
             if control.stopped_at is not None:
                 raise ActivityProblem("activity_start")
             self.process = subprocess.Popen([*outer, "--", *trace, "--", *inner],
-                                            pass_fds=(outer_w, inner_w, gate_r, seccomp), env=env)
+                                            pass_fds=(outer_w, inner_w, gate_r, seccomp), stderr=stderr,
+                                            env={"PATH": os.defpath, "LC_ALL": "C"})
             control.process = self.process
             if control.stopped_at is not None:
                 self.process.kill()
@@ -318,6 +390,69 @@ class TracedBox:
         if self.block is not None:
             os.close(self.block)
             self.block = None
+
+
+def probe_box(bwrap: str, tracer: str) -> tuple[bool, str | None]:
+    """Run the same observer, seccomp policy, network setup and gate used at launch."""
+    from aqt_egress.proxy import Egress, make_master, serve_listeners
+    from aqt_egress.settings import Settings
+
+    with tempfile.TemporaryDirectory(prefix="aqt-box-") as directory, tempfile.TemporaryFile() as diagnostic:
+        log = SessionLog(Path(directory))
+        control = SimpleNamespace(process=None, stopped_at=None)
+        args = ["--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
+                "--unshare-cgroup-try", "--disable-userns", "--die-with-parent", "--clearenv",
+                "--dev", "/dev", "--proc", "/proc", "--ro-bind", "/usr", "/usr", "--chdir", "/"]
+        for name in SYSTEM_LINKS:
+            path = Path(name)
+            if path.is_symlink():
+                args += ["--symlink", os.readlink(path), name]
+            elif path.is_dir():
+                args += ["--ro-bind", name, name]
+        box = None
+        listeners = {}
+
+        async def exercise() -> int:
+            addon = Egress(session="setup-probe", session_record=None, writer=Connections(log),
+                           settings=Settings(excerpt_chars=0), key=os.urandom(32),
+                           own_addresses=set(), passthrough_tls=True)
+            master = make_master(platform.ensure_private_dir(log.directory / "proxy"), addon)
+            task = asyncio.create_task(master.run())
+            servers = []
+            try:
+                servers = await serve_listeners(master, addon, listeners)
+                box.release()
+                code = await asyncio.to_thread(box.process.wait, 8)
+                if task.done():
+                    task.result()
+                return code
+            finally:
+                for server in servers:
+                    server.close()
+                master.shutdown()
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        try:
+            box = TracedBox(log, control, args, ["/usr/bin/true"], bwrap, tracer, stderr=diagnostic)
+            facts, listeners = open_listeners(box.init_pid, proc=str(box.proc))
+            if not facts.get("loopback") or "proxy" not in listeners:
+                raise ActivityProblem("activity_egress")
+            code = asyncio.run(exercise())
+            executions = []
+            reader = Programs("/", lambda _source, **row: executions.append(row["exe"]),
+                              lambda *_args, **_fields: None, init_pid=box.init_pid)
+            for line in log.raw_trace.read_text(encoding="ascii", errors="replace").splitlines():
+                reader.line(line)
+            return code == 0 and "/usr/bin/true" in executions, None
+        except (OSError, ActivityProblem, subprocess.TimeoutExpired) as error:
+            diagnostic.seek(0)
+            return False, diagnostic.read(2000).decode("utf-8", "replace").strip() or str(error)
+        finally:
+            for listener in listeners.values():
+                listener.close()
+            if box:
+                box.close()
 
 
 class Connections:
@@ -353,17 +488,20 @@ class Connections:
             self.opened[link] = (seq, old_up + up, old_down + down)
             self.log.update(seq, bytes_out=old_up + up, bytes_in=old_down + down)
             return True
+        # The recorder matches the client TCP inode to a process in the observer's
+        # /proc. Shared sockets and short-lived clients make this an attribution hint.
         chain = data.get("process", {}).get("chain", [])
         seq = self.log.emit("connection", t=(data.get("timing", {}).get("start") or stamp()),
                             host=dest["host"], port=dest["port"], proto="tcp",
                             result="refused" if data.get("decision") == "refused" or data.get("error") else "allowed",
-                            pid=chain[0]["pid"] if chain else None, bytes_out=up, bytes_in=down)
+                            pid=chain[0]["pid"] if chain else None, pid_hint=bool(chain), bytes_out=up, bytes_in=down)
         if record["action"] == "opened":
             self.opened[record["id"]] = (seq, up, down)
         return True
 
 
-async def observe(log: SessionLog, control: Control, session: dict, box_args, command, env, tools, roots, hook_port) -> int:
+async def observe(log: SessionLog, control: Control, session: dict, box_args, command, tools, roots, hook_port,
+                  *, cwd: Path | None = None) -> int:
     from aqt_egress.attribution import Box
     from aqt_egress.proxy import Egress, host_addresses, make_master, serve_listeners
     from aqt_egress.resolver import ResolverProtocol
@@ -378,11 +516,12 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
     box = None
     sockets, servers, transports = {}, [], []
     programs = None
+    reports = ToolReports(log)
     start_record = None
     reason = None
     ended = None
     visible: dict[tuple[str, str], tuple[int, dict]] = {}
-    baseline = None
+    baseline = baseline_running = None
 
     def read_trace(handle) -> None:
         # Do not consume the tail of a line still being written by strace.
@@ -393,9 +532,6 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
                 break
             programs.line(raw.decode("ascii", "replace"))
             position += len(raw)
-
-    def scan_files():
-        return manifest(roots, private={"~/.claude.json"})
 
     def source_off(code: str, **args) -> None:
         log.emit("session", what="source-off", detail_code=code, detail_args=args)
@@ -410,11 +546,12 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
                 coverage["files"] = "sampled"
                 source_off("file_snapshot_failed", phase=phase)
             return  # An unreadable path is not evidence of a deletion.
-        if baseline is None:
+        reference = baseline_running if phase == "rescan" else baseline
+        if reference is None:
             return
         now = t or stamp()
         changed = {}
-        for row in file_changes(baseline, fresh):
+        for row in file_changes(reference, fresh, roots):
             key = (row["root"], row["path"])
             if key in visible:
                 seq, previous = visible[key]
@@ -431,12 +568,13 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
     async def rescan():
         while True:
             await asyncio.sleep(RUNNING_RESCAN)
-            changes(await asyncio.to_thread(scan_files), phase="rescan")
+            changes(await asyncio.to_thread(manifest, roots, interim=True), phase="rescan")
+            reports.link()
             addon.refresh_addresses(await asyncio.to_thread(host_addresses))
 
     scan_task = None
     try:
-        box = TracedBox(log, control, box_args, command, env, *tools)
+        box = TracedBox(log, control, box_args, command, *tools)
         facts, sockets = open_listeners(box.init_pid, proc=str(box.proc), local_ports=(0,) if hook_port else ())
         if not facts.get("loopback"):
             raise ActivityProblem("activity_egress")
@@ -451,7 +589,7 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
             if ipv6 := sockets.pop("local6:0", None):
                 ipv6.close()
             hook_port.write_text(str(listener.getsockname()[1]), encoding="ascii")
-            servers.append(await serve_hooks(listener, log.directory))
+            servers.append(await serve_hooks(listener, log.directory, on_hook=reports.hook))
         servers.extend(await serve_listeners(master, addon, sockets))
         loop = asyncio.get_running_loop()
         for name in ("dns", "dns6"):
@@ -459,9 +597,10 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
                 transport, _ = await loop.create_datagram_endpoint(lambda: ResolverProtocol(addon.on_lookup),
                                                                     sock=sockets[name])
                 transports.append(transport)
-        initial, complete = await asyncio.to_thread(scan_files)
+        initial, complete = await asyncio.to_thread(manifest, roots)
         if complete:
             baseline = initial
+            baseline_running = interim_baseline(initial, roots)
         else:
             coverage["files"] = "off"
         if control.stopped_at is not None:
@@ -471,7 +610,7 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
         start_record = await asyncio.to_thread(log.start, session)
         if not complete:
             source_off("file_snapshot_failed", phase="start")
-        programs = Programs(session["project"], log.emit, log.update, init_pid=box.init_pid)
+        programs = Programs(str(cwd or session["project"]), log.emit, log.update, init_pid=box.init_pid)
         scan_task = asyncio.create_task(rescan())
         box.release()
         control.reply(ready=True)
@@ -507,6 +646,7 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
         if scan_task:
             scan_task.cancel()
             await asyncio.gather(scan_task, return_exceptions=True)
+        reports.sealed = True
         for server in servers:
             server.close()
         for transport in transports:
@@ -518,7 +658,8 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
         await asyncio.gather(proxy_task, return_exceptions=True)
         if log.header.is_file():
             ended = ended or stamp()
-            changes(await asyncio.to_thread(scan_files), phase="end", t=ended)
+            changes(await asyncio.to_thread(manifest, roots), phase="end", t=ended)
+            reports.link()
             reason = reason or "tracer_lost"
             state = "ended" if reason in ("harness_exited", "stopped") else "lost"
             log.finish(state, reason, ended, coverage, start_record=start_record)
@@ -526,19 +667,21 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
     return box.process.returncode if reason == "harness_exited" else int(reason != "stopped")
 
 
-def run(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, extra: tuple[str, ...] = ()) -> int:
+def run(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, extra: tuple[str, ...] = (),
+        cwd: Path | None = None) -> int:
     with log.claim() as claimed, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         if not claimed or log.header.exists():
             raise ActivityProblem("activity_start")
         control = Control(log.directory.name, listener, sock)
         try:
             tools = check_tools()
-            box_args, command, env, roots, grants, version, hook_port = prepare(log, project, harness, extra)
+            box_args, command, mounts, version, hook_port = prepare(log, project, harness, extra, bwrap=tools[0], cwd=cwd)
             session = {"id": log.directory.name, "project": str(project), "harness": harness, "harness_version": version,
                        "started": stamp(), "ended": None, "state": "running", "observed": "partial",
-                       "coverage": dict(COVERAGE), "grants": grants, "counts": dict.fromkeys(COVERAGE, 0),
+                       "coverage": dict(COVERAGE), "grants": mounts.grants(), "notes": mounts.notes,
+                       "counts": dict.fromkeys(COVERAGE, 0),
                        "log_hash": None, "end_reason": None}
-            return asyncio.run(observe(log, control, session, box_args, command, env, tools, roots, hook_port))
+            return asyncio.run(observe(log, control, session, box_args, command, tools, mounts.roots(), hook_port, cwd=cwd))
         finally:
             listener.shutdown(socket.SHUT_RDWR)
             log.clear_runtime()
@@ -550,46 +693,106 @@ def run_unobserved(log: SessionLog, project: Path, harness: str, sock: socket.so
             raise ActivityProblem("activity_start")
         control = Control(log.directory.name, listener, sock)
         coverage = dict.fromkeys(COVERAGE, "off")
-        command = [str(harness_path(harness))]
-        with subprocess.Popen(command, cwd=project, env=system_env()) as agent:
-            control.process = agent
-            try:
-                start_record = log.start({"id": log.directory.name, "project": str(project), "harness": harness,
-                                          "started": stamp(), "ended": None, "state": "running", "observed": "none",
-                                          "coverage": coverage, "counts": dict.fromkeys(COVERAGE, 0),
-                                          "end_reason": None})
-                control.reply(ready=True)
-                result = agent.wait()
-            finally:
-                if agent.poll() is None:
-                    agent.kill()
-            reason = "stopped" if control.stopped_at is not None else "harness_exited"
-            log.finish("ended", reason, stamp(), coverage, start_record=start_record)
-            return result
+        command = [str(harness_path(harness)), *(["--no-daemon"] if harness == "codex" else [])]
+        try:
+            env = dict(system_env(), AQT_UNOBSERVED_SESSION=log.directory.name)
+            with subprocess.Popen(command, cwd=project, env=env) as agent:
+                control.process = agent
+                try:
+                    start_record = log.start({"id": log.directory.name, "project": str(project), "harness": harness,
+                                              "started": stamp(), "ended": None, "state": "running", "observed": "none",
+                                              "coverage": coverage, "counts": dict.fromkeys(COVERAGE, 0),
+                                              "end_reason": None})
+                    control.reply(ready=True)
+                    result = agent.wait()
+                finally:
+                    if agent.poll() is None:
+                        agent.kill()
+                reason = "stopped" if control.stopped_at is not None else "harness_exited"
+                log.finish("ended", reason, stamp(), coverage, start_record=start_record)
+                return result
+        finally:
+            log.clear_runtime()
+
+
+def detach_appimage_runtime(directory: Path, args: list[str]) -> None:
+    appdir = os.environ.get("APPDIR")
+    if not (getattr(sys, "frozen", False) and appdir):
+        return
+    mount = Path(appdir).resolve()
+    executable = Path(sys.executable).resolve()
+    if not executable.is_relative_to(mount):
+        return
+    # The runtime and its shared libraries must stay available even when
+    # the desktop (or the AppImage startup process) releases its FUSE mount.
+    runtime = directory / "runtime"
+    shutil.copytree(executable.parent, runtime)
+    launcher = str(runtime / executable.name)
+    env = system_env()
+    env.pop("APPDIR", None)
+    for key in ("LD_LIBRARY_PATH", "PATH"):
+        if key in env:
+            env[key] = os.pathsep.join(part for part in env[key].split(os.pathsep)
+                                       if part and not Path(part).is_relative_to(mount))
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    os.execve(launcher, [launcher, "-m", "aqt_ui.activity_box", *args], env)
+
+
+def _wrapper_args(harness: str, extra: list[str]) -> list[str]:
+    if harness not in HARNESSES:
+        raise ActivityProblem("activity_harness_choice", 400)
+    os.environ["PATH"] = without_wrappers(os.environ.get("PATH", os.defpath))
+    # A wrapper changes session starts; installers and updates still run the
+    # real command with its normal home and installation paths.
+    if not observe_status()["on"] or (extra and extra[0] in ("update", "install", "--update")):
+        binary = shutil.which(harness) or str(harness_path(harness))
+        os.execve(binary, [binary, *extra], system_env())
+    cwd = Path.cwd().resolve()
+    connected = [p.resolve() for p in load_config().projects if cwd.is_relative_to(p.resolve())]
+    repo = _git(cwd, "rev-parse", "--show-toplevel")
+    project = max(connected, key=lambda p: len(p.parts), default=Path(repo[0]).resolve() if repo else cwd)
+    session, _ = new_session()
+    return [session, str(project), harness, "--in-place", str(cwd), *extra]
 
 
 def main() -> int:
-    session, project, harness, *options = sys.argv[1:]
-    if not SESSION_ID.fullmatch(session) or harness not in ("claude", "codex") or options not in ([], ["--unobserved"]):
-        return 2
-    signal.signal(signal.SIGINT, lambda *_: None)     # leave Ctrl-C for the command in the terminal
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.connect(control_address(session, startup=True))
-        if not local_peer(sock):
+    args = sys.argv[1:]
+    try:
+        if args[:1] == ["--wrapped"] and len(args) >= 2:
+            args = _wrapper_args(args[1], args[2:])
+        if len(args) < 3:
+            return 2
+        session, project, harness, *options = args
+        if not SESSION_ID.fullmatch(session) or harness not in HARNESSES:
+            return 2
+        wrapped = options[:1] == ["--in-place"] and len(options) >= 2
+        if not wrapped and options not in ([], ["--unobserved"]):
             return 2
         log = SessionLog(folder() / session)
-        try:
+        detach_appimage_runtime(log.directory, args)
+        signal.signal(signal.SIGINT, lambda *_: None)  # leave Ctrl-C for the command in the terminal
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            if wrapped:
+                return run(log, Path(project), harness, sock, extra=tuple(options[2:]), cwd=Path(options[1]))
+            sock.connect(control_address(session, startup=True))
+            if not local_peer(sock):
+                return 2
+            os.environ["PATH"] = terminal_path()
             launch = run_unobserved if options else run
-            return launch(log, Path(project).resolve(), harness, sock)
-        except Exception as error:
-            code = error.code if isinstance(error, ActivityProblem) else "activity_start"
             try:
-                sock.sendall(_dump({"code": code}))
-            except OSError:
-                pass
-            problem = words(code)
-            print(problem["message"], problem["message_de"], sep="\n", file=sys.stderr)
-            return 1
+                return launch(log, Path(project).resolve(), harness, sock)
+            except Exception as error:
+                code = error.code if isinstance(error, ActivityProblem) else "activity_start"
+                try:
+                    sock.sendall(_dump({"code": code}))
+                except OSError:
+                    pass
+                raise
+    except Exception as error:
+        code = error.code if isinstance(error, ActivityProblem) else "activity_start"
+        problem = words(code)
+        print(problem["message"], problem["message_de"], sep="\n", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

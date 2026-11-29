@@ -14,8 +14,29 @@ from datetime import UTC, datetime
 from difflib import unified_diff
 from pathlib import Path
 
+_SHELLS = {"bash", "dash", "sh", "zsh", "fish", "ash", "ksh"}
+_HOOK = re.compile(r"(?:^|[ /])aqt(?:(?:-toolkit)? (?:trail|quarantine|change)|-(?:trail|quarantine|change)) "
+                   r"(?:hook (?:claude-code|commit-msg)|check-commit|released)\b")
+
+
+def shell_command(exe: str, argv: list[str]) -> str | None:
+    if Path(exe).name in _SHELLS:
+        for index, arg in enumerate(argv[1:-1], 1):
+            if arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
+                return argv[index + 1]
+    return None
+
+
+def _aqt_hook(exe: str, argv: list[str]) -> bool:
+    if exe.startswith("/run/aqt-activity/bin/"):
+        return bool(_HOOK.search(" ".join([exe, *argv[1:]])))
+    if "-m" in argv and "aqt_ui.activity_hooks" in argv:
+        return True
+    return bool(_HOOK.search(shell_command(exe, argv) or " ".join(argv)))
+
+
 GATE_NAME = "aqt-activity-gate"
-TRACE_CALLS = "execve,execveat,clone,clone3,fork,vfork,chdir,fchdir,setsid"
+TRACE_CALLS = "execve,execveat,clone,clone3,fork,vfork,chdir,fchdir"
 _LINE = re.compile(r"^(\d+)\s+(\d+\.\d+)\s+(.*)$")
 _RETURN = re.compile(r"\)\s+= (\d+)(?: /\* (\d+) in strace's PID NS \*/)?$")
 _STRING = r'"(?:\\.|[^"\\])*"'
@@ -68,7 +89,7 @@ class Process:
     parent: int | None
     group: int
     cwd: list[str]                  # shared when the kernel shares CLONE_FS
-    detached: bool = False
+    hook: bool = False
 
 
 class Programs:
@@ -86,11 +107,13 @@ class Programs:
         self.root_exit: int | None = None
         self.harness_pid: int | None = None
         self.harness_ended: float | None = None
-        self.detached_kills: list[tuple[int, float]] = []
+        self.kills: list[tuple[int, float]] = []
         self.inflight: dict[int, tuple[str, str]] = {}
         self.processes: dict[int, Process] = {}
         self.pending: dict[int, list[tuple[str, str]]] = {}
         self.active: dict[int, int] = {}
+        self.children: dict[int, set[int]] = {}
+        self.exits: dict[int, float] = {}
         self.began = False
 
     def line(self, raw: str) -> None:
@@ -136,9 +159,14 @@ class Programs:
             code = self._exit(exit_match)
             if pid == self.harness_pid:
                 self.harness_ended = float(t)
-            if proc.detached and code == -signal.SIGKILL and pid in self.active:
-                self.detached_kills.append((self.active[pid], float(t)))
+            if code == -signal.SIGKILL and pid in self.active:
+                self.kills.append((self.active[pid], float(t)))
+            self.exits[pid] = float(t)
             self._end(pid, t, code)
+            for child in self.children.pop(pid, ()):
+                if child in self.active:
+                    self.update(self.active[child], background=True)
+            self.children.get(proc.parent, set()).discard(pid)
             self.processes.pop(pid, None)
             return
         result = _RETURN.search(call)
@@ -150,7 +178,10 @@ class Programs:
                 thread = "CLONE_THREAD" in call
                 parent = proc.parent if thread or "CLONE_PARENT" in call else proc.group
                 self.processes[child] = Process(parent, proc.group if thread else child,
-                                                proc.cwd if "CLONE_FS" in call else proc.cwd.copy(), proc.detached)
+                                                proc.cwd if "CLONE_FS" in call else proc.cwd.copy(),
+                                                proc.hook)
+                if parent is not None and not thread:
+                    self.children.setdefault(parent, set()).add(child)
                 for child_t, child_call in self.pending.pop(child, ()):
                     self._handle(child, child_t, child_call)
             return
@@ -164,17 +195,18 @@ class Programs:
             if dest:
                 proc.cwd[0] = dest[1]
             return
-        if call.startswith("setsid("):
-            proc.detached = True
-            if pid in self.active:
-                self.update(self.active[pid], detached=True)
-            return
         match = _EXEC.match(call)
         if match and (execution := _exec_arguments(match[1], match[2], proc.cwd[0])):
             exe, argv = execution
             self._end(pid, t, None)
+            proc.hook = _aqt_hook(exe, argv) or proc.hook
+            tags = {}
+            if proc.parent in self.exits and self.exits[proc.parent] <= float(t):
+                tags["background"] = True
+            if proc.hook:
+                tags["aqt_hook"] = True
             self.active[pid] = self.emit("program", t=stamp(float(t)), pid=pid, ppid=proc.parent, exe=exe,
-                                         argv=argv, cwd=proc.cwd[0], exit=None, ended=None, detached=proc.detached)
+                                         argv=argv, cwd=proc.cwd[0], exit=None, ended=None, **tags)
 
     @staticmethod
     def _exit(match) -> int | None:
@@ -186,7 +218,9 @@ class Programs:
     def _end(self, pid: int, t: str, code: int | None) -> None:
         seq = self.active.pop(pid, None)
         if seq is not None:
-            self.update(seq, exit=code, ended=stamp(float(t)))
+            parent_end = self.exits.get(self.processes[pid].parent)
+            fields = {"background": True} if parent_end is not None and parent_end < float(t) else {}
+            self.update(seq, exit=code, ended=stamp(float(t)), **fields)
 
     def finish(self, ended: str, *, stopped_at: float | None = None) -> bool:
         # Salvage successful execs whose fork line did not make it out before the tracer died.
@@ -195,12 +229,13 @@ class Programs:
             self.processes[pid] = Process(None, pid, [self.project])
             for t, call in pending:
                 self._handle(pid, t, call)
-        for seq, when in self.detached_kills:
+        for seq, when in self.kills:
             if ((stopped_at is not None and when >= stopped_at)
                     or (self.harness_ended is not None and when >= self.harness_ended)):
                 self.update(seq, ended_by="box")
         for pid, seq in self.active.items():
-            fields = {"ended_by": "box"} if self.processes[pid].detached else {}
+            proc = self.processes[pid]
+            fields = {"ended_by": "box"} if proc.parent in self.exits else {}
             self.update(seq, ended=ended, **fields)
         self.active.clear()
         return complete
@@ -208,17 +243,32 @@ class Programs:
 
 PREVIEW_BYTES = 64 * 1024
 DIFF_BYTES = 8192
+DEPENDENCY_DIRS = {".venv", "node_modules", "__pycache__", ".tox", ".nox", ".cache"}
+
+
+@dataclass(frozen=True)
+class FileRoot:
+    source: Path
+    place: str
+    covered: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
 class File:
-    digest: str
+    fingerprint: str | tuple[int, int]
     size: int
     text: str | None
     mode: int
+    private: bool = False
 
 
-def _regular(fd: int, name: str, preview: bool) -> File | None:
+def _secret_name(name: str) -> bool:
+    name = name.casefold()
+    return (name.startswith(".env") or name.endswith((".pem", ".key"))
+            or "credentials" in name or name == "auth.json")
+
+
+def _regular(fd: int, name: str) -> File | None:
     # A path may be swapped while an agent is writing. Avoid following links
     # out of the granted roots, and don't let a substituted pipe block a scan.
     f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
@@ -231,11 +281,11 @@ def _regular(fd: int, name: str, preview: bool) -> File | None:
         size = 0
         for block in iter(lambda: handle.read(128 * 1024), b""):
             digest.update(block)
-            if preview and len(head) < PREVIEW_BYTES:
+            if len(head) < PREVIEW_BYTES:
                 head.extend(block[:PREVIEW_BYTES - len(head)])
             size += len(block)
         text = None
-        if preview and b"\x00" not in head:
+        if b"\x00" not in head:
             try:
                 text = codecs.getincrementaldecoder("utf-8")().decode(head, final=size <= len(head))
             except UnicodeError:
@@ -243,60 +293,74 @@ def _regular(fd: int, name: str, preview: bool) -> File | None:
         return File(digest.hexdigest(), size, text, mode)
 
 
-def manifest(roots: dict[str, Path], *, private: set[str] = frozenset()) -> tuple[dict, bool]:
-    """Hashes of regular files and link targets. Read text prefixes for diffs."""
+def manifest(roots: dict[str, FileRoot], *, interim: bool = False) -> tuple[dict, bool]:
+    """Record metadata everywhere and read content only in previewable locations."""
     files = {}
     complete = True
 
-    def scan(fd: int, label: str, prefix: str = "") -> None:
+    def record(fd: int, name: str, info: os.stat_result, label: str, rel: str, private: bool) -> None:
+        nonlocal complete
+        if private or not stat.S_ISREG(info.st_mode):
+            item = File((info.st_mtime_ns, info.st_ctime_ns), info.st_size, None, info.st_mode, private)
+        else:
+            item = _regular(fd, name)
+        if item is None:
+            complete = False
+        else:
+            files[label, rel] = item
+
+    def scan(fd: int, label: str, private: bool, covered: frozenset[str], prefix: str = "") -> None:
         nonlocal complete
         with os.scandir(fd) as entries:
             for entry in entries:
                 rel = prefix + entry.name
+                if rel in covered:
+                    continue
+                secret = private or _secret_name(entry.name)
                 try:
                     info = entry.stat(follow_symlinks=False)
                     if stat.S_ISDIR(info.st_mode):
+                        if interim and entry.name in DEPENDENCY_DIRS:
+                            continue
                         child = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                         try:
-                            scan(child, label, rel + "/")
+                            scan(child, label, secret, covered, rel + "/")
                         finally:
                             os.close(child)
-                    elif stat.S_ISLNK(info.st_mode):
-                        target = os.fsencode(os.readlink(entry.name, dir_fd=fd))
-                        files[label, rel] = File(hashlib.sha256(target).hexdigest(), len(target), None, info.st_mode)
-                    elif stat.S_ISREG(info.st_mode):
-                        preview = label not in private and entry.name not in (".credentials.json", "auth.json")
-                        item = _regular(fd, entry.name, preview)
-                        if item is not None:
-                            files[label, rel] = item
-                        else:
-                            complete = False
                     else:
-                        files[label, rel] = File("", 0, None, info.st_mode)
+                        record(fd, entry.name, info, label, rel, secret)
                 except FileNotFoundError:
                     continue            # gone while listing
                 except OSError:
                     complete = False
 
-    for label, path in roots.items():
+    for label, root in roots.items():
+        if interim and root.place == "cache":
+            continue
+        path = root.source
+        private = root.place not in ("project", "allowed") or _secret_name(Path(label).name)
         try:
-            if path.is_file():
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode):
                 directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                 try:
-                    item = _regular(directory, path.name, label not in private)
-                    if item:
-                        files[label, Path(label).name] = item
+                    record(directory, path.name, info, label, Path(label).name, private)
                 finally:
                     os.close(directory)
                 continue
             directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                scan(directory, label)
+                scan(directory, label, private, root.covered)
             finally:
                 os.close(directory)
         except OSError:
             complete = False
     return files, complete
+
+
+def interim_baseline(files: dict, roots: dict[str, FileRoot]) -> dict:
+    return {key: value for key, value in files.items() if roots[key[0]].place != "cache"
+            and not DEPENDENCY_DIRS.intersection(key[1].split("/")[:-1])}
 
 
 def _diff(name: str, old: File | None, new: File | None) -> tuple[str | None, bool]:
@@ -317,13 +381,40 @@ def _diff(name: str, old: File | None, new: File | None) -> tuple[str | None, bo
     return result, clipped
 
 
-def file_changes(before: dict, after: dict):
+def _runs_later(path: str, place: str) -> bool:
+    parts = Path(path).parts
+    if not parts:
+        return False
+    top = parts[0]
+    if place == "harness" and (top in ("CLAUDE.md", "hooks", "commands", "agents")
+                               or top.startswith("settings") and top.endswith(".json")):
+        return True
+    if place == "worktree_git" and (top in ("hooks", "config") or path.endswith("/config.worktree")):
+        return True
+    if parts[-1] == ".mcp.json":
+        return True
+    for index, part in enumerate(parts[:-1]):
+        inner = parts[index + 1]
+        if part == ".git" and inner in ("config", "hooks"):
+            return True
+        if part == ".claude" and inner.startswith("settings") and inner.endswith(".json"):
+            return True
+    return False
+
+
+def file_changes(before: dict, after: dict, roots: dict[str, FileRoot]):
     for root, path in sorted(before.keys() | after.keys()):
         old, new = before.get((root, path)), after.get((root, path))
-        if old and new and (old.mode, old.digest) == (new.mode, new.digest):
+        if old and new and (old.mode, old.size, old.fingerprint) == (new.mode, new.size, new.fingerprint):
             continue
-        # Unix filenames need not be valid UTF-8. The hashes still cover the underlying bytes.
+        # Unix filenames need not be valid UTF-8. The snapshot uses the underlying bytes.
         display = os.fsencode(path).decode("utf-8", "replace")
-        diff, clipped = _diff(display, old, new)
-        yield {"root": root, "path": display, "change": "deleted" if new is None else "added" if old is None else "modified",
-               "diff": diff, "diff_truncated": clipped, "size": (new or old).size}
+        row = {"root": root, "path": display, "place": roots[root].place,
+               "change": "deleted" if new is None else "added" if old is None else "modified",
+               "size": (new or old).size}
+        if _runs_later(path, row["place"]):
+            row["runs_later"] = True
+        if not (new or old).private:
+            diff, clipped = _diff(display, old, new)
+            row.update(diff=diff, diff_truncated=clipped)
+        yield row

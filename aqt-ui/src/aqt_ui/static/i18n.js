@@ -1375,6 +1375,7 @@ export const DE = {
 // "Needs you" entries by key: [title, detail]; {name} takes the entry's values, null keeps the
 // tool's own words, "@reason" the gate reason in German.
 export const NEEDS = {
+  observation_outside: ["Sitzung außerhalb von AQT", "Aktivität zeigt die Angaben des Agenten."],
   observation_interrupted: ["Beobachtung unterbrochen", "Öffne Aktivität, um zu sehen, wo die Beobachtung aufgehört hat."],
   trail_missing: ["Noch kein Audit Trail", null],
   trail_broken: ["Audit Trail beschädigt ab Seq {seq}", null],

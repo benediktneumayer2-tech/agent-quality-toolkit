@@ -1,12 +1,15 @@
 """Normalization and the Activity API without a terminal or a provider account."""
 
+import asyncio
+import json
+import socket
 import sys
 from pathlib import Path
 
 import pytest
 
 from aqt_ui.activity import SessionLog, folder
-from aqt_ui.activity_events import DIFF_BYTES, Programs, file_changes, manifest
+from aqt_ui.activity_events import DIFF_BYTES, FileRoot, Programs, file_changes, interim_baseline, manifest
 from aqt_ui.config import UiConfig
 from aqt_ui.core import Core
 from aqt_ui.guard import Guard, Mode
@@ -47,9 +50,10 @@ def test_strace_resumed_execs_context_and_exit():
     assert rows[2] == {
         "t": "1970-01-01T00:01:40.053+00:00", "exe": "/usr/bin/curl", "pid": 8, "ppid": 7,
         "argv": ["curl", "https://example.com/a?str=one = two", "é", "a]"], "cwd": "/project/docs",
-        "detached": False, "exit": 6, "ended": "1970-01-01T00:01:40.060+00:00",
+        "exit": 6, "ended": "1970-01-01T00:01:40.060+00:00",
     }
-    assert rows[3]["detached"] and rows[3]["ended"] is None
+    assert rows[3]["background"] and rows[3]["ended"] is None
+    assert "background" not in rows[1] and "background" not in rows[2]
     assert parser.finish("1970-01-01T00:01:40.120+00:00")
     assert rows[3]["ended"] == "1970-01-01T00:01:40.120+00:00"
     assert rows[3]["ended_by"] == "box"
@@ -68,7 +72,7 @@ def test_manifest_text_binary_and_links(tmp_path):
     except OSError:
         pytest.skip("this filesystem does not allow test symlinks")
     (root / ".credentials.json").write_text("example placeholder")
-    roots = {str(root): root}
+    roots = {str(root): FileRoot(root, "project")}
     before, complete = manifest(roots)
     assert complete
     (root / "link").unlink()
@@ -79,15 +83,84 @@ def test_manifest_text_binary_and_links(tmp_path):
     (root / ".credentials.json").write_text("updated placeholder")
     after, complete = manifest(roots)
     assert complete
-    by_path = {row["path"]: row for row in file_changes(before, after)}
+    by_path = {row["path"]: row for row in file_changes(before, after, roots)}
     assert set(by_path) == {"readme", "remove", "link", "binary", "long", ".credentials.json"}
     assert by_path["readme"]["change"] == "modified"
     assert "-before\n+after\n" in by_path["readme"]["diff"]
     assert by_path["remove"]["change"] == "deleted"
     assert by_path["binary"]["diff"] is None and by_path["binary"]["size"] == 3
-    assert by_path[".credentials.json"]["diff"] is None
+    assert "diff" not in by_path[".credentials.json"]
     assert len(by_path["long"]["diff"].encode()) <= DIFF_BYTES
     assert by_path["long"]["diff"] == "x" * DIFF_BYTES and by_path["long"]["diff_truncated"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses Linux directory file descriptors")
+def test_harness_cache_temp_and_secret_contents_never_enter_the_journal(tmp_path):
+    project = tmp_path / "project"
+    allowed = tmp_path / "allowed"
+    claude = tmp_path / ".claude"
+    codex = tmp_path / ".codex"
+    cache = tmp_path / "downloads"
+    temp = tmp_path / "temp"
+    log_dir = tmp_path / "journal"
+    for directory in (project, allowed, claude, codex, cache, temp, log_dir):
+        directory.mkdir()
+    config = tmp_path / ".claude.json"
+    config.touch()
+    roots = {str(path): FileRoot(path, place) for path, place in (
+        (project, "project"), (allowed, "allowed"), (claude, "harness"), (config, "harness"),
+        (codex, "harness"), (cache, "cache"), (temp, "temp"))}
+    before, complete = manifest(roots)
+    assert complete
+
+    transcript = claude / "projects" / "sample" / "transcript.jsonl"
+    transcript.parent.mkdir(parents=True)
+    samples = {
+        transcript: '{"message":"TRANSCRIPT_MARKER"}',
+        config: '{"emailAddress":"example@example.invalid","accountUuid":"ACCOUNT_MARKER"}',
+        claude / ".credentials.json": '{"accessToken":"CLAUDE_TOKEN_MARKER"}',
+        codex / "auth.json": '{"tokens":"CODEX_TOKEN_MARKER"}',
+        cache / "download.txt": "CACHE_MARKER",
+        temp / "temp.txt": "TEMP_MARKER",
+        project / ".env.local": "ENV_MARKER",
+        project / "secret.pem": "PEM_MARKER",
+        allowed / "secret.key": "KEY_MARKER",
+        allowed / "cloud-Credentials.txt": "CREDENTIALS_MARKER",
+    }
+    for path, content in samples.items():
+        path.write_text(content)
+    (project / "notes.txt").write_text("project preview")
+    (allowed / "notes.txt").write_text("allowed preview")
+    after, complete = manifest(roots)
+    assert complete
+
+    (claude / "commands").mkdir()
+    (claude / "commands" / "demo.md").write_text("HARNESS_COMMAND_MARKER")
+    (project / ".git" / "hooks").mkdir(parents=True)
+    (project / ".git" / "hooks" / "pre-commit").write_text("project hook")
+    (project / "node_modules").mkdir()
+    (project / "node_modules" / "dependency.js").write_text("package source")
+    after, complete = manifest(roots)
+    assert complete
+    interim, complete = manifest(roots, interim=True)
+    assert complete and interim == interim_baseline(after, roots)
+    assert not any("node_modules/" in path or root == str(cache) for root, path in interim)
+    log = SessionLog(log_dir)
+    with log.claim():
+        rows = list(file_changes(before, after, roots))
+        for row in rows:
+            log.emit("file", **row)
+    raw = log.events.read_text()
+    assert all(marker not in raw for marker in
+               ("_MARKER", "emailAddress", "accountUuid", "example@example.invalid"))
+    assert "project preview" in raw and "allowed preview" in raw
+    pinned = {row["place"]: row for row in rows if row.get("runs_later")}
+    assert pinned["project"]["diff"] == "project hook"
+    assert "diff" not in pinned["harness"]
+    for path, content in samples.items():
+        row = next(row for row in rows if Path(row["path"]).name == path.name)
+        assert row["size"] == len(content.encode())
+        assert "diff" not in row and "content" not in row
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="A1 is available on Linux")
@@ -123,7 +196,180 @@ def test_activity_paging_and_filter(env):
                                        (Mode(True), ["desktop", "claude", "systemd"])])
 def test_activity_writes_refused(env, mode, peer):
     core = Core(UiConfig(), mode, Guard(mode, environ={}, peer_lookup=lambda *_: peer))
-    for url in ("/api/sessions", "/api/sessions/s-20261129-100000-aabbccddeeff/stop"):
+    for url in ("/api/sessions", "/api/sessions/s-20261129-100000-aabbccddeeff/stop",
+                "/api/projects/grants", "/api/projects/grants/remove", "/api/settings/observe-every-start"):
         answer = core.handle("POST", url, {}, {"project": str(env), "harness": "claude"})
         assert answer.status == 403
     assert not folder().exists()
+
+
+def test_activity_relay_refuses_decisions_and_sessions_and_labels_hooks(trail, env):
+    from aqt_ui.activity_hooks import serve_hooks
+    from conftest import trail_records
+
+    sid = "s-relay-test"
+    directory = env / sid
+    directory.mkdir()
+    argv = ["trail", "hook", "claude-code"]
+
+    async def exercise():
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            host, port = listener.getsockname()
+            async with await serve_hooks(listener, directory):
+                async def send(request):
+                    reader, writer = await asyncio.open_connection(host, port)
+                    writer.write(json.dumps(request).encode() + b"\n")
+                    result = json.loads(await reader.readline())
+                    writer.close()
+                    await writer.wait_closed()
+                    return result["exit"]
+
+                for record in ({"type": "decision", "action": "approve"},
+                               {"type": "activity.session", "action": "ended", "hook_event_name": "SessionEnd"}):
+                    assert await send({"op": "append", "record": record}) == 2
+                    assert await send({"argv": argv, "input": json.dumps(record)}) == 2
+                event = {"hook_event_name": "PreToolUse", "session_id": "spoofed", "tool_name": "Bash",
+                         "tool_use_id": "call-1", "tool_input": {"command": "echo example"}}
+                assert await send({"argv": argv, "input": json.dumps(event)}) == 0
+
+    asyncio.run(exercise())
+    records = trail_records(trail)
+    hooks = [row for row in records if row["type"] == "trail.import"]
+    assert len(hooks) == 1
+    assert not {"decision", "activity.session"}.intersection(row["type"] for row in records)
+    assert hooks[0]["action"] == "tool.call"
+    assert hooks[0]["data"]["source"]["session"] == sid
+    assert hooks[0]["data"]["reported_from"] == {"kind": "inside_session", "session": sid}
+
+
+def test_project_grants_are_per_project_and_refuse_private_locations(env, monkeypatch):
+    project, other, allowed = (env / name for name in ("project", "other", "allowed"))
+    home = env / "home"
+    for path in (project, other, allowed, home):
+        path.mkdir()
+    mode = Mode(True)
+    core = Core(UiConfig(projects=[project, other]), mode, Guard(mode, environ={}, peer_lookup=lambda *_: ["desktop", "systemd"]))
+    url = "/api/projects/grants"
+    for name in (".", ".ssh", ".gnupg", ".local/share/keyrings", ".mozilla", ".config/chromium",
+                 ".aws", ".kube", ".docker", ".config/gh", ".npmrc", ".netrc", ".cargo"):
+        denied = core.handle("POST", url, {}, {"project": str(project), "path": str(home / name), "mode": "read"})
+        assert denied.status == 400 and denied.body["reason_code"] == "activity_grants"
+    with monkeypatch.context() as context:
+        context.setenv("AQT_SINK", f"unix:{allowed / 'trail.sock'}")
+        denied = core.handle("POST", url, {}, {"project": str(project), "path": str(allowed), "mode": "read"})
+        assert denied.status == 400 and denied.body["reason_code"] == "activity_grants"
+    grant = {"path": str(allowed), "mode": "write"}
+    assert core.handle("POST", url, {}, {"project": str(project), **grant}).body["grants"] == [grant]
+    assert core.handle("GET", url, {"project": str(project)}).body == {"grants": [grant]}
+    assert core.handle("GET", url, {"project": str(other)}).body == {"grants": []}
+    assert core.handle("POST", url + "/remove", {}, {"project": str(project), "path": str(allowed)}).body["grants"] == []
+
+
+def test_tool_account_links_bash_and_edit_and_marks_missing_program(tmp_path, monkeypatch):
+    from aqt_ui.activity_reports import ToolReports
+
+    log = SessionLog(tmp_path)
+    reports = ToolReports(log)
+    monkeypatch.setattr("aqt_ui.activity_reports.stamp", lambda: "2026-01-01T01:01:01.000+00:00")
+
+    def hook(call, tool, args, event="PreToolUse"):
+        reports.hook({"hook_event_name": event, "tool_use_id": call, "tool_name": tool, "tool_input": args,
+                      "cwd": "/project"})
+
+    with log.claim():
+        hook("command", "Bash", {"command": "git status"})
+        hook("edit", "Edit", {"file_path": "/project/notes.txt", "new_string": "DO_NOT_COPY_THIS"})
+        hook("missing", "Bash", {"command": "no matching process"})
+        shell = log.emit("program", pid=10, ppid=7, argv=["bash", "-c", 'eval "git status"'], exe="/bin/bash",
+                         t="2026-01-01T01:01:02.000+00:00")
+        git = log.emit("program", pid=11, ppid=10, argv=["git", "status"], exe="/usr/bin/git",
+                       t="2026-01-01T01:01:02.000+00:00")
+        connection = log.emit("connection", pid=11, host="example.invalid", t="2026-01-01T01:01:02.000+00:00")
+        edited = log.emit("file", root="/project", path="notes.txt", t="2026-01-01T01:01:06.000+00:00")
+        unrelated = log.emit("file", root="/project", path="different.txt", t="2026-01-01T01:01:06.000+00:00")
+        monkeypatch.setattr("aqt_ui.activity_reports.stamp", lambda: "2026-01-01T01:01:05.000+00:00")
+        hook("command", "Bash", {}, "PostToolUse")
+        hook("edit", "Edit", {}, "PostToolUse")
+        hook("missing", "Bash", {}, "PostToolUseFailure")
+        reports.link()
+    rows, _ = log.read()
+    assert [rows[seq]["tool_call"] for seq in (shell, git, connection, edited)] == ["command", "command", "command", "edit"]
+    assert "tool_call" not in rows[unrelated]
+    assert rows[1]["result"] == rows[2]["result"] == "ok"
+    assert rows[3]["result"] == "error" and rows[3]["unmatched"]
+    assert "DO_NOT_COPY_THIS" not in log.events.read_text()
+
+
+def test_terminal_hook_projects_only_the_agent_account_and_a_later_item(trail):
+    from aqt_evidence import open_sink
+    from aqt_trail.importers import claude_hook, to_records
+
+    for hook in ("SessionStart", "PreToolUse", "PostToolUse", "SessionEnd"):
+        raw = json.dumps({"hook_event_name": hook, "session_id": "native-session", "cwd": "/example/project",
+                          "tool_name": "Bash", "tool_use_id": "call-1"}).encode()
+        for record in to_records(claude_hook(raw, excerpt_chars=0))[0]:
+            open_sink().append(record)
+    core = Core(UiConfig(), Mode(False))
+    entries = core.handle("GET", "/api/sessions", {}).body["sessions"]
+    assert len(entries) == 1 and entries[0]["observed"] == "none"
+    assert set(entries[0]["coverage"].values()) == {"off"}
+    assert entries[0]["ended"]
+    sid = entries[0]["id"]
+    events = core.handle("GET", f"/api/sessions/{sid}/events", {}).body["events"]
+    assert len(events) == 1 and events[0]["source"] == "tool" and events[0]["result"] == "ok"
+    assert core.handle("GET", f"/api/sessions/{sid}/events", {"source": "program"}).body["events"] == []
+    later = [row for row in core.handle("GET", "/api/overview", {}).body["needs"] if row["id"] == f"activity:{sid}"]
+    assert len(later) == 1 and later[0]["lane"] == "later"
+    assert not folder().exists()
+
+
+def test_aqt_start_without_observation_uses_its_own_hook_lane(trail, monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from aqt_trail.cli import cmd_hook
+
+    sid = "s-20260101-010101-0123456789ab"
+    directory = folder() / sid
+    directory.mkdir(parents=True)
+    log = SessionLog(directory)
+    log.save({"id": sid, "observed": "none", "started": "2026-01-01T01:01:01+00:00", "state": "ended"})
+    monkeypatch.setenv("AQT_UNOBSERVED_SESSION", sid)
+    payload = {"hook_event_name": "PostToolUse", "session_id": "native-outside",
+               "tool_name": "Bash", "tool_use_id": "call-1"}
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=BytesIO(json.dumps(payload).encode())))
+    assert cmd_hook(None, trail) == 0
+
+    core = Core(UiConfig(), Mode(False))
+    assert [s["id"] for s in core.handle("GET", "/api/sessions", {}).body["sessions"]] == [sid]
+    events = core.handle("GET", f"/api/sessions/{sid}/events", {}).body["events"]
+    assert len(events) == 1 and events[0]["source"] == "tool" and events[0]["result"] == "ok"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the terminal wrappers support Linux")
+def test_observe_every_start_backs_up_and_restores_shell_files(env, monkeypatch):
+    from aqt_ui.activity_wrappers import wrapper_dir
+
+    home = env / "home"
+    home.mkdir()
+    rc = home / ".bashrc"
+    original = b"export SAMPLE=before\n"
+    rc.write_bytes(original)
+    rc.chmod(0o640)
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    mode = Mode(True)
+    core = Core(UiConfig(), mode, Guard(mode, environ={}, peer_lookup=lambda *_: ["desktop", "systemd"]))
+    route = "/api/settings/observe-every-start"
+    assert core.handle("GET", route, {}).body == {"on": False, "available": True}
+    assert core.handle("POST", route, {}, {"on": True}).body["on"]
+    assert {entry.name for entry in wrapper_dir().iterdir()} == {"claude", "codex"}
+    assert (wrapper_dir().parent / "shell-file-0.bak").read_bytes() == original
+    assert rc.read_bytes().startswith(original)
+    assert rc.stat().st_mode & 0o777 == 0o640
+    added = b"export ANOTHER=later\n"
+    with rc.open("ab") as stream:
+        stream.write(added)
+    assert core.handle("POST", route, {}, {"on": False}).body["on"] is False
+    assert rc.read_bytes() == original + added
+    assert not (home / ".profile").exists()

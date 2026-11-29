@@ -114,6 +114,7 @@ def test_box_probe_and_explicit_admin_fix_are_wired_without_running_pkexec(env, 
     helper = None
     monkeypatch.setattr(box_setup, "helper_path", lambda: helper)
     monkeypatch.setattr(box_setup, "_root_executable", lambda path: path == box_setup.SYSTEM_BWRAP)
+    monkeypatch.setattr(box_setup, "strace_path", lambda: "/usr/bin/strace")
     monkeypatch.setattr(box_setup, "_probe", lambda path: (True, None))
     assert get(core, "/api/setup/box") == {"available": True, "reason_code": "available", "fix": "none"}
 
@@ -159,6 +160,15 @@ def test_box_probe_and_explicit_admin_fix_are_wired_without_running_pkexec(env, 
     assert post(core, fix, {"allow": True}).body == {"ok": True, "reason_code": "available"}
     assert box_setup.box_path() == helper
     assert get(core, "/api/setup/box")["available"]
+
+
+def test_box_setup_reports_missing_strace(env, monkeypatch):
+    core = core_for()
+    monkeypatch.setattr(box_setup, "box_path", lambda: "/usr/bin/bwrap")
+    monkeypatch.setattr(box_setup, "strace_path", lambda: None)
+    status = get(core, "/api/setup/box")
+    assert status["available"] is False and status["reason_code"] == "strace_missing"
+    assert "strace" in status["message"] and "strace" in status["message_de"]
 
 
 @pytest.mark.parametrize("core_args", [{"mode": Mode(False, explicit=True)},
