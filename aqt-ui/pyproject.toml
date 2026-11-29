@@ -30,7 +30,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Quality Assurance",
 ]
-dependencies = ["aqt-spec>=0.3,<0.4", "aqt-trail>=0.3,<0.4"]
+dependencies = ["aqt-spec>=0.3,<0.4", "aqt-trail>=0.3,<0.4", "tomlkit>=0.12,<1"]
 
 [project.optional-dependencies]
 # Every view imports its package lazily; a missing one shows "not installed".

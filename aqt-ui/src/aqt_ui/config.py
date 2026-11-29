@@ -17,6 +17,7 @@ Everything else comes from the other tools' own configuration and environment va
 from __future__ import annotations
 
 import os
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,21 @@ from aqt_evidence import platform
 
 def config_home() -> Path:
     return platform.config_dir()
+
+
+def replace_text(path: Path, text: str) -> None:
+    """Replace a settings file atomically using a private file in the same directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(text.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 @dataclass

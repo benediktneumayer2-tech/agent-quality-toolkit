@@ -247,6 +247,80 @@ def test_project_preview_writes_nothing_and_connect_applies_only_the_chosen_item
     assert listed["can_disconnect"] is False
 
 
+def test_guided_setup_resumes_each_step_with_no_service_manager():
+    route = "/api/setup/state"
+    steps = ["cover", "recorder", "you", "project", "try", "tray"]
+
+    def expect(core, step):
+        done = steps if step == "done" else steps[:steps.index(step)]
+        assert get(core, route) == (200, {"step": step, "done": done, "resume": step not in ("cover", "done")})
+
+    first = core_for()
+    expect(first, "cover")
+    assert post(first, route, {"step": "tray"})[0] == 409
+    assert post(first, route, {"step": "cover"})[0] == 200
+    expect(core_for(), "recorder")
+    assert post(first, route, {"step": "recorder"})[0] == 409
+
+    try:
+        assert post(first, "/api/setup/apply", {"check": "trail.init"})[1]["ok"]
+        expect(core_for(), "recorder")
+        assert post(first, "/api/setup/apply", {"check": "writer"})[1]["hosted"]
+        assert post(first, route, {"step": "recorder"})[0] == 200
+    finally:
+        first.recorder.close()
+    second = core_for()
+    try:
+        expect(second, "you")
+        second.recorder.resume()
+        assert second.recorder.hosted
+        assert post(second, "/api/setup/enrol", enrol_body())[1]["ok"]
+        expect(core_for(), "project")
+        assert post(second, route, {"step": "project"})[0] == 200  # Later
+        expect(core_for(), "try")
+        case_id = post(second, "/api/setup/practice", {})[1]["case_id"]
+        expect(core_for(), "try")
+        case = f"/api/quarantine/{case_id}"
+        shown = get(second, case)[1]
+        status, result = post(second, f"{case}/release", {"reason": "Guided practice", "passphrase": PASSPHRASE,
+                                                         "content_sha256": shown["content_sha256"]})
+        assert status == 200 and result["ok"], result
+        expect(core_for(), "tray")
+        assert post(second, route, {"step": "tray"})[0] == 200
+        expect(core_for(), "done")
+        assert post(second, route, {"step": "tray"})[1]["resume"] is False
+    finally:
+        second.recorder.close()
+
+
+def test_git_init_only_initializes_a_connected_folder_and_enables_its_checks(tmp_path):
+    project_path = tmp_path / "project"
+    project_path.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    core = core_for()
+    route = "/api/projects/git-init"
+    assert post(core, route, {"project": str(other)})[0] == 400
+    assert not (other / ".git").exists()
+    assert post(core, "/api/projects/connect", {"path": str(project_path), "items": ["ui.project"]})[1]["ok"]
+    before = get(core, "/api/projects")[1]["projects"][0]
+    rows = {row["id"]: row for row in before["checks"]}
+    assert rows["project"]["details"]["fix"] == "git init" and "fix" not in rows["project"]
+    assert rows["project"]["explanation_code"] == "ui.project.choose_git_init"
+    assert not before["git"] and rows["change.settings"]["result"] == "skip"
+    get(core, "/api/changes")                                 # prime the cache before the write
+
+    assert post(core, route, {"project": str(project_path)}) == (200, {"ok": True})
+    after = get(core, "/api/projects")[1]["projects"][0]
+    rows = {row["id"]: row for row in after["checks"]}
+    assert after["git"] and rows["change.settings"]["result"] == "warn"
+    assert get(core, "/api/changes")[1]["projects"][0]["error"] is None
+    config = project_path / ".git" / "config"
+    before = (config.read_bytes(), config.stat().st_mtime_ns)
+    assert post(core, route, {"project": str(project_path)}) == (200, {"ok": True})
+    assert (config.read_bytes(), config.stat().st_mtime_ns) == before
+
+
 @LINUX_SYSTEMD
 def test_appimage_setup_records_from_the_saved_hook_without_path(tmp_path, monkeypatch, start_writer):
     core = core_for()

@@ -1,0 +1,182 @@
+"""The guided setup routes through the normal core guard, with isolated state."""
+
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from aqt_evidence import platform
+
+from aqt_ui import box_setup
+from aqt_ui.core import QueueWatch
+from aqt_ui.guard import Mode
+from conftest import PASSPHRASE, SIGNER, trail_records
+from test_core import core_for
+
+
+def get(core, path):
+    response = core.handle("GET", path, {})
+    assert response.status == 200, response.body
+    return response.body
+
+
+def post(core, path, body=None):
+    return core.handle("POST", path, {}, body)
+
+
+@pytest.mark.parametrize("option", ["release", "threat"])
+def test_practice_is_a_real_hold_and_signed_decision_without_a_capa_candidate(trail, held_case, option):
+    core = core_for()
+    notices = {lang: QueueWatch(core, lang=lang) for lang in ("en", "de")}
+    for notice in notices.values():
+        notice.poll()
+    with ThreadPoolExecutor(2) as pool:
+        opened = list(pool.map(lambda _: post(core, "/api/setup/practice"), range(2)))
+    assert [response.status for response in opened] == [200, 200]
+    case_id = opened[0].body["case_id"]
+    assert case_id != held_case and opened[1].body == {"case_id": case_id}
+    case_path = f"/api/quarantine/{case_id}"
+    shown = get(core, case_path)
+    assert shown["practice"] and shown["state"] == "held" and shown["reason_code"] == "practice"
+    assert shown["can_release"] and shown["can_declare"]
+    assert [notices[lang].poll()["new"][0]["title"] for lang in ("en", "de")] == ["Practice case", "Übungsfall"]
+    assert [c["rule"] for c in get(core, "/api/capa")["candidates"]] == ["quarantine-held"]
+
+    decision = post(core, f"{case_path}/{option}", {"signer_id": SIGNER, "passphrase": PASSPHRASE,
+                                                   "reason": "Guided practice", "content_sha256": shown["content_sha256"]})
+    assert decision.status == 200 and decision.body["message_code"] == "ui.quarantine.practice_signed"
+    records = trail_records(trail)
+    practice_records = [row for row in records if row.get("data", {}).get("case_id") == case_id]
+    opening, signed = practice_records
+    assert opening["type"] == "quarantine.held" and opening["data"]["practice"] is True
+    assert signed["data"]["practice"] is signed["data"]["decision"]["practice"] is True
+    assert signed["data"]["signature"]["statement"]["subject"]["kind"] == "quarantine-decision"
+    assert get(core, case_path)["decisions"][0]["status"] == "valid"
+    assert [c["rule"] for c in get(core, "/api/capa")["candidates"]] == ["quarantine-held"]
+
+
+def test_timestamp_setting_keeps_other_settings_and_reaches_the_running_writer(trail, monkeypatch):
+    from aqt_trail import tsa
+
+    core = core_for()
+    path = trail.source
+    path.parent.mkdir(parents=True, exist_ok=True)
+    original = '# keep this note\n[anchor]\n# and this one\ntimeout_s = 3\n\n[review]\ntimezone = "UTC"\n'
+    path.write_text(original, encoding="utf-8")
+    route = "/api/settings/timestamp"
+    assert get(core, route) == {"url": None}
+    for bad in ({}, {"url": "http://tsa.example.invalid"}, {"url": "https://"}, {"url": True}):
+        refused = post(core, route, bad)
+        assert refused.status == 400 and refused.body["message_code"] == "ui.timestamp.https"
+    assert path.read_text(encoding="utf-8") == original
+    url = "https://tsa.example.invalid/rfc3161"
+    assert post(core, route, {"url": url}).body == get(core_for(), route) == {"url": url}
+    assert all(line in path.read_text(encoding="utf-8") for line in original.splitlines() if line)
+    request_timestamp = tsa.request_timestamp
+    called = []
+
+    def offline(endpoint, digest, **kwargs):
+        called.append((endpoint, kwargs["timeout"]))
+        return request_timestamp("test:", digest, **kwargs)
+
+    monkeypatch.setattr(tsa, "request_timestamp", offline)
+    result = post(core, "/api/trail/anchor")
+    assert result.status == 200 and result.body["ok"], result.body
+    assert called == [(url, 3)]
+    assert post(core, route, {"url": None}).body == get(core, route) == {"url": None}
+    assert "tsa_url" not in path.read_text(encoding="utf-8")
+    assert post(core, "/api/trail/anchor").body["message"] == "Open Settings to choose a time-stamp service."
+
+
+def test_autostart_is_owned_by_the_desktop_and_the_core_checks_the_toggle(env):
+    core = core_for()
+    route = "/api/settings/autostart"
+    assert get(core, route) == {"on": False, "available": False}
+    assert post(core, route, {"on": True}).status == 501
+    for on in (True, False):
+        answer = post(core, route + "/authorize", {"on": on})
+        assert answer.status == 200 and answer.body == {"on": on}
+    assert post(core, route + "/authorize", {"on": "true"}).status == 400
+
+
+def test_verify_again_is_a_read_only_check(trail):
+    core = core_for(Mode(False, explicit=True))
+    response = post(core, "/api/trail/verify")
+    assert response.status == 202 and response.body == {"ok": True, "started": True}
+    core.trail.verify_now(wait=True)
+
+
+@pytest.mark.skipif(not platform.IS_LINUX, reason="the repair plan is for Ubuntu")
+def test_box_probe_and_explicit_admin_fix_are_wired_without_running_pkexec(env, monkeypatch):
+    core = core_for()
+    helper = None
+    monkeypatch.setattr(box_setup, "helper_path", lambda: helper)
+    monkeypatch.setattr(box_setup, "_root_executable", lambda path: path == box_setup.SYSTEM_BWRAP)
+    monkeypatch.setattr(box_setup, "_probe", lambda path: (True, None))
+    assert get(core, "/api/setup/box") == {"available": True, "reason_code": "available", "fix": "none"}
+
+    monkeypatch.setenv("AQT_FORCE_BOX_FIX", "1")
+    assert get(core, "/api/setup/box") == {"available": False, "reason_code": "apparmor_userns", "fix": "admin_prompt"}
+    invoked = []
+    exit_code = 126
+
+    def pretend(argv, **kwargs):
+        invoked.append(argv)
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        return subprocess.CompletedProcess(argv, exit_code, stdout="", stderr="")
+
+    run = subprocess.run
+    monkeypatch.setattr(box_setup.subprocess, "run", pretend)
+    fix = "/api/setup/box/fix"
+    assert post(core, fix, {"allow": "true"}).body == {"ok": False, "reason_code": "permission_required"}
+    rehearsal = post(core, fix, {"allow": True, "dry_run": True})
+    assert rehearsal.status == 200 and rehearsal.body["reason_code"] == "dry_run" and not invoked
+    plan = rehearsal.body["details"]
+    helper_file, profile = plan["files"]
+    assert helper_file == {"path": "/usr/local/libexec/aqt/bwrap", "source": "/usr/bin/bwrap",
+                           "owner": "root:root", "mode": "0755"}
+    assert profile == {"path": "/etc/apparmor.d/aqt-bwrap", "owner": "root:root", "mode": "0644",
+                       "text": ("abi <abi/4.0>,\ninclude <tunables/global>\n\n"
+                                "profile aqt-bwrap /usr/local/libexec/aqt/bwrap flags=(unconfined) {\n"
+                                "  userns,\n}\n")}
+    assert plan["command"][:4] == ["/usr/bin/pkexec", "--disable-internal-agent", "/bin/sh", "-c"]
+    script = plan["command"][4]
+    assert profile["text"] in script and '/usr/sbin/apparmor_parser -r "$profile_tmp"' in script
+    run(["/bin/sh", "-n"], input=script, text=True, check=True)
+    assert post(core, fix, {"allow": True}).body == {"ok": False, "reason_code": "declined"}
+    assert invoked == [plan["command"]]
+    assert get(core, "/api/setup/box")["fix"] == "admin_prompt"
+
+    def installed(argv, **kwargs):
+        nonlocal helper, exit_code
+        exit_code = 0
+        helper = helper_file["path"]
+        return pretend(argv, **kwargs)
+
+    monkeypatch.setattr(box_setup.subprocess, "run", installed)
+    assert post(core, fix, {"allow": True}).body == {"ok": True, "reason_code": "available"}
+    assert box_setup.box_path() == helper
+    assert get(core, "/api/setup/box")["available"]
+
+
+@pytest.mark.parametrize("core_args", [{"mode": Mode(False, explicit=True)},
+                                      {"parent": ["aqt-desktop", "claude", "systemd"]}])
+def test_read_only_and_agent_refuse_every_guided_write(env, core_args, monkeypatch):
+    core = core_for(**core_args)
+
+    def forbidden(_body):
+        pytest.fail("setup tried to elevate in read-only mode")
+
+    monkeypatch.setattr(box_setup, "fix_box", forbidden)
+    writes = {
+        "/api/setup/practice": {},
+        "/api/setup/state": {"step": "cover"},
+        "/api/projects/git-init": {"project": str(env)},
+        "/api/settings/timestamp": {"url": "https://tsa.example.invalid"},
+        "/api/settings/autostart": {"on": True},
+        "/api/settings/autostart/authorize": {"on": True},
+        "/api/setup/box/fix": {"allow": True},
+    }
+    for path, body in writes.items():
+        response = post(core, path, body)
+        assert response.status == 403 and response.body["message_code"].startswith("ui.setup."), path
+    assert not (env / ".git").exists() and not (env / "config").exists() and not (env / "state").exists()

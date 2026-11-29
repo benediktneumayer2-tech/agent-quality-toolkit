@@ -34,8 +34,8 @@ MESSAGES = {
     "activity_egress": ("AQT’s network recorder is unavailable.", "Die Netzwerkaufzeichnung von AQT ist nicht verfügbar."),
     "activity_strace": ("Program tracing needs strace with --kill-on-exit.",
                         "Die Programmaufzeichnung benötigt strace mit --kill-on-exit."),
-    "activity_box_unavailable": ("The Linux box is unavailable. Check bubblewrap and user namespace support.",
-                                 "Die Linux-Box ist nicht verfügbar. Prüfe bubblewrap und die Unterstützung für Benutzer-Namensräume."),
+    "activity_box_unavailable": ("Open setup to make the box available for observed sessions.",
+                                 "Öffne die Einrichtung, um die Box für beobachtete Sitzungen einzurichten."),
     "activity_terminal": ("AQT could not start a system terminal.", "AQT konnte kein Systemterminal starten."),
     "activity_harness": ("AQT could not find the selected agent.", "AQT konnte den ausgewählten Agenten nicht finden."),
     "activity_project": ("Choose a connected project folder.", "Wähle einen verbundenen Projektordner."),
@@ -349,6 +349,9 @@ class Sessions:
             raise ActivityProblem("activity_project", 400) from None
         if selected not in configured or not selected.is_dir():
             raise ActivityProblem("activity_project", 400)
+        from .box_setup import box_status
+        if not box_status()["available"]:
+            raise ActivityProblem("activity_box_unavailable")
         try:
             from .activity_box import check_tools, harness_path
             check_tools()

@@ -74,6 +74,7 @@ def _merge(base: dict, extra: dict) -> dict:
 class Config:
     state: Path
     values: dict = field(default_factory=lambda: copy.deepcopy(DEFAULTS))
+    source: Path | None = None
 
     def section(self, name: str) -> dict:
         return self.values[name]
@@ -118,4 +119,4 @@ def load_config(path: str | os.PathLike | None = None, *, state: str | os.PathLi
         raise FileNotFoundError(f"config file {candidate} not found")
     configured_state = values.get("trail", {}).get("state") if isinstance(values.get("trail"), dict) else None
     chosen = Path(state) if state else (Path(configured_state) if configured_state else default_state())
-    return Config(chosen, values)
+    return Config(chosen, values, candidate)

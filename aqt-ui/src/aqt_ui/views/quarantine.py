@@ -15,6 +15,7 @@ shown in that session (a default view that covers the whole text counts as all p
 
 from __future__ import annotations
 
+from threading import Lock
 from typing import Callable
 
 from aqt_evidence import Text
@@ -24,6 +25,7 @@ from . import NotFound, Stale, UsageProblem, coded_fields, message, require
 FULL_LIMIT = 200_000      # characters per page of the full view
 CONTEXT = 300             # characters around each evidence span in the default view
 STATE_ORDER = {"held": 0, "warned": 1, "threat": 2, "released": 3}
+PRACTICE_LOCK = Lock()
 
 
 def pages_of(length: int) -> int:
@@ -112,6 +114,7 @@ class QuarantineView:
         data = case.data
         source = data.get("source") or {}
         return {"case_id": case.case_id, "state": case.state, "band": case.band,
+                "practice": data.get("practice") is True,
                 "score_ppm": data.get("score_ppm", 0), "domain": source.get("domain"), "ref": source.get("ref"),
                 "tool": source.get("tool"), "session": case.session, "opened": case.opened.get("time"),
                 "reason_code": data.get("reason_code"), "reached_model": case.reached_model,
@@ -135,6 +138,23 @@ class QuarantineView:
                 "state_dir": str(self.config.state_dir), "outbox": decider.store.outbox_size(),
                 "journal_problems": [str(p) for p in decider.store.journal_problems[:20]],
                 "journal_problem_count": len(decider.store.journal_problems)}
+
+    def practice(self) -> dict:
+        from aqt_quarantine.engine import Engine
+
+        with PRACTICE_LOCK:
+            decider = self.decider()
+            cases, _ = decider.fold()
+            case_id = next((case.case_id for case in cases.values()
+                            if case.data.get("practice") is True and case.state == "held"), None)
+            if case_id is None:
+                case_id = Engine(self.config, decider.store).practice().case_id
+            return {"case_id": case_id}
+
+    def practice_done(self) -> bool:
+        cases, _ = self.decider().fold()
+        return any(case.data.get("practice") is True and case.state in ("released", "threat")
+                   for case in cases.values())
 
     @staticmethod
     def original(decider, case) -> tuple[str | None, str | None]:
@@ -213,6 +233,8 @@ class QuarantineView:
         from aqt_evidence import HumanCheckError
         from aqt_quarantine.decisions import DecisionError
         from aqt_quarantine.store import StoreError, normalise_case_id
+        if not reason.strip():
+            raise UsageProblem(Text("ui.quarantine.enter_reason", "Enter a reason for your decision."))
         try:
             case_id = normalise_case_id(case_id)
         except StoreError as error:
@@ -253,7 +275,13 @@ class QuarantineView:
             else:
                 raise UsageProblem(f"unknown decision {kind}")
         except DecisionError as error:
-            raise (UsageProblem if error.exit_code == 2 else Stale)(message(error)) from error
+            explanation = message(error)
+            code = coded_fields("message", explanation).get("message_code")
+            if code == "quarantine.error.who":
+                explanation = Text("ui.quarantine.choose_signer", "Choose who will sign the decision.")
+            elif code == "quarantine.error.threat":
+                explanation = Text("ui.quarantine.confirm_release", "Confirm that you want to release the held content.")
+            raise (UsageProblem if error.exit_code == 2 else Stale)(explanation) from error
         except StoreError as error:
             raise UsageProblem(message(error)) from error
         return _outcome(outcome)
@@ -290,7 +318,14 @@ class QuarantineView:
 def _outcome(outcome) -> dict:
     record = outcome.record
     data = record.get("data") or {}
-    return {"ok": outcome.ok, "message": outcome.message, **coded_fields("message", outcome.message),
+    text = outcome.message
+    details = {}
+    if data.get("practice") is True and outcome.ok:
+        text = Text("ui.quarantine.practice_signed", "Practice decision signed and recorded.")
+    elif data.get("reason_code") in ("no_key", "unenrolled_key"):
+        text = Text("ui.quarantine.check_signing_key", "Open setup to check your signing key.")
+        details = {"details": outcome.message}
+    return {"ok": outcome.ok, "message": text, **coded_fields("message", text), **details,
             "record_id": record.get("id"),
             "record_type": record.get("type"), "time": record.get("time"),
             "reason_code": data.get("reason_code"), "markers": data.get("agent_markers", [])}

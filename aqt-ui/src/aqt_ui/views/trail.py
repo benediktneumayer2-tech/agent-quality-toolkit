@@ -38,22 +38,37 @@ import re
 import tempfile
 import threading
 import time
+from collections.abc import MutableMapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 from aqt_evidence import SinkError, Text, platform, spool_file
 
+from ..config import replace_text
 from . import NotFound, Stale, UsageProblem, coded_fields, coded_list, fingerprint, message, refusal_text
 
 REASON_CHARS = 200
 PAGE = 100          # records per page in the Trail view
 MAX_PAGE = 500
 KEEP_SHEETS = 20    # worksheets kept for signing, newest
+TIMESTAMP_LOCK = threading.Lock()
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _https_endpoint(url) -> bool:
+    if not isinstance(url, str) or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        return bool(parts.scheme == "https" and parts.hostname and parts.username is None and parts.port != 0
+                    and not parts.fragment)
+    except ValueError:
+        return False
 
 
 def parse_time(value) -> datetime | None:
@@ -411,21 +426,59 @@ class TrailView:
         }
 
     # -- external time stamp and the review parameters, from the page ----------------------------------
+    def timestamp(self) -> dict:
+        self.fresh_config()
+        url = self.config.section("anchor").get("tsa_url")
+        return {"url": url if isinstance(url, str) and url else None}
+
+    def set_timestamp(self, body: dict) -> dict:
+        import tomlkit
+        from tomlkit.exceptions import TOMLKitError
+
+        url = body.get("url")
+        if "url" not in body or (url is not None and not _https_endpoint(url)):
+            raise UsageProblem(Text("ui.timestamp.https", "Enter an HTTPS address for the time-stamp service."))
+        with TIMESTAMP_LOCK:
+            path = self._toml_path().resolve()
+            try:
+                doc = tomlkit.parse(path.read_text(encoding="utf-8")) if path.exists() else tomlkit.document()
+                anchor = doc["anchor"] if "anchor" in doc else tomlkit.table()
+                if not isinstance(anchor, MutableMapping):
+                    raise ValueError("anchor settings are not a table")
+                if url is None:
+                    if "tsa_url" in anchor:
+                        del anchor["tsa_url"]
+                        replace_text(path, doc.as_string())
+                elif anchor.get("tsa_url") != url:
+                    if "anchor" not in doc:
+                        doc.add("anchor", anchor)
+                    anchor["tsa_url"] = url
+                    replace_text(path, doc.as_string())
+            except (OSError, ValueError, TOMLKitError) as error:
+                explanation = Text("ui.timestamp.save_failed", "AQT could not save the time-stamp service. Open Details.")
+                return {"ok": False, "message": explanation, **coded_fields("message", explanation),
+                        "details": type(error).__name__}
+            return self.timestamp()
+
     def anchor_now(self) -> dict:
         """Sign the head and add an RFC 3161 time stamp now, as ``aqt-trail checkpoint --anchor``: through the
         writer, from the time-stamp service set in trail.toml ([anchor] tsa_url). Only the head's hash is sent."""
         from aqt_trail.client import request
-        tsa_url = self.config.section("anchor").get("tsa_url", "")
+        tsa_url = self.timestamp()["url"]
         if not tsa_url:
-            return {"ok": False, "reason_code": "no_tsa", "message": "no time-stamp service is set: add tsa_url under "
-                    "[anchor] in trail.toml"}
+            explanation = Text("ui.timestamp.choose_settings", "Open Settings to choose a time-stamp service.")
+            return {"ok": False, "reason_code": "no_tsa", "message": explanation, **coded_fields("message", explanation)}
         try:
             response = request(self.config.socket_path, {"op": "checkpoint", "anchor": True, "tsa_url": tsa_url},
                                timeout=float(self.config.section("anchor").get("timeout_s", 10)) + 20)
         except (SinkError, OSError, ValueError) as error:
-            return {"ok": False, "reason_code": "writer_down", "message": f"the trail writer does not answer: {error}"}
+            explanation = Text("ui.timestamp.writer_down", "Open the recording case to restart the recorder.")
+            return {"ok": False, "reason_code": "writer_down", "message": explanation,
+                    **coded_fields("message", explanation), "details": type(error).__name__}
         if not response.get("ok"):
-            return {"ok": False, "reason_code": "tsa_failed", "message": str(response.get("message") or "no time stamp")}
+            explanation = Text("ui.timestamp.try_again", "AQT could not add a time stamp. Check the service in Settings.")
+            return {"ok": False, "reason_code": "tsa_failed", "message": explanation,
+                    **coded_fields("message", explanation), "details": response.get("code")}
         anchor = response.get("anchor") or {}
         return {"ok": True, "record_id": anchor.get("id"), "time": anchor.get("time"),
                 "seq": (response.get("checkpoint") or {}).get("seq")}

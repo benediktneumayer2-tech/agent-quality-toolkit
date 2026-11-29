@@ -68,7 +68,9 @@ def _excerpt(title: str, limit: int) -> str:
 
 def from_records(records: Iterable[dict], disabled: Iterable[str] = ()) -> list[Candidate]:
     """Apply the evidence rules. Needs the whole list: some rules look at later records."""
-    records = [r for r in records if isinstance(r, dict) and r.get("type") and r.get("id") and r.get("time")]
+    records = [r for r in records if isinstance(r, dict) and r.get("type") and r.get("id") and r.get("time")
+               and not (r["type"] in ("quarantine.held", "quarantine.threat.declared", "quarantine.released")
+                        and (r.get("data") or {}).get("practice") is True)]
     off = set(disabled)
     finished_receipts = {rid for r in records if r["type"] == "change.finish"
                          for rid in (r.get("data") or {}).get("receipts", [])}

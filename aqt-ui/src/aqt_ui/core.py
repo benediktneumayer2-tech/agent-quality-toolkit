@@ -59,10 +59,11 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from aqt_evidence import HumanCheckError, platform
+from aqt_evidence import HumanCheckError, Text, platform
 
 from . import __version__
 from .activity import ActivityProblem, Sessions, words as activity_words
@@ -370,7 +371,7 @@ class Core:
         if route == ("GET", "qualifications"):
             from .views.qualifications import qualifications
             return Response(200, qualifications(self.config.qualification_warn_days))
-        if route[1:2] in (("setup",), ("projects",)):
+        if route[1:2] in (("setup",), ("projects",), ("settings",)):
             return self._setup_route(req, route)
         return problem(404, "not found")
 
@@ -380,6 +381,15 @@ class Core:
         query = req.query
         if route == ("GET", "setup"):
             return Response(200, setup.status())
+        if route == ("GET", "setup", "state"):
+            return Response(200, setup.wizard_state(self._practice_done))
+        if route == ("POST", "setup", "state"):
+            return self._setup_step(req, lambda body: setup.wizard_complete(body.get("step"), self._practice_done))
+        if route == ("POST", "setup", "practice"):
+            return self._setup_step(req, lambda _body: self.quarantine().practice())
+        if route in (("GET", "setup", "box"), ("POST", "setup", "box", "fix")):
+            from .box_setup import box_status, fix_box
+            return Response(200, box_status()) if req.method == "GET" else self._setup_step(req, fix_box)
         if route == ("GET", "setup", "signer-id"):
             return Response(200, setup.signer_id(str(query.get("name") or ""), str(query.get("id") or "")))
         if route == ("POST", "setup", "apply"):
@@ -420,7 +430,28 @@ class Core:
                 self.reload_config()                 # ui.toml may list the project now
                 return result
             return self._setup_step(req, connect)
+        if route == ("POST", "projects", "git-init"):
+            def git_init(body):
+                self.reload_config()
+                result = setup.project_git_init(body.get("project"), self.config.projects)
+                if result["ok"]:
+                    self.changes.forget(Path(body["project"]).expanduser().resolve())
+                return result
+            return self._setup_step(req, git_init)
+        if route == ("GET", "settings", "timestamp"):
+            return Response(200, self.trail.timestamp())
+        if route == ("POST", "settings", "timestamp"):
+            return self._setup_step(req, self.trail.set_timestamp)
+        if route == ("GET", "settings", "autostart"):
+            return Response(200, {"on": False, "available": False})
+        if route == ("POST", "settings", "autostart"):
+            return self._setup_step(req, lambda _body: _desktop_only(), status=501)
+        if route == ("POST", "settings", "autostart", "authorize"):
+            return self._setup_step(req, _authorize_autostart)
         return problem(404, "not found")
+
+    def _practice_done(self) -> bool:
+        return self.quarantine().practice_done()
 
     def reload_config(self) -> None:
         """Read ui.toml again (the Projects area and project init change it); keep the old one if it is broken."""
@@ -441,12 +472,13 @@ class Core:
             raise ActivityProblem("activity_read_only", 403)
         return self._setup_step(req, call)
 
-    def _setup_step(self, req: Request, call) -> Response:
+    def _setup_step(self, req: Request, call, *, status: int = 200) -> Response:
         """A setup step that changes files or services (no signature): refused in read-only mode and checked by
         the same human check as a decision, before anything is done."""
         body = req.read_body()
         if self.mode.explicit:
-            return problem(403, f"refused: this {self.kind} was started with --read-only")
+            text = Text("ui.setup.read_only", "Open AQT with changes enabled to continue.")
+            return problem(403, text, reason_code="read_only", **coded_fields("message", text))
         check = req.human_check()
         peer = getattr(check, "peer", None)
         outcome = "failed"
@@ -456,11 +488,11 @@ class Core:
             except HumanCheckError as error:
                 code = "agent_context" if error.context.is_agent else "no_tty"
                 outcome = f"refused ({code})"
-                return Response(403, {"ok": False, "message": message(error), "reason_code": code,
-                                      "reason_text": refusal_text(code)})
+                text = Text("ui.setup.open_yourself", "Open AQT yourself to make changes.")
+                return problem(403, text, reason_code=code, reason_text=str(text), **coded_fields("message", text))
             result = call(body)
             outcome = "done" if result.get("ok", True) else "not done"
-            return Response(200, result)
+            return Response(status, result)
         finally:
             who = peer.describe() if peer is not None else "an unidentified process"
             self.log(f"aqt-ui setup {req.path} from {who}: {outcome}")
@@ -488,6 +520,19 @@ class Core:
             self.log(f"aqt-ui decision {req.path} from {who}: {outcome}")
 
 
+def _desktop_only() -> dict:
+    text = Text("ui.autostart.desktop_only", "Open AQT Companion to change when it starts.")
+    return {"ok": False, "reason_code": "desktop_only", "message": text, **coded_fields("message", text)}
+
+
+def _authorize_autostart(body: dict) -> dict:
+    """The desktop asks its local core to check each setting change before using the OS launcher."""
+    on = body.get("on")
+    if not isinstance(on, bool):
+        raise UsageProblem(Text("ui.autostart.choose_toggle", "Choose whether AQT starts with your computer."))
+    return {"on": on}
+
+
 def signer_list() -> list[dict]:
     from .views import installed as has
     if not has("aqt_signoff"):
@@ -499,6 +544,7 @@ def signer_list() -> list[dict]:
 # -- the queue event -------------------------------------------------------------------------------------
 NOTICE_DE = {
     "observation_interrupted": "Beobachtung unterbrochen",
+    "case_practice": "Übungsfall",
     "case_held": "Quarantäne hält Inhalt von {source} zurück",
     "case_held_tool": "Quarantäne hält das Ergebnis von {source} zurück",
     "case_warned": "Quarantäne warnt vor Inhalt von {source}",
@@ -545,7 +591,7 @@ def notice_title(entry: dict, lang: str = "en") -> str:
         template = NOTICE_DE.get(key)
         if template:
             return template.format_map({name: args.get(name, "?") for name in ("source", "action", "plan", "subject")})
-    if entry.get("view") == "quarantine" and entry.get("code") in ("held", "warned"):
+    if key != "case_practice" and entry.get("view") == "quarantine" and entry.get("code") in ("held", "warned"):
         verb = "holds" if entry["code"] == "held" else "warns about"
         return f"Quarantine {verb} content from {args.get('source') or 'an unknown source'}"
     return str(entry.get("title") or entry.get("id"))

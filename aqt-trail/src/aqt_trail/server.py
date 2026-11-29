@@ -24,10 +24,14 @@ from aqt_evidence import bytes_hash, canonical_json, platform
 from . import __version__
 from .anchors import checkpoint, record_external_head
 from .client import locked_spool
-from .config import Config, spool_path
+from .config import DEFAULTS, Config, load_config, spool_path
 from .observe import observe, peer_credentials, peer_pidfd
 from .state import open_writer
 from .writer import Refused, TrailWriter
+
+
+class TsaNotAllowed(ValueError):
+    pass
 
 
 def drain_local_spool(writer: TrailWriter, path: str | os.PathLike | None = None, *, drainer: dict | None = None):
@@ -104,13 +108,13 @@ class _Handler(socketserver.BaseRequestHandler):
             return {"ok": True, "record": stored, "created": created}
         if op == "checkpoint":
             wanted = str(payload.get("tsa_url") or "")
-            if payload.get("anchor") and not self.server.tsa_allowed(wanted):
-                refused = writer.refuse("unauthorized", f"the writer anchors only with its configured TSA "
-                                        f"([anchor] tsa_url), not {wanted[:200]!r}", None, observed,
+            try:
+                point, anchor = self.server.checkpoint(anchor=bool(payload.get("anchor")),
+                                                       export=bool(payload.get("export")), tsa_url=wanted)
+            except TsaNotAllowed as error:
+                refused = writer.refuse("unauthorized", str(error), None, observed,
                                         attempted_action="checkpoint")
                 return {"ok": False, "code": refused.code, "message": refused.message}
-            point, anchor = self.server.checkpoint(anchor=bool(payload.get("anchor")),
-                                                   export=bool(payload.get("export")), tsa_url=wanted)
             return {"ok": True, "checkpoint": point, "anchor": anchor}
         if op == "drain":
             records = payload.get("records")
@@ -127,6 +131,8 @@ class _Handler(socketserver.BaseRequestHandler):
 class _TrailService:
     """What the writer's server does on every system; the transport is the subclass's."""
 
+    anchor_source: Path | None = None
+
     def _setup(self, writer: TrailWriter, *, allowed_uids, max_request_bytes: int, spool, drain_interval_s: float,
                anchor: dict | None) -> None:
         self.writer, self.max_request_bytes = writer, max_request_bytes
@@ -134,20 +140,26 @@ class _TrailService:
         self.allowed_uids = set(allowed_uids or []) | {platform.user_id()}
         self.spool, self.drain_interval_s, self._last_drain = spool, drain_interval_s, time.monotonic()
 
-    def tsa_allowed(self, url: str) -> bool:
-        """A client may name only the configured TSA, or ``test:`` (the TEST ONLY authority in the
-        writer's own state directory, which ``verify`` trusts only with ``--test-tsa``). Any other URL,
-        and ``test:<dir>``, comes from the writer's configuration or not at all."""
-        return url in ("", "test:", str(self.anchor.get("tsa_url", "")))
+    def _anchor_settings(self) -> dict:
+        """Read the saved TSA settings for this request, including changes made while the writer runs."""
+        if self.anchor_source is None:
+            return self.anchor
+        try:
+            return load_config(self.anchor_source).section("anchor")
+        except FileNotFoundError:
+            return DEFAULTS["anchor"]
 
     def checkpoint(self, *, anchor: bool = False, export: bool = False, tsa_url: str = ""):
-        if anchor and not self.tsa_allowed(tsa_url):
-            raise ValueError(f"the writer anchors only with its configured TSA, not {tsa_url[:200]!r}")
-        url = (tsa_url or self.anchor.get("tsa_url", "")) if anchor else ""
+        settings = self._anchor_settings() if anchor else {}
+        configured = str(settings.get("tsa_url") or "")
+        # A client may only name the configured TSA or the built-in TEST ONLY authority.
+        if anchor and tsa_url not in ("", "test:", configured):
+            raise TsaNotAllowed("the writer anchors only with its configured TSA")
+        url = (tsa_url or configured) if anchor else ""
         if anchor and not url:
             raise ValueError("no TSA configured ([anchor] tsa_url or --tsa)")
         point, record = checkpoint(self.writer, tsa_url=url,
-                                   timeout=float(self.anchor.get("timeout_s", 10)),
+                                   timeout=float(settings.get("timeout_s", 10)),
                                    test_dir=self.writer.state / "test-tsa")
         if export:
             record = record_external_head(self.writer, point)
@@ -268,10 +280,12 @@ def build_server(config: Config, writer: TrailWriter) -> TrailServer:
     section = config.section("writer")
     # uids are numbers on POSIX and SID strings (S-1-5-21-...) on Windows
     uids = [str(u) if platform.IS_WINDOWS else int(u) for u in section["allowed_uids"]]
-    return TrailServer(config.socket_path, writer, mode=int(str(section["socket_mode"]), 8),
-                       group=section["socket_group"], allowed_uids=uids,
-                       max_request_bytes=int(section["max_request_bytes"]),
-                       drain_interval_s=float(section["drain_interval_s"]), anchor=config.section("anchor"))
+    server = TrailServer(config.socket_path, writer, mode=int(str(section["socket_mode"]), 8),
+                         group=section["socket_group"], allowed_uids=uids,
+                         max_request_bytes=int(section["max_request_bytes"]),
+                         drain_interval_s=float(section["drain_interval_s"]), anchor=config.section("anchor"))
+    server.anchor_source = config.source
+    return server
 
 
 def start_event(config: Config, writer: TrailWriter) -> dict:
