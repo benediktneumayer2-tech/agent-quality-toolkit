@@ -60,7 +60,7 @@ async function render(language) {
     querySelector: (selector) => selector === ".shell" ? new Element("div") : null,
     getElementById: (id) => id === "main" ? main : shell[id] || [...elements(main)].find((node) => node.attrs.id === id),
   };
-  const requests = { "/api/overview": overview, ...responses };
+  const requests = { "/api/overview": overview, "/api/sessions": { sessions: [] }, ...responses };
   const unexpected = [];
   globalThis.fetch = async (path) => {
     if (!Object.hasOwn(requests, path)) {

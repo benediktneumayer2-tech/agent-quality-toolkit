@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import Lock
 from typing import Callable
 
@@ -241,6 +242,8 @@ def build(app) -> dict:
                                  f"{type(error).__name__}: {error}", code="plan_error", lane="later", state="error",
                                  page=f"gate:{project.get('project')}:{plan.get('plan_id')}", plan=plan.get("plan_id"))
                 if entry:
+                    if project.get("root"):
+                        entry["args"]["project_name"] = Path(project["root"]).name
                     needs.append(entry)
                     counts["changes"] += 1
     except (ViewProblem, OSError, ValueError) as error:
@@ -283,6 +286,17 @@ def build(app) -> dict:
                               days=row.get("days_left"), triggers=", ".join(row["triggers"]),
                               kind=row["kind"], until=row["valid_until"]))
             counts["qualifications"] += 1
+
+    # A lost observation needs attention. The Activity page shows the end of its coverage.
+    activity = getattr(app, "activity", None)
+    if activity is not None:
+        for session in activity.list():
+            if session["state"] == "lost":
+                needs.append(item("high", "activity", "Observation interrupted",
+                                  "Open Activity to see where observation stopped.",
+                                  code="observation_interrupted", page=f"activity:{session['id']}",
+                                  since=session.get("ended"), lane="now", state="lost",
+                                  project_name=Path(session["project"]).name))
 
     needs.sort(key=lambda n: SEVERITY[n["severity"]])
     return {"status": status, "alcoa": alcoa, "needs": needs, "counts": {"overview": len(needs), **counts},

@@ -5,6 +5,8 @@
 mod core;
 mod desktop;
 mod machines;
+mod notify;
+mod tray;
 mod tray_icons;
 mod updates;
 mod window;
@@ -234,7 +236,7 @@ fn main() {
             core_request,
             save_file,
             desktop::desktop_settings,
-            desktop::show_notifications,
+            notify::overview_seen,
             window::window_state,
             window::set_window_mode,
             window::set_keep_on_top,
@@ -265,9 +267,9 @@ fn main() {
                     if let Some(main) = app.get_webview_window("main") {
                         window::finish_mode_switch(&main);
                     }
-                    if !desktop::has_tray() {
-                        let _ = native.request_user_attention(None);
-                    }
+                    let _ = native.request_user_attention(None);
+                    #[cfg(target_os = "macos")]
+                    notify::activation(app);
                 }
                 _ => {}
             }
@@ -277,6 +279,7 @@ fn main() {
                 updates::start(app.handle()); // an agreed update installs here, before the core starts
             }
             // This computer's core and, when selected, the core of a machine over SSH.
+            notify::init(app.handle(), read_only);
             let machines = Machines::start(app.handle(), core_command(app.handle(), read_only), read_only);
             app.manage(machines);
             let (nav, popup) = (app.handle().clone(), app.handle().clone());
@@ -299,9 +302,9 @@ fn main() {
                     }
                 });
             window::build(app.handle(), builder, hidden)?;
-            desktop::set_window_title(app.handle());
+            tray::refresh(app.handle());
             if !smoke_mode {
-                desktop::start_tray(app.handle());
+                tray::start(app.handle());
             }
             if !hidden {
                 desktop::show(app.handle());
@@ -333,7 +336,11 @@ fn main() {
             app.state::<Machines>().stop();
         }
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => desktop::show(app), // a click on the Dock icon
+        RunEvent::Reopen { .. } => {
+            if !notify::activation(app) {
+                desktop::show(app);
+            }
+        }
         _ => {}
     });
 }

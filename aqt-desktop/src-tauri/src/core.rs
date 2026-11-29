@@ -134,7 +134,7 @@ impl Core {
     fn set_state(&self, state: State) {
         let event = match &state {
             State::Starting => json!({"state": "starting"}),
-            State::Ready(_) => json!({"state": "ready"}),
+            State::Ready(body) => json!({"state": "ready", "mode": body["mode"]}),
             State::Failed(failure) => json!({"state": "failed", "failure": failure}),
         };
         self.state.send_replace(state);

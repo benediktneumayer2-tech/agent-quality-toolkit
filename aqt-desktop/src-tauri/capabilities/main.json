@@ -1,11 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window may call the AQT core, save downloads, manage desktop and window settings, listen for events, word notifications, pick folders, manage machines and check or accept app updates.",
+  "description": "The main window may call the AQT core, save downloads, manage desktop and window settings, listen for events, mark Overview cases as seen, pick folders, manage machines and check or accept app updates.",
   "windows": ["main"],
   "permissions": [
     "allow-core-session", "allow-core-request", "allow-save-file", "allow-desktop-settings",
-    "allow-show-notifications", "allow-pick-folder", "allow-machines", "allow-updates",
+    "allow-overview-seen", "allow-pick-folder", "allow-machines", "allow-updates",
     "allow-window-state", "allow-set-window-mode", "allow-set-keep-on-top", "allow-hide-window",
     "core:event:allow-listen", "core:event:allow-unlisten"
   ]

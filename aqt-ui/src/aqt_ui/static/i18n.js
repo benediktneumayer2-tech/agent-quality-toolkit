@@ -633,18 +633,15 @@ export const DE = {
   "Version {version}. The app looks for updates a minute after it starts.": "Version {version}. Die App sucht eine Minute nach dem Start nach Updates.",
   "Changes appear here once a project is connected.": "Änderungen erscheinen hier, sobald ein Projekt verbunden ist.",
   "Show the {n} checks that are in order": "Die {n} Prüfungen anzeigen, die in Ordnung sind",
-  // system notifications of the desktop app (app.js, aqtQueue)
-  "Quarantine holds content from {source}": "Quarantäne hält Inhalt von {source} zurück",
-  "Quarantine warns about content from {source}": "Quarantäne warnt vor Inhalt von {source}",
-  "{n} new cases need you": "{n} neue Fälle brauchen dich",
-  "Review it in Agent Quality Toolkit": "In Agent Quality Toolkit prüfen",
-  "Show the case": "Fall anzeigen",
   "Open window": "Fenster öffnen",
   "Show / hide AQT": "AQT ein- / ausblenden",
   "Keep on top": "Im Vordergrund halten",
-  "Slim / Wide": "Schmal / Breit",
-  "Needs you ({n})": "Braucht dich ({n})",
   "Quit": "Beenden",
+  "Send a daily digest for unseen items": "Tagesübersicht für ungesehene Punkte senden",
+  "AQT sends at most one digest a day, after 18:00 local time.": "AQT sendet höchstens eine Tagesübersicht, nach 18:00 Uhr Ortszeit.",
+  "This case is on {machine}. Select it under More to open the case.": "Dieser Fall ist auf {machine}. Wähle den Rechner unter Mehr, um den Fall zu öffnen.",
+  "This case is on this computer. Select it under More to open the case.": "Dieser Fall ist auf diesem Rechner. Wähle ihn unter Mehr, um den Fall zu öffnen.",
+  "Observation interrupted": "Beobachtung unterbrochen",
   // usability pass: plain words, plurals, in-app fixes
   "(backup saved)": "(Sicherungskopie gespeichert)",
   "1 journal line ignored: malformed, or reopening a case (aqt-quarantine doctor)": "1 Journalzeile ignoriert: fehlerhaft oder öffnet einen Fall erneut (aqt-quarantine doctor)",
@@ -1193,6 +1190,7 @@ export const DE = {
 // "Needs you" entries by key: [title, detail]; {name} takes the entry's values, null keeps the
 // tool's own words, "@reason" the gate reason in German.
 export const NEEDS = {
+  observation_interrupted: ["Beobachtung unterbrochen", "Öffne Aktivität, um zu sehen, wo die Beobachtung aufgehört hat."],
   trail_missing: ["Noch kein Audit Trail", "Öffne die Einrichtung: Sie legt den Audit Trail und deinen Unterschriftsschlüssel an (oder: aqt setup)"],
   trail_broken: ["Audit Trail beschädigt ab Seq {seq}", null],
   trail_problems: ["Die Prüfung des Audit Trails fand Probleme", null],

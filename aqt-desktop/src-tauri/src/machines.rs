@@ -356,7 +356,6 @@ pub struct Machines {
     local: Vec<String>,
     read_only: bool,
     generation: Arc<AtomicU64>,
-    local_count: Arc<AtomicU64>,
     now: Mutex<Now>,
 }
 
@@ -365,11 +364,10 @@ impl Machines {
     pub fn start(app: &AppHandle, local: Vec<String>, read_only: bool) -> Machines {
         let machine = selected(app);
         let generation = Arc::new(AtomicU64::new(0));
-        let local_count = Arc::new(AtomicU64::new(0));
         *REMOTE.lock().unwrap() = machine.as_ref().map(|m| m.name.clone());
-        let core = start_local(app, &local, local_count.clone());
+        let core = start_local(app, &local);
         let remote = machine.map(|m| launch_remote(app, &generation, m, &local, read_only));
-        Machines { local, read_only, generation, local_count, now: Mutex::new(Now { local: core, remote }) }
+        Machines { local, read_only, generation, now: Mutex::new(Now { local: core, remote }) }
     }
 
     pub fn core(&self) -> Arc<Core> {
@@ -404,8 +402,8 @@ impl Machines {
         let mut now = self.now.lock().unwrap();
         self.generation.fetch_add(1, Ordering::SeqCst); // ignore events from the previous remote connection
         *REMOTE.lock().unwrap() = machine.as_ref().map(|m| m.name.clone());
+        crate::notify::machine_changed(app);
         if let Some(machine) = machine {
-            desktop::queue(app, &json!({"count": 0}));
             let remote = launch_remote(app, &self.generation, machine, &self.local, self.read_only);
             if let Some((_, old)) = now.remote.replace(remote) {
                 thread::spawn(move || old.stop());
@@ -413,10 +411,8 @@ impl Machines {
         } else {
             if now.remote.is_none() || now.local.status()["state"] == "failed" {
                 now.local.stop();
-                self.local_count.store(0, Ordering::SeqCst);
-                now.local = start_local(app, &self.local, self.local_count.clone());
+                now.local = start_local(app, &self.local);
             }
-            desktop::queue(app, &json!({"count": self.local_count.load(Ordering::SeqCst)}));
             if let Some((_, old)) = now.remote.take() {
                 thread::spawn(move || old.stop());
             }
@@ -424,37 +420,42 @@ impl Machines {
     }
 }
 
-fn start_local(app: &AppHandle, command: &[String], count: Arc<AtomicU64>) -> Arc<Core> {
+fn start_local(app: &AppHandle, command: &[String]) -> Arc<Core> {
     let app = app.clone();
     Core::start(Launch::local(command.to_vec()), move |event, body| {
-        if event == "queue" {
-            count.store(body["count"].as_u64().unwrap_or(0), Ordering::SeqCst);
-        }
-        if remote_name().is_none() {
-            forward_event(&app, event, body);
-        }
+        let (handle, event, body) = (app.clone(), event.to_owned(), body.clone());
+        let _ = app.run_on_main_thread(move || forward_event(&handle, None, &event, &body));
     })
 }
 
 fn launch_remote(app: &AppHandle, generation: &Arc<AtomicU64>, machine: Machine, local: &[String],
                  read_only: bool) -> (Machine, Arc<Core>) {
     let mine = generation.load(Ordering::SeqCst);
-    let (events, current) = (app.clone(), generation.clone());
+    let (events, current, source) = (app.clone(), generation.clone(), machine.name.clone());
     eprintln!("[aqt desktop] machine {} ({})", machine.name, machine.destination);
     let core = Core::start(remote_launch(machine.clone(), local.to_vec(), read_only, 1), move |event, body| {
-        if current.load(Ordering::SeqCst) == mine {
-            forward_event(&events, event, body);
-        }
+        let (app, current, source) = (events.clone(), current.clone(), source.clone());
+        let (event, body) = (event.to_owned(), body.clone());
+        let _ = events.run_on_main_thread(move || {
+            if current.load(Ordering::SeqCst) == mine {
+                forward_event(&app, Some(source), &event, &body);
+            }
+        });
     });
     (machine, core)
 }
 
-fn forward_event(app: &AppHandle, event: &str, body: &Value) {
-    match event {
-        "queue" => desktop::queue(app, body),
-        "sessions" => { let _ = app.emit("sessions", body); }
-        "connection" => tell_page(app, body),
-        _ => {}
+fn forward_event(app: &AppHandle, source: Option<String>, event: &str, body: &Value) {
+    let selected = source == remote_name();
+    if matches!(event, "queue" | "connection") {
+        crate::notify::core_event(app, source, event, body);
+    }
+    if selected {
+        match event {
+            "sessions" => { let _ = app.emit("sessions", body); }
+            "connection" => tell_page(app, body),
+            _ => {}
+        }
     }
 }
 

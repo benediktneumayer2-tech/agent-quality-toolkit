@@ -2,7 +2,6 @@
 //! time from `icons/tray/` (masters in `icons-src/tray/`, regenerated with `npm run icons`): a colour PNG at 2×
 //! (32 px) on Linux and Windows, a black template (36 px, drawn at 18 pt) that macOS tints to the menu bar.
 //! Use `TrayIconBuilder::icon(state.icon())` with `.icon_as_template(TEMPLATE)`, or `TrayIcon::set_icon`.
-#![allow(dead_code)] // the tray still shows the app icon; switching between these states comes with the notification work
 
 use tauri::image::Image;
 
@@ -29,6 +28,7 @@ pub enum TrayState {
 pub const TEMPLATE: bool = cfg!(target_os = "macos");
 
 impl TrayState {
+    #[cfg(test)]
     pub const ALL: [TrayState; 7] = [
         TrayState::Fault,
         TrayState::NeedsYou,

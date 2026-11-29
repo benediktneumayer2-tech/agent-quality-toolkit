@@ -10,7 +10,7 @@ use tauri::{
     WebviewWindowBuilder, Wry,
 };
 
-use crate::desktop;
+use crate::{desktop, tray};
 
 const SETTLE: Duration = Duration::from_millis(350);
 const MARGIN: u32 = 16;
@@ -29,13 +29,6 @@ impl WindowMode {
         match self {
             Self::Slim => LogicalSize::new(420, 680),
             Self::Wide => LogicalSize::new(960, 720),
-        }
-    }
-
-    pub fn other(self) -> Self {
-        match self {
-            Self::Slim => Self::Wide,
-            Self::Wide => Self::Slim,
         }
     }
 }
@@ -244,13 +237,13 @@ pub fn window_state(app: AppHandle) -> WindowState {
         mode: preferences.mode,
         on_top: !model.wayland && preferences.on_top,
         can_on_top: !model.wayland,
-        has_tray: desktop::has_tray(),
+        has_tray: tray::has_tray(),
     }
 }
 
 pub fn publish(app: &AppHandle) {
     let state = window_state(app.clone());
-    desktop::update_window_menu(app, state);
+    tray::update_window_menu(app, state);
     let _ = app.emit("window-state", state);
 }
 

@@ -25,7 +25,8 @@ Protocol 1 of ``--stdio``: newline-delimited UTF-8 JSON, one object per line.
   ``kind`` is its area, ``title`` is one line in the requested ``--lang`` (English by default), and
   ``key``, ``args``, ``lane`` and ``state`` come from the overview. The core looks every few seconds
   (``AQT_CORE_QUEUE_SECONDS``, default 5; 0 turns it off) without verifying the trail again. An event
-  follows a change in a case's presence or state. On the first event, ``new`` and ``removed`` are empty.
+  follows a change in a case's presence, lane or state. On the first event, ``new`` and ``removed`` are empty.
+  The body includes ``"recorder_hosted": true`` while this core owns the recorder.
 - End of input (stdin closed) lets running requests finish, then the core exits with code 0.
 
 Stdout carries protocol lines only: at start the real stdout is kept for them and file descriptor 1 is
@@ -494,6 +495,7 @@ def signer_list() -> list[dict]:
 
 # -- the queue event -------------------------------------------------------------------------------------
 NOTICE_DE = {
+    "observation_interrupted": "Beobachtung unterbrochen",
     "case_held": "Quarantäne hält Inhalt von {source} zurück",
     "case_held_tool": "Quarantäne hält das Ergebnis von {source} zurück",
     "case_warned": "Quarantäne warnt vor Inhalt von {source}",
@@ -554,6 +556,7 @@ class QueueWatch:
         self.core = core
         self.lang = lang
         self.known: dict[str, dict] | None = None
+        self.hosted = False
 
     def poll(self) -> dict | None:
         """The body of a ``queue`` event, or None while IDs and states stay the same."""
@@ -562,17 +565,24 @@ class QueueWatch:
                                  "key": entry["key"], "args": entry["args"], "lane": entry["lane"],
                                  "state": entry["state"]}
                    for entry in build(self.core)["needs"]}
+        hosted, previously_hosted = self.core.recorder.hosted, self.hosted
+        self.hosted = hosted
         known, self.known = self.known, current
         if known is None:
             new, removed = [], []
         else:
             new = [entry for key, entry in current.items() if key not in known]
             removed = [key for key in known if key not in current]
-            if not (new or removed or any(entry["state"] != known[key]["state"] for key, entry in current.items())):
+            if not (new or removed or hosted != previously_hosted or any(
+                    (entry["lane"], entry["state"]) != (known[key]["lane"], known[key]["state"])
+                    for key, entry in current.items())):
                 return None
         # count: the cases that need a person now, the number the app shows; items holds the whole queue
         now = sum(1 for entry in current.values() if entry["lane"] == "now")
-        return {"count": now, "items": list(current.values()), "new": new, "removed": removed}
+        body = {"count": now, "items": list(current.values()), "new": new, "removed": removed}
+        if hosted:
+            body["recorder_hosted"] = True
+        return body
 
 
 def watch_queue(core: Core, write: Callable[[dict], None], stop: threading.Event, seconds: float, lang: str) -> None:
