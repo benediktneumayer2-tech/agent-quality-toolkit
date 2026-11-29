@@ -7,6 +7,9 @@ import { initMachines, machineLine, machineName, machinesPart, onMachine, pageLo
   setupPicker, unknownBox, unknownText } from "./machines.js";
 import { MESSAGES } from "./messages.js";
 import { deskState, laneOf } from "./state.js";
+import { HARNESSES, SESSION_ID, baseName, burstOutcome, burstWords, commandText, connectionOutcome, depths, diffLines, durationWords, fileOutcome,
+  groupRows, harnessName, lastSeq, mergeEvents, observedLevel, observedWords, programOf, programOutcome, reasonWords, sessionEventWords,
+  stateWords } from "./activity.js";
 import { vis } from "./text.js";
 
 // ---- language: English by default, German on request; the choice stays in this browser ------------
@@ -373,6 +376,7 @@ function shellLabels() {
 // The pages behind More: [path, label, icon, the sentence saying when you would go there]. Every 0.3.0 view
 // stays reachable from here until it is rebuilt.
 const MORE_PAGES = [
+  ["/activity", "Activity", "activity", "What your agents did while AQT observed them."],
   ["/projects", "Projects", "folder", "Connect a folder, or check that an agent is wired."],
   ["/changes", "Changes", "git-branch", "What your agents change, step by step."],
   ["/evidence/trail", "Evidence", "archive", "Look something up or prove it to someone."],
@@ -439,18 +443,20 @@ async function loadWindowState() {
   try { SHELL.state = await APP.invoke("window_state"); } catch (error) { SHELL.state = null; }
   renderMore();
 }
-// The back key: up one level (a case or a pushed page goes to the Overview, a change page to Changes).
-function backTarget() { return S.page === "change" ? S.changeFrom || "/changes" : "/"; }
+// The back key: up one level (a case or a pushed page goes to the Overview, a change page to Changes, a session
+// to where it was opened from, else to Activity).
+function backTarget() { return S.page === "change" ? S.changeFrom || "/changes" : S.page === "session" ? S.activityFrom || "/activity" : "/"; }
+const BACK_WORDS = { "/changes": "Changes", "/activity": "Activity", "/projects": "Projects" };
 function renderBack() {
   const home = S.view === "home" && !S.page;
   $("back").hidden = home;
   $("mark").hidden = !home;
-  $("back-label").textContent = vis(backTarget() === "/changes" ? t("Changes") : t("Overview"));
+  $("back-label").textContent = vis(t(BACK_WORDS[backTarget()] || "Overview"));
 }
 // The one state behind the readout, the headline, the REC lamp and the status rows (state.js).
 function desk() {
   return deskState({ overview: S.overview, problems: setupProblems(), decisions: !!(S.mode && S.mode.decisions),
-    projects: S.overview?.project_count ?? (S.projects || []).length, app: !!APP });
+    projects: S.overview?.project_count ?? (S.projects || []).length, app: !!APP, sessions: S.sessions });
 }
 // The REC lamp: lit green with "Rec" while recording runs, red with "Rec off" while it does not.
 function renderRec(d) {
@@ -855,10 +861,11 @@ async function route(keepInspector) {
   const moved = MOVED[location.pathname];
   if (moved) history.replaceState(null, "", moved + location.search + location.hash);
   const path = location.pathname;
-  const page = path.startsWith("/case/") ? "case" : path.startsWith("/change/") ? "change" : null;
+  const page = path.startsWith("/case/") ? "case" : path.startsWith("/change/") ? "change" : path.startsWith("/activity/") ? "session" : null;
   const part = path.startsWith("/evidence/") ? EVIDENCE.find((x) => x.id === path.slice("/evidence/".length)) : null;
-  const area = page === "case" ? AREAS[0] : page === "change" ? AREAS[1] : part ? AREAS[3]
-    : path === WELCOME.path ? WELCOME : path === SETTINGS.path ? SETTINGS : path === HELP.path ? HELP : AREAS.find((v) => v.path === path) || AREAS[0];
+  const area = page === "case" ? AREAS[0] : page === "change" ? AREAS[1] : page === "session" ? ACTIVITY : part ? AREAS[3]
+    : path === WELCOME.path ? WELCOME : path === SETTINGS.path ? SETTINGS : path === HELP.path ? HELP : path === ACTIVITY.path ? ACTIVITY
+      : AREAS.find((v) => v.path === path) || AREAS[0];
   const address = path + location.search + location.hash;
   const active = document.activeElement;
   const editing = active?.matches("input, textarea, select") || active?.isContentEditable;
@@ -875,7 +882,8 @@ async function route(keepInspector) {
   S.homeShown = false;
   if (page !== "case") S.caseId = null;
   if (page !== "change") S.changeFrom = null;
-  setTitle(page === "change" ? t("Changes") : part ? `${t("Evidence")}: ${t(part.label)}` : area.id === "home" ? t("Overview") : t(area.label));
+  if (page !== "session") S.activityFrom = null;
+  setTitle(page === "change" ? t("Changes") : page === "session" ? t("Activity") : part ? `${t("Evidence")}: ${t(part.label)}` : area.id === "home" ? t("Overview") : t(area.label));
   const shell = document.querySelector(".shell");
   shell.dataset.page = page || area.id;
   shell.classList.toggle("no-insp", !!page || !(part ? part.inspector : area.inspector));
@@ -888,7 +896,8 @@ async function route(keepInspector) {
   if (keepInspector !== true) placeholder(t("Select an item to see its details."));
   if (changed) { main.scrollTop = 0; window.scrollTo(0, 0); }
   try {
-    await (page === "case" ? renderCase(main) : page === "change" ? renderChangeRoute(main) : part ? renderEvidence(main, part) : RENDER[area.id](main));
+    await (page === "case" ? renderCase(main) : page === "change" ? renderChangeRoute(main) : page === "session" ? renderSession(main)
+      : part ? renderEvidence(main, part) : RENDER[area.id](main));
     if (page && changed && !location.hash) (document.getElementById("case-sentence") || main).focus({ preventScroll: true });
     if (location.hash.startsWith("#check-")) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "center" });
   } catch (error) {
@@ -1056,8 +1065,10 @@ function homeView(data) {
       h("ul", { class: "plate queue", "aria-label": t("Needs you now") }, now.map((e) => caseRow(e, "now"))));
   } else put(out, statusRows(d));
   if (L.later.length) put(out, laterBlock(L.later));
-  if (L.status.length) put(out, h("section", { class: "group" }, h("h2", { class: "legend", text: t("In progress") }),
-    h("ul", { class: "queue", "aria-label": t("In progress") }, L.status.map((e) => caseRow(e, "status")))));
+  if (L.status.length || d.sessions.length) put(out, h("section", { class: "group" }, h("h2", { class: "legend", text: t("In progress") }),
+    h("ul", { class: "queue", "aria-label": t("In progress") }, d.sessions.map((s) => sessionRow(s, "/")), L.status.map((e) => caseRow(e, "status")))));
+  if (d.observe && connectedProjects().length) put(out, h("section", { class: "group act-start-group" },
+    h("h2", { class: "legend", text: t("Start an agent, observed") }), startModule()));
   put(out, h("div", { class: "foot", "aria-hidden": "true" }, h("div", { class: "grille" })));
   return out;
 }
@@ -1080,7 +1091,7 @@ function overviewKey(data) {
   const s = data.status || {};
   return JSON.stringify([(data.needs || []).map((n) => [n.id, n.key, n.lane, n.severity, n.detail, n.args]), s.state, s.verifying,
     !!(s.writer && s.writer.running), s.check && s.check.checked_at, data.setup && data.setup.needed, data.project_count,
-    Math.floor(Date.now() / 60000)]);
+    S.sessions === null ? null : (S.sessions || []).map((x) => [x.id, x.state, x.counts]), Math.floor(Date.now() / 60000)]);
 }
 async function renderHome(main) {
   if (!S.overview) await refresh();
@@ -1142,7 +1153,7 @@ function healthSections(data) {
 // The overview again: the header, and the Overview itself when it is on screen and something changed. Runs
 // every 15 s, on each queue event of the desktop app and when the window becomes visible.
 async function refresh(force) {
-  const data = await api("/api/overview");
+  const [data] = await Promise.all([api("/api/overview"), loadSessions()]);
   S.overview = data;
   if ($("more").hidden) renderMore();          // an open menu keeps its keys (and the focus on them)
   renderTopbar();
@@ -2955,6 +2966,7 @@ async function renderProjects(main) {
         connectFlow(again, { path: project.root, onDone: () => route(), onLater: () => { clear(again); route(); } });
         again.scrollIntoView({ block: "nearest" });
       };
+      if (Array.isArray(S.sessions)) put(box, h("div", { class: "act-project-start" }, startModule({ project: project.root })));
       put(box, h("ul", { class: "checks compact" }, project.checks.filter((c) => c.result !== "skip").map((row) => checkRow(row, { words: PROJECT_WORDS, fixes: {}, onAdd }))), again);
     }
     put(page, box);
@@ -3337,6 +3349,514 @@ async function renderWelcome(main) {
   draw();
 }
 
+// ---- Activity: what an agent did in a session AQT started and observed ----------------------------------------
+// AQT starts Claude Code or Codex in a closed box and records from outside what runs in it: programs, connections,
+// and changes in the folders it may write to. The header says how much was observed and what never is; below, the
+// rows are the evidence, oldest first, read page by page and followed live while the session runs. The routes
+// (activity contract): GET /api/sessions, /api/sessions/<id>, /api/sessions/<id>/events?after=&limit=&source=,
+// POST /api/sessions {project, harness}, POST /api/sessions/<id>/stop. The words come from activity.js.
+const ACTIVITY = { id: "activity", path: "/activity", label: "Activity" };
+const EVENT_PAGE = 500;              // rows per request; more come with "Show the next"
+const LIVE_MS = 2000;                // a running session is looked at again this often while its page is open
+const LEVEL_WORDS = { full: "Full", partial: "Partly", none: "Not observed" };
+const SOURCE_KEYS = [["", "All", null], ["program", "Programs", "programs"], ["connection", "Connections", "connections"],
+  ["file", "File changes", "files"], ["session", "Session", null]];
+const SOURCE_GLYPH = { program: "terminal-2", connection: "world", file: "file-diff", session: "flag" };
+const SOURCE_NAME = { program: "Program", connection: "Connection", file: "File change", session: "Session" };
+const ACT = { token: 0, id: null, source: "", events: [], next: null, loaded: false, session: null, open: new Set(), confirm: false,
+  details: false, timer: null, nodes: {} };
+
+function sessionApi(id, tail) {
+  if (!SESSION_ID.test(String(id))) throw new Error(t("Unknown session"));
+  return `/api/sessions/${encodeURIComponent(id)}${tail || ""}`;
+}
+function sessionPath(id) { return `/activity/${encodeURIComponent(id)}`; }
+// The sessions of this core (S.sessions); null when the core has no session routes (an older core).
+async function loadSessions() {
+  try {
+    const data = await api("/api/sessions");
+    S.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+  } catch (error) {
+    if (error.status === 404 || error.status === 501) S.sessions = null;     // unreachable: keep what was known
+  }
+  return S.sessions;
+}
+function connectedProjects() { return (S.projects || []).map((p) => (typeof p === "string" ? p : p && !p.missing ? p.root : null)).filter(Boolean); }
+
+// numbers in the reader's language ("2,4 s"), and the words of a [key, values] pair from activity.js
+function fmtNum(value) { return typeof value === "number" ? value.toLocaleString(LANG === "de" ? "de-DE" : "en-US", { maximumFractionDigits: 1 }) : value; }
+function tv(key, vars) { return t(key, Object.fromEntries(Object.entries(vars || {}).map(([k, v]) => [k, fmtNum(v)]))); }
+function durationText(millis) { const words = durationWords(millis); return words ? tv(words[0], words[1]) : ""; }
+function clock(iso, millis) {
+  const d = new Date(iso);
+  if (!iso || isNaN(d)) return "–";
+  return d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", ...(millis ? { fractionalSecondDigits: 3 } : {}) });
+}
+function dayTime(iso) {
+  const d = new Date(iso);
+  if (!iso || isNaN(d)) return "–";
+  const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === new Date().toDateString()) return t("today {time}", { time });
+  return `${d.toLocaleDateString(LANG === "de" ? "de-DE" : "en-GB", { day: "numeric", month: "short" })} ${time}`;
+}
+function bytesText(n) {
+  if (!Number.isFinite(n)) return "–";
+  if (n < 1024) return `${fmtNum(n)} B`;
+  return n < 1048576 ? `${fmtNum(Math.round(n / 102.4) / 10)} KB` : `${fmtNum(Math.round(n / 104857.6) / 10)} MB`;
+}
+function sessionTitle(s) { return t("{agent} in {project}", { agent: harnessName(s), project: baseName(s.project) }); }
+function countsWords(c) {
+  const counts = c || {};
+  return [tn(counts.programs || 0, "1 program", "{n} programs", { n: num(counts.programs || 0) }),
+    tn(counts.connections || 0, "1 connection", "{n} connections", { n: num(counts.connections || 0) }),
+    tn(counts.files || 0, "1 file change", "{n} file changes", { n: num(counts.files || 0) })].join(" · ");
+}
+const LED_OF = { working: "working", finished: "finished", blocked: "blocked", warn: "warn", info: "info" };
+function ledOf(tone) { return LED_OF[tone] || "off"; }
+const MARK_OF = { working: "working", blocked: "blocked", finished: "finished" };
+
+// A session as a row (Overview › In progress, Activity): its state, agent and project, how long, what it did.
+function sessionRow(s, from) {
+  const state = stateWords(s);
+  const level = observedLevel(s);
+  const when = state.state === "running" ? t("observed for {duration}", { duration: durationText(state.duration) })
+    : state.state === "lost" ? `${dayTime(s.started)} · ${t("observation lost")}` : `${dayTime(s.started)} · ${durationText(state.duration)}`;
+  const row = h("button", { class: "row case-line", type: "button", "data-id": `session:${s.id}` },
+    stateMark(MARK_OF[state.tone] || "later"),
+    h("span", { class: "row-main" }, h("span", { class: "row-title", text: sessionTitle(s) }),
+      h("span", { class: "row-sub", text: `${when} · ${countsWords(s.counts)}` })),
+    h("span", { class: "row-end" }, h("span", { class: `act-level ${level}`, title: t(observedWords(s).stamp), text: t(LEVEL_WORDS[level]) }), icon("chevron-right")));
+  row.addEventListener("click", () => { S.lastRow = `session:${s.id}`; S.activityFrom = from; go(sessionPath(s.id)); });
+  return h("li", {}, row);
+}
+
+// The start keys: one per agent, for one project (Projects) or the connected projects (a chooser when several).
+// Starting needs a person: a read-only window says why the keys are off.
+let startCount = 0;
+function startModule({ project } = {}) {
+  const can = !!(S.mode && S.mode.decisions);
+  const projects = project ? [project] : connectedProjects();
+  const box = h("div", { class: "module act-start" });
+  if (!projects.length) {
+    return put(box, h("p", { class: "conseq", text: t("Connect a project first: AQT starts the agent in a project folder.") }),
+      h("p", { class: "act-start-link" }, link(t("Projects"), "/projects")));
+  }
+  let chosen = projects[0];
+  const conseq = h("p", { class: "conseq" });
+  const say = () => { conseq.textContent = vis(t("Opens a terminal with the agent in {project}. It runs in a closed box; AQT records from outside what it starts, which connections it opens and which files change.", { project: baseName(chosen) })); };
+  say();
+  const out = h("div", { class: "act-start-out", "aria-live": "polite" });
+  const keys = Object.keys(HARNESSES).map((harness) => {
+    const key = h("button", { class: "key wide", type: "button", disabled: !can },
+      icon("player-play"), h("span", { class: "key-words", text: harness === "claude" ? t("Start Claude Code, observed") : t("Start Codex, observed") }));
+    key.addEventListener("click", () => startSession(chosen, harness, key, out));
+    return key;
+  });
+  let pick = null;
+  if (projects.length > 1) {
+    const id = `act-project-${++startCount}`;
+    const select = h("select", { id, class: "act-select" }, projects.map((p) => h("option", { value: p, text: p })));
+    select.addEventListener("change", () => { chosen = select.value; say(); });
+    pick = h("div", { class: "act-pick" }, h("label", { for: id, text: t("Project") }), select);
+  }
+  return put(box, pick, h("div", { class: "act-start-keys" }, keys), conseq,
+    can ? null : h("p", { class: "rev" }, icon("lock"), h("span", {}, `${t("Read-only")}. `, t("Open AQT yourself to start a session."))),
+    out);
+}
+async function startSession(project, harness, key, out) {
+  key.disabled = true;
+  clear(out);
+  try {
+    const { status, data } = await post("/api/sessions", { project, harness });
+    if (status >= 200 && status < 300 && data && SESSION_ID.test(String(data.id || ""))) {
+      toast(t("{agent} opens in a terminal. AQT observes it.", { agent: HARNESSES[harness] }));
+      await refresh().catch(() => null);
+      S.activityFrom = location.pathname === "/" ? "/" : location.pathname === "/projects" ? "/projects" : "/activity";
+      go(sessionPath(data.id));
+      return;
+    }
+    const why = refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`;
+    put(out, h("p", { class: "result refused", text: `${t("Not started:")} ${why}` }));
+  } catch (error) {
+    put(out, errorBox(error));
+  } finally { if (key.isConnected) key.disabled = !(S.mode && S.mode.decisions); }
+}
+
+// /activity: start a session, the running ones, the past ones (newest first).
+async function renderActivity(main) {
+  await loadSessions();
+  const out = h("div", { class: "col overview act-list" });
+  put(clear(main), out);
+  put(out, h("p", { class: "act-lede", text: t("Sessions that AQT started and observed: what ran, which connections opened, which files changed.") }));
+  if (S.sessions === null) {
+    put(out, empty(t("This AQT core cannot observe sessions."), t("Update AQT on this computer to start observed sessions.")));
+    return;
+  }
+  put(out, h("h2", { class: "legend", text: t("Start an agent, observed") }), startModule());
+  const running = S.sessions.filter((s) => s.state === "running");
+  const past = S.sessions.filter((s) => s.state !== "running");
+  if (running.length) put(out, h("section", { class: "group" }, h("h2", { class: "legend", text: t("In progress") }),
+    h("ul", { class: "plate queue", "aria-label": t("In progress") }, running.map((s) => sessionRow(s, "/activity")))));
+  put(out, h("section", { class: "group" }, h("h2", { class: "legend", text: t("Past sessions") }),
+    past.length ? h("ul", { class: "plate queue", "aria-label": t("Past sessions") }, past.map((s) => sessionRow(s, "/activity")))
+      : h("p", { class: "act-empty", text: t("No observed session yet.") })));
+  put(out, h("div", { class: "foot", "aria-hidden": "true" }, h("div", { class: "grille" })));
+  if (S.lastRow) [...out.querySelectorAll("button.case-line")].find((b) => b.dataset.id === S.lastRow)?.focus({ preventScroll: false });
+}
+
+// /activity/<id>: one session. The summary (state, what was observed, what the box allowed) and the rows.
+async function renderSession(main) {
+  let id;
+  try { id = decodeURIComponent(location.pathname.slice("/activity/".length)); } catch (e) { id = ""; }
+  if (!SESSION_ID.test(id)) { put(clear(main), empty(t("Unknown session"), id)); return; }
+  const token = ++ACT.token;
+  clearTimeout(ACT.timer);
+  if (ACT.id !== id) Object.assign(ACT, { id, source: "", events: [], next: null, loaded: false, session: null, open: new Set(), confirm: false, details: false });
+  const session = await api(sessionApi(id));
+  if (token !== ACT.token) return;
+  ACT.session = session;
+  if (!ACT.loaded) await loadEvents(token, 0);
+  if (token !== ACT.token) return;
+  drawSession(main);
+  document.title = vis(`${sessionTitle(session)} · ${t("AQT quality desk")}`);
+  livePoll(token);
+}
+async function loadEvents(token, after) {
+  const q = new URLSearchParams({ after: String(after || 0), limit: String(EVENT_PAGE) });
+  if (ACT.source) q.set("source", ACT.source);
+  const data = await api(sessionApi(ACT.id, `/events?${q}`));
+  if (token !== ACT.token) return 0;
+  const before = ACT.events.length;
+  ACT.events = mergeEvents(ACT.events, data.events);
+  ACT.next = data.next === undefined || data.next === null ? null : data.next;
+  ACT.loaded = true;
+  return ACT.events.length - before;
+}
+// While the session runs: look again every LIVE_MS (not while the window is hidden) and add what is new.
+function livePoll(token) {
+  clearTimeout(ACT.timer);
+  if (!ACT.session || ACT.session.state !== "running") return;
+  ACT.timer = setTimeout(async () => {
+    if (token !== ACT.token || !location.pathname.startsWith("/activity/")) return;
+    if (document.visibilityState !== "hidden") await pollOnce(token).catch(() => null);
+    livePoll(token);
+  }, LIVE_MS);
+}
+const coreOf = (s) => JSON.stringify([s.state, s.ended, s.end_reason, s.observed, s.coverage, s.grants]);
+async function pollOnce(token) {
+  const before = ACT.session;
+  const session = await api(sessionApi(ACT.id));
+  if (token !== ACT.token) return;
+  const added = ACT.next === null ? await loadEvents(token, lastSeq(ACT.events)) : 0;
+  if (token !== ACT.token) return;
+  ACT.session = session;
+  const changed = coreOf(before) !== coreOf(session);
+  const counted = JSON.stringify(before.counts) !== JSON.stringify(session.counts);
+  if (changed) drawSummary();
+  else {
+    if (ACT.nodes.duration) ACT.nodes.duration.textContent = vis(durationText(stateWords(session).duration));
+    for (const lamp of observedWords(session).lamps) {
+      const node = ACT.nodes.counts && ACT.nodes.counts[lamp.id];
+      if (node) node.textContent = vis(lamp.count === null ? "–" : num(lamp.count));
+    }
+  }
+  if (added || changed || counted) drawLog();
+}
+if (APP) window.aqtSessions = () => {        // the desktop app: a session started, ended or was lost
+  refresh().catch(() => {});
+  if (S.page === "session" && ACT.session) pollOnce(ACT.token).catch(() => {});
+};
+
+function drawSession(main) {
+  const summary = h("div", { class: "act-summary" });
+  const log = h("section", { class: "act-log", "aria-labelledby": "act-log-legend" });
+  ACT.nodes = { main, summary, log, counts: {} };
+  put(clear(main), h("article", { class: "col act-view", "aria-labelledby": "case-sentence" }, h("div", { class: "act-grid" }, summary, log)));
+  drawSummary();
+  drawLog();
+}
+function drawSummary() {
+  const s = ACT.session;
+  const box = ACT.nodes.summary;
+  if (!s || !box) return;
+  const active = document.activeElement;
+  const focus = active && box.contains(active) ? active.dataset.focus : null;
+  const state = stateWords(s);
+  const o = observedWords(s);
+  put(clear(box),
+    h("p", { class: "kind" }, stateMark(MARK_OF[state.tone] || "later"),
+      h("span", { text: `${o.level === "none" ? t("Agent session") : t("Observed session")} · ${dayTime(s.started)}` })),
+    h("h1", { class: "sentence", id: "case-sentence", tabindex: "-1", text: sessionTitle(s) }),
+    statePart(s, state),
+    observedScreen(s, o),
+    o.level === "none" ? null : boxPart(s, o),
+    detailsPart(s, o));
+  if (focus) box.querySelector(`[data-focus="${focus}"]`)?.focus({ preventScroll: true });
+}
+// The state: running since, ended, or lost, with how long and why; a running session can be stopped.
+function statePart(s, state) {
+  const duration = h("span", { class: "act-dur", text: durationText(state.duration) });
+  if (state.state === "running") ACT.nodes.duration = duration;
+  const reason = state.reason ? (state.reason.words ? t(state.reason.words) : state.reason.raw) : null;
+  return h("div", { class: `act-state ${state.state}` },
+    h("p", { class: "act-state-line" }, h("span", { class: `led ${ledOf(state.tone)}` }),
+      h("span", { class: "act-state-words", text: t(state.words, { time: clock(state.time) }) }), duration),
+    reason ? h("p", { class: "act-reason", text: reason }) : null,
+    state.note ? h("p", { class: "act-reason", text: t(state.note) }) : null,
+    state.state === "running" ? stopPart(s) : null);
+}
+function stopPart(s) {
+  const can = !!(S.mode && S.mode.decisions);
+  const out = h("div", { "aria-live": "polite" });
+  const agent = harnessName(s);
+  if (!ACT.confirm) {
+    const key = h("button", { class: "key wide", type: "button", disabled: !can, "data-focus": "stop" }, icon("player-stop"),
+      h("span", { class: "key-words", text: t("Stop the session") }));
+    key.addEventListener("click", () => { ACT.confirm = true; drawSummary(); ACT.nodes.summary.querySelector(".act-ask")?.focus(); });
+    return h("div", { class: "act-stop" }, key,
+      h("p", { class: "conseq", text: t("Ends {agent} and every program it started, background jobs too. Work the agent has not saved is lost.", { agent }) }),
+      can ? null : h("p", { class: "rev" }, icon("lock"), h("span", {}, `${t("Read-only")}. `, t("Open AQT yourself to stop it."))), out);
+  }
+  // the second step: a question, the key that stops, and Cancel; nothing has the focus but the question
+  const yes = h("button", { class: "key wide act-danger", type: "button", "data-focus": "stop-now" }, icon("player-stop"),
+    h("span", { class: "key-words", text: t("Stop now") }));
+  yes.addEventListener("click", () => stopSession(s, yes, out));
+  const no = h("button", { class: "tbtn", type: "button", text: t("Cancel"), "data-focus": "stop-cancel" });
+  no.addEventListener("click", () => { ACT.confirm = false; drawSummary(); ACT.nodes.summary.querySelector('[data-focus="stop"]')?.focus(); });
+  return h("div", { class: "act-stop act-confirm" },
+    h("p", { class: "act-ask", tabindex: "-1", text: t("Stop {agent} and everything it started?", { agent }) }), yes, h("div", { class: "after" }, no), out);
+}
+async function stopSession(s, key, out) {
+  key.disabled = true;
+  try {
+    const { status, data } = await post(sessionApi(s.id, "/stop"), {});
+    if (status >= 200 && status < 300) {
+      ACT.confirm = false;
+      toast(t("The session was stopped."));
+      await pollOnce(ACT.token);
+      refresh().catch(() => null);
+      return;
+    }
+    put(clear(out), h("p", { class: "result refused", text: `${t("Not stopped:")} ${refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}` }));
+  } catch (error) {
+    put(clear(out), errorBox(error));
+  } finally { if (key.isConnected) key.disabled = false; }
+}
+// What was observed, in a screen: the stamp, the sentence, a lamp per source, what is missing, what is never shown.
+function observedScreen(s, o) {
+  const lamps = o.lamps.map((lamp) => {
+    const count = h("span", { class: "act-lamp-count", text: lamp.count === null ? "–" : num(lamp.count) });
+    ACT.nodes.counts[lamp.id] = count;
+    return h("li", { class: "act-lamp" }, h("span", { class: `led ${ledOf(lamp.tone)}` }), h("span", { class: "act-lamp-label", text: t(lamp.label) }),
+      h("span", { class: `act-lamp-cov ${lamp.coverage}`, text: t(lamp.word) }), count);
+  });
+  const [head, ...rest] = t(o.notShown).split(": ");
+  return h("div", { class: `screen au-screen act-observed ${o.level}` },
+    h("p", { class: "act-stamp" }, icon(o.level === "none" ? "eye-off" : "eye"),
+      h("span", { text: o.until ? `${t(o.stamp)} · ${t("until {time}", { time: clock(o.until) })}` : t(o.stamp) }),
+      h("span", { class: `led ${o.level === "full" ? "finished" : o.level === "partial" ? "warn" : "off"}` })),
+    h("p", { class: "act-title", text: t(o.title) }),
+    o.what ? h("p", { class: "act-what-all", text: t(o.what) }) : null,
+    lamps.length ? h("ul", { class: "act-lamps", "aria-label": t("What AQT recorded") }, lamps) : null,
+    o.limits.length ? h("ul", { class: "act-limits" }, o.limits.map((x) => h("li", {}, icon("alert-triangle"), h("span", { text: t(x) })))) : null,
+    h("p", { class: "act-not-shown" }, rest.length ? [h("strong", { text: `${head}:` }), ` ${rest.join(": ")}`] : head));
+}
+// What the box allowed: the folders it could write, read, and the places hidden from it.
+function boxPart(s, o) {
+  const g = s.grants || {};
+  const line = (glyph, label, list) => (Array.isArray(list) && list.length
+    ? [h("dt", {}, icon(glyph), h("span", { text: label })), h("dd", { text: list.join(" · ") })] : null);
+  return h("section", { class: "block act-box" }, h("h2", { class: "legend", text: t("What the box allowed") }),
+    h("dl", { class: "act-grants" }, line("pencil", t("Write"), g.write), line("eye", t("Read"), g.read), line("lock", t("Hidden"), g.hidden)),
+    o.network ? h("p", { class: "rev" }, icon("world"), h("span", { text: t(o.network) })) : null,
+    o.filesNote ? h("p", { class: "rev" }, icon("file-diff"), h("span", { text: t(o.filesNote) })) : null);
+}
+function detailsPart(s, o) {
+  const body = h("div", { class: "case-details", id: "act-details", hidden: !ACT.details },
+    h("section", { class: "detail-part" }, readings([
+      [t("Session"), s.id, "mono"],
+      [t("Agent"), [harnessName(s), s.harness_version].filter(Boolean).join(" ")],
+      [t("Project"), s.project || "–", "mono"],
+      [t("Started"), fmtTime(s.started)],
+      s.ended ? [t("Ended"), fmtTime(s.ended)] : null,
+      s.log_hash ? [t("Session log"), hashButton(s.log_hash, 24)] : null,
+    ]), s.log_hash ? h("p", { class: "rev", text: t("The hash of the session log is also written to the audit trail.") }) : null),
+    o.how.length ? h("section", { class: "detail-part" }, h("h3", { text: t("How AQT observed") }),
+      h("ul", { class: "act-how" }, o.how.map((x) => h("li", { text: t(x) })))) : null);
+  const key = h("button", { class: "tbtn", type: "button", "aria-expanded": String(ACT.details), "aria-controls": "act-details", "data-focus": "details" },
+    icon(ACT.details ? "chevron-down" : "chevron-right", "s"), h("span", { text: t("Details") }));
+  key.addEventListener("click", () => {
+    ACT.details = !ACT.details;
+    body.hidden = !ACT.details;
+    key.setAttribute("aria-expanded", String(ACT.details));
+  });
+  return h("div", { class: "act-details" }, h("div", { class: "after" }, key), body);
+}
+
+// The rows: a filter by source, then one row per event (a loop's runs folded into one row that opens), oldest first.
+function drawLog() {
+  const box = ACT.nodes.log;
+  const s = ACT.session;
+  if (!box || !s) return;
+  const main = ACT.nodes.main;
+  const running = s.state === "running";
+  const follow = running && main.scrollHeight - main.scrollTop - main.clientHeight < 48;
+  const active = document.activeElement;
+  const focus = active && box.contains(active) ? active.dataset.key || null : null;
+  const o = observedWords(s);
+  put(clear(box), h("h2", { class: "legend", id: "act-log-legend", text: t("Observed activity") }),
+    o.byAqt ? h("p", { class: "act-by" }, icon("eye"), h("span", { text: t(o.byAqt) })) : null,
+    filterBar(s), rowsList(), footPart(s));
+  if (focus) box.querySelector(`[data-key="${focus}"]`)?.focus({ preventScroll: true });
+  if (follow) main.scrollTop = main.scrollHeight;
+}
+function filterBar(s) {
+  const counts = s.counts || {};
+  return h("div", { class: "act-filter", role: "group", "aria-label": t("Show") }, SOURCE_KEYS.map(([id, label, count]) => {
+    const chip = h("button", { class: "act-chip", type: "button", "aria-pressed": String(ACT.source === id), "data-key": `filter:${id}` },
+      h("span", { text: t(label) }), count && Number.isFinite(counts[count]) ? h("span", { class: "act-chip-n", text: num(counts[count]) }) : null);
+    chip.addEventListener("click", async () => {
+      if (ACT.source === id) return;
+      Object.assign(ACT, { source: id, events: [], next: null, loaded: false });
+      drawLog();
+      try { await loadEvents(ACT.token, 0); } catch (error) { announce(String(error.message || error)); }
+      drawLog();
+    });
+    return chip;
+  }));
+}
+function rowsList() {
+  ACT.depth = depths(ACT.events);
+  const rows = groupRows(ACT.events);
+  if (!rows.length) return h("p", { class: "act-empty", text: ACT.loaded ? t("Nothing of this kind yet.") : t("Loading…") });
+  return h("ol", { class: "act-rows" }, rows.map((row) => (row.type === "burst" ? burstNode(row) : eventNode(row.event))));
+}
+function footPart(s) {
+  if (ACT.next !== null) {
+    const key = h("button", { class: "key small", type: "button", "data-key": "more" }, icon("chevron-down"), h("span", { text: t("Show the next {n}", { n: num(EVENT_PAGE) }) }));
+    key.addEventListener("click", async () => {
+      key.disabled = true;
+      try { await loadEvents(ACT.token, ACT.next); } catch (error) { announce(String(error.message || error)); }
+      drawLog();
+      if (ACT.session.state === "running") livePoll(ACT.token);
+    });
+    return h("div", { class: "act-foot" }, h("span", { class: "act-loaded", text: t("{n} rows shown", { n: num(ACT.events.length) }) }), key);
+  }
+  if (s.state === "running") return h("p", { class: "act-foot live" }, h("span", { class: "led working" }), h("span", { text: t("Live: new rows appear here.") }));
+  if (s.state === "lost") return h("p", { class: "act-foot" }, h("span", { class: "led blocked" }), h("span", { text: t("Nothing after {time} was observed.", { time: clock(s.ended) }) }));
+  return h("p", { class: "act-foot" }, h("span", { class: "led finished" }), h("span", { text: t("End of the session.") }));
+}
+// A row that opens: its key, and the node that redraws it in place (the focus stays on it).
+function openable(key, build) {
+  const li = build();
+  li.querySelector("button.act-line").addEventListener("click", () => {
+    if (ACT.open.has(key)) ACT.open.delete(key); else ACT.open.add(key);
+    const fresh = openable(key, build);
+    li.replaceWith(fresh);
+    fresh.querySelector("button.act-line")?.focus({ preventScroll: true });
+  });
+  return li;
+}
+function outcomeNode(outcome) {
+  return outcome ? h("span", { class: `act-out ${outcome.tone}` }, h("span", { class: `led ${ledOf(outcome.tone)}` }), h("span", { text: outcome.words })) : null;
+}
+function lineNode({ key, open, source, time, title, mono, sub, outcome, duration, count, depth }) {
+  return h("button", { class: `act-line ${source}${depth ? ` d${depth}` : ""}`, type: "button", "aria-expanded": String(open), "data-key": key },
+    h("span", { class: "act-time", text: clock(time) }),
+    h("span", { class: "act-glyph", role: "img", "aria-label": t(SOURCE_NAME[source]) }, icon(SOURCE_GLYPH[source])),
+    h("span", { class: "act-main" }, h("span", { class: `act-what${mono ? " mono" : ""}` }, count ? [h("span", { class: "count-key", text: count }), " "] : null, title),
+      sub ? h("span", { class: "act-sub", text: sub }) : null),
+    h("span", { class: "act-end" }, outcomeNode(outcome), duration ? h("span", { class: "act-dur", text: duration }) : null),
+    icon(open ? "chevron-down" : "chevron-right", "act-chev"));
+}
+// member: the burst this run belongs to; its rows are short (the command is the burst's, unless arguments differ).
+function eventNode(e, member) {
+  if (e.source === "session") return sessionEventNode(e);
+  const key = `e${e.seq}`;
+  return openable(key, () => {
+    const open = ACT.open.has(key);
+    const parts = e.source === "program" ? programParts(e, member) : e.source === "connection" ? connectionParts(e) : fileParts(e);
+    const depth = member || !ACT.depth ? 0 : ACT.depth.get(e.seq) || 0;
+    return h("li", { class: `act-row ${e.source}${member ? " member" : ""}${open ? " open" : ""}` },
+      lineNode({ key, open, source: e.source, time: e.t, depth, ...parts }), open ? h("div", { class: "act-open" }, parts.details()) : null);
+  });
+}
+function programParts(e, member) {
+  const s = ACT.session;
+  const o = programOutcome(e, s);
+  const argv0 = (e.argv || [])[0];
+  const sub = [e.exe && e.exe !== argv0 ? e.exe : null, e.pid !== undefined ? `pid ${e.pid}` : null,
+    e.cwd && e.cwd !== s.project ? t("in {folder}", { folder: e.cwd }) : null, o.note ? t(o.note) : null].filter(Boolean).join(" · ");
+  return {
+    title: member && member.same ? `pid ${e.pid ?? "–"}` : commandText(e), mono: true, sub: member ? null : sub,
+    outcome: { tone: o.tone, words: tv(o.word, o.vars) }, duration: durationText(o.duration),
+    details: () => h("div", { class: "screen au-screen" }, readings([
+      [t("Program"), e.exe || argv0 || "–", "mono"],
+      [t("Arguments"), h("ol", { class: "act-argv" }, (e.argv || []).map((arg) => h("li", { text: String(arg) })))],
+      [t("Folder"), e.cwd || "–", "mono"],
+      [t("Process"), `pid ${e.pid ?? "–"} · ${t("parent")} ${e.ppid ?? "–"}`, "mono"],
+      [t("Started"), clock(e.t, true)],
+      [t("Ended"), e.ended ? clock(e.ended, true) : "–"],
+      [t("Exit code"), e.exit === null || e.exit === undefined ? "–" : String(e.exit), "mono"],
+      e.detached ? [t("Background"), t("Started in the background (detached from the agent).")] : null,
+    ])),
+  };
+}
+function connectionParts(e) {
+  const o = connectionOutcome(e);
+  const program = programOf(ACT.events, e.pid);
+  const sub = [e.proto, program ? t("by {program}, pid {pid}", { program, pid: e.pid }) : e.pid !== undefined ? `pid ${e.pid}` : null,
+    Number.isFinite(e.bytes_out) || Number.isFinite(e.bytes_in) ? t("{out} sent · {in} received", { out: bytesText(e.bytes_out), in: bytesText(e.bytes_in) }) : null]
+    .filter(Boolean).join(" · ");
+  return {
+    title: `${e.host}:${e.port}`, mono: true, sub, outcome: { tone: o.tone, words: t(o.word) },
+    details: () => h("div", { class: "screen au-screen" }, readings([
+      [t("Host"), e.host || "–", "mono"], [t("Port"), String(e.port ?? "–"), "mono"], [t("Protocol"), e.proto || "–", "mono"],
+      [t("Process"), program ? `${program} · pid ${e.pid}` : `pid ${e.pid ?? "–"}`, "mono"],
+      [t("Sent"), bytesText(e.bytes_out)], [t("Received"), bytesText(e.bytes_in)], [t("Time"), clock(e.t, true)],
+      [t("Result"), t(o.word)],
+    ]), h("p", { class: "screen-note", text: t("AQT sees where a connection goes and how much it carries, not what an encrypted connection says.") })),
+  };
+}
+function fileParts(e) {
+  const s = ACT.session;
+  const o = fileOutcome(e);
+  const sub = [e.root && e.root !== s.project ? t("in {folder}", { folder: e.root }) : null, Number.isFinite(e.size) && e.change !== "deleted" ? bytesText(e.size) : null]
+    .filter(Boolean).join(" · ");
+  return {
+    title: e.path || "–", mono: true, sub, outcome: { tone: o.tone, words: t(o.word) },
+    details: () => h("div", { class: "screen au-screen act-diff" },
+      e.diff ? h("pre", { class: "act-diff-text" }, diffLines(e.diff).map((line) => h("span", { class: `dl ${line.kind}`, text: line.text })))
+        : h("p", { class: "screen-note", text: e.change === "deleted" ? t("The file was deleted.") : t("No text to compare (binary or too large).") }),
+      e.diff_truncated ? h("p", { class: "screen-note", text: t("Shortened: the change is longer than shown.") }) : null,
+      h("p", { class: "screen-note", text: `${e.root || s.project || ""}${e.root || s.project ? " · " : ""}${t("seen at {time}", { time: clock(e.t) })}` })),
+  };
+}
+function sessionEventNode(e) {
+  const w = sessionEventWords(e);
+  return h("li", { class: `act-row session ${w.tone}` }, h("div", { class: "act-line session" },
+    h("span", { class: "act-time", text: clock(e.t) }),
+    h("span", { class: "act-glyph", role: "img", "aria-label": t("Session") }, icon(w.tone === "blocked" ? "alert-triangle" : "flag")),
+    h("span", { class: "act-main" }, h("span", { class: "act-what", text: t(w.words) }), w.detail ? h("span", { class: "act-sub", text: w.detail }) : null)));
+}
+function burstNode(b) {
+  return openable(b.key, () => {
+    const open = ACT.open.has(b.key);
+    const o = burstOutcome(b);
+    const [subKey, subVars] = burstWords(b);
+    const first = b.events[0];
+    const sub = [b.same && b.exe !== (first.argv || [])[0] ? b.exe : null, tv(subKey, subVars),
+      `${clock(b.first)}–${clock(b.last || b.first)}`].filter(Boolean).join(" · ");
+    const start = Date.parse(b.first);
+    const end = Date.parse(b.last || b.first);
+    return h("li", { class: `act-row program burst${open ? " open" : ""}` },
+      lineNode({ key: b.key, open, source: "program", time: b.first, title: b.command, mono: true, sub, count: `${num(b.count)} ×`,
+        depth: ACT.depth ? ACT.depth.get(first.seq) || 0 : 0,
+        outcome: { tone: o.tone, words: tv(o.word, o.vars) }, duration: Number.isFinite(end - start) ? durationText(end - start) : "" }),
+      open ? h("ol", { class: "act-rows nested", "aria-label": tv(subKey, subVars) }, b.events.map((e) => eventNode(e, b))) : null);
+  });
+}
+
 // ---- Help: the words used here and the keys --------------------------------------------------------------
 async function renderHelp(main) {
   const keys = [["Esc", t("Closes a menu or sheet, else goes back one level.")], ["j / k", t("Move through the list on the Overview.")],
@@ -3346,7 +3866,8 @@ async function renderHelp(main) {
     section(t("Words used here"), glossaryList())));
 }
 
-const RENDER = { home: renderHome, changes: renderChanges, projects: renderProjects, settings: renderSettings, welcome: renderWelcome, help: renderHelp };
+const RENDER = { home: renderHome, changes: renderChanges, projects: renderProjects, settings: renderSettings, welcome: renderWelcome, help: renderHelp,
+  activity: renderActivity };
 
 // ---- start ---------------------------------------------------------------------------------------------
 async function start() {
