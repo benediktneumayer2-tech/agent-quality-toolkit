@@ -349,6 +349,22 @@ def require_activity_box():
         assert helper_path(), "the box did not use the helper the admin step installs"
 
 
+def test_box_info_written_in_two_pieces_is_read_whole(monkeypatch):
+    import threading
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "aqt-ui" / "src"))
+    from aqt_ui.activity_box import _box_pid
+
+    read, write = os.pipe()
+    os.write(write, b'{\n    "child-pid": 6,\n    "ipc-namespace": 4026532317')
+    later = threading.Timer(0.1, lambda: (os.write(write, b',\n    "pid-namespace": 4026532318\n}\n'), os.close(write)))
+    later.start()
+    try:
+        assert _box_pid(read) == 6
+    finally:
+        later.join()
+        os.close(read)
+
+
 def listen_at(path: Path) -> socket.socket:
     """A listener outside the box at path, bound through the folder's descriptor (AF_UNIX paths are short)."""
     listener = socket.socket(socket.AF_UNIX)

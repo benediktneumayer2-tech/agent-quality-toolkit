@@ -80,6 +80,7 @@ def test_system_programs_get_no_appimage_or_frozen_runtime_settings(monkeypatch)
                             "XDG_DATA_DIRS": "/usr/share", "PATH": "/usr/local/bin:/usr/bin", "LANG": "en_US.UTF-8"}
 
 
+@pytest.mark.skipif(not hasattr(__import__("os"), "O_DIRECTORY"), reason="observed sessions read folders the POSIX way")
 def test_manifest_text_binary_and_links(tmp_path):
     root = tmp_path / "project"
     root.mkdir()

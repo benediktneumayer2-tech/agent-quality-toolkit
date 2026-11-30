@@ -328,10 +328,18 @@ class Control:
 
 
 def _box_pid(fd: int) -> int:
-    if select.select([fd], [], [], 8)[0]:
-        raw = os.read(fd, 4096)
-        if raw:
+    # bwrap may write its info in more than one piece: read until the JSON is complete.
+    deadline = time.monotonic() + 8
+    raw = b""
+    while (left := deadline - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            break
+        raw += chunk
+        try:
             return int(json.loads(raw)["child-pid"])
+        except ValueError:
+            continue
     raise ActivityProblem("activity_box_unavailable")
 
 
