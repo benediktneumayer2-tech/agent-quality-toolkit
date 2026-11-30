@@ -2995,7 +2995,7 @@ async function updatePart() {
       h("p", { class: "small" }, agree),
       h("p", { class: "small muted consequence-line", text: t("The app downloads it now and checks its signature. It is installed when the app next starts, not before.") }));
     } else {
-      put(box, h("p", { class: "small muted", text: u.error ? t("Could not look for updates: {reason}", { reason: u.error })
+      put(box, h("p", { class: "small muted", title: u.error || "", text: u.error ? t("Could not reach the update server. AQT tries again later.")
         : u.checked ? t("Up to date: version {version}.", { version: u.current }) : t("Version {version}. The app looks for updates a minute after it starts.", { version: u.current }) }));
     }
   };
@@ -3117,6 +3117,7 @@ function gitNotice(root, connected, onDone) {
         if (!connected) {
           answer = await post("/api/projects/connect", { path: root, items: ["ui.project"] });
           connected = answer.status === 200 && answer.data.ok;
+          if (connected) rememberProject(root);
         }
         if (connected) answer = await post("/api/projects/git-init", { project: root });
         const { status, data } = answer;
@@ -3161,6 +3162,7 @@ function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnecte
     const { status, data: done } = await post("/api/projects/connect", { path: data.root, items: chosen });
     connect.disabled = false;
     if (status !== 200) { put(clear(result), h("div", { class: "result refused", text: `${t("Not connected:")} ${refusalWords(done.reason_code, done.reason_text) || ""} ${msgOf(done, "message")}` })); return; }
+    rememberProject(done.root);
     const errors = Object.entries(done.errors || {});
     announce(errors.length ? t("Connected with problems") : t("Connected: {project}", { project: name }));
     await refresh().catch(() => null);
@@ -3850,7 +3852,7 @@ async function renderWelcome(main) {
       if (!await markStep("tray")) return;
       go("/", true);
       if (APP) {
-        toast(t("AQT keeps watching from the tray."));
+        toast(tray ? t("AQT keeps watching from the tray.") : t("AQT keeps watching from the taskbar."));
         setTimeout(() => { APP.invoke("hide_window").catch(() => {}); }, 1400);
       }
     }, null);
@@ -3904,6 +3906,8 @@ async function loadSessions() {
   return S.sessions;
 }
 function connectedProjects() { return (S.projects || []).map((p) => (typeof p === "string" ? p : p && !p.missing ? p.root : null)).filter(Boolean); }
+// A folder connected from setup or Projects counts at once (Activity and Overview start keys), not only after a reload.
+function rememberProject(root) { if (root && !connectedProjects().includes(root)) S.projects = [...(S.projects || []), root]; }
 function sessionListKey(sessions) { return JSON.stringify(sessions?.map((s) => [s.id, s.state, s.counts])); }
 
 // numbers in the reader's language ("2,4 s"), and the words of a [key, values] pair from activity.js
