@@ -34,6 +34,8 @@ PRIVATE_HOME = {
 # ss -Hxae: netid, state, queues, the socket's path, its number, the peer, then "ino:" (the inode of the
 # socket file) for sockets bound to a path. Paths may contain spaces.
 SS_LINE = re.compile(r"^\S+\s+\S+\s+\d+\s+\d+\s+(.+?)\s+\d+\s+\S+\s+\d+\s.*?\bino:(\d+)\b")
+# read-only system and program folders: sockets there are masked from the host's socket list, not by a walk
+LISTED_ONLY = ("system", "dev_tools", "harness_program")
 WRITABLE_PLACES = {
     "project": "project", "worktree_git": "worktree_git", "harness_state": "harness",
     "aqt_cache": "cache", "box_home_tmp": "temp", "allowed_folder": "allowed",
@@ -244,16 +246,21 @@ class Mounts:
                 return False
         return False
 
-    def mask_sockets(self) -> None:
+    def mask_sockets(self, listening: dict[int, set[str]] | None = None) -> None:
         # Symlinks are resolved by the box itself. Scan their targets only in
         # mounts that expose the target, and skip files masked by another bind.
         # A mask holds only until the outside program replaces its socket file;
         # the inode recorded here lets late_sockets() tell a replaced one apart.
+        # Only a socket with a listener can be reached. The system and program
+        # folders can hold millions of files, so there the host's socket list
+        # (listening, from ss) names what to mask; without it they are walked too.
         sockets = {}
         for mount in self.entries.values():
             if not isinstance(mount.source, Path):
                 continue
             if mount.source.is_dir():
+                if listening is not None and mount.code in LISTED_ONLY:
+                    continue
                 try:
                     for path in _socket_paths(mount.source, self.covered(mount.target)):
                         sockets[mount.target / path] = mount.source / path
@@ -261,6 +268,9 @@ class Mounts:
                     raise ActivityProblem("activity_socket_scan") from None
             elif mount.source.is_socket():
                 sockets[mount.target] = mount.source
+        for host in _listed(listening or {}):
+            if (target := self.exposed(host)) is not None:
+                sockets[target] = host
         for target in sorted(sockets):
             self.add(Path("/dev/null"), target, "read", "socket_masked")
             self.masked[target] = (sockets[target], _inode(sockets[target]))
@@ -296,15 +306,19 @@ class Mounts:
                 found.add(target)
         found.update(Path(label) / rel for (label, rel), item in files.items()
                      if stat.S_ISSOCK(item.mode) and item.inode in listening)
-        for inode, names in listening.items():
-            for name in names:
-                if not name.startswith("/") or name.startswith("/proc/"):
-                    continue
+        found.update(target for host in _listed(listening) if (target := self.exposed(host)) is not None)
+        return found
+
+
+def _listed(listening: dict[int, set[str]]):
+    """Host paths of listed sockets with an absolute name whose file is still that socket."""
+    for inode, names in listening.items():
+        for name in names:
+            if name.startswith("/") and not name.startswith("/proc/"):
                 path = Path(name)
                 host = Path(os.path.realpath(path.parent)) / path.name
-                if _inode(host) == inode and (target := self.exposed(host)) is not None:
-                    found.add(target)
-        return found
+                if _inode(host) == inode:
+                    yield host
 
 
 def _inode(path: Path) -> int | None:

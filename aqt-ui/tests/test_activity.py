@@ -137,6 +137,15 @@ def test_late_sockets_by_inode_relative_names_and_a_check_that_cannot_run(tmp_pa
         (box / "old.sock").write_text("")          # the box sees a file there now: the kernel dropped the mask
         assert project / "old.sock" in mounts.late_sockets(listening, files, tmp_path / "box")
         assert project / "old.sock" in mounts.late_sockets(listening, files)      # it stays dropped
+        # The system and program folders are not walked when the host's socket list is at hand: what is listed
+        # there is masked, a socket file nobody listens on cannot be reached anyway.
+        for listed, masks in (({}, {project / "old.sock", project / "rel.sock"}),
+                              ({absolute: {str(tools / "x.sock")}}, {project / "old.sock", project / "rel.sock", tools / "x.sock"})):
+            again = Mounts()
+            again.add(project, project, "write", "project")
+            again.add(tools, tools, "read", "dev_tools")
+            again.mask_sockets(listed)
+            assert set(again.masked) == masks
     finally:
         for listener in listeners:
             listener.close()

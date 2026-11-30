@@ -480,7 +480,8 @@ for i in $(seq 200); do /bin/true; done
         except FileNotFoundError:
             return "terminal did not start"
 
-    def until(check, seconds=5):
+    # The box's first find / walks every system file; on a fresh CI runner that takes a while.
+    def until(check, seconds=300):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if result := check():

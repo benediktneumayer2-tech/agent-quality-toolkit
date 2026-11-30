@@ -240,7 +240,8 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
     if harness == "codex":
         env["CODEX_HOME"] = str(secret_state)
     env["PATH"] = (f"{HOOK_BIN}:" if hook_port else "") + _paths(mounts)
-    mounts.mask_sockets()
+    ss = system_tool("ss")
+    mounts.mask_sockets(host_sockets(ss) if ss else None)
     mounts.notes += ["local_sockets_inside", "no_ssh_or_git_login",
                      {"code": "files_checked_every_n", "args": {"n": int(RUNNING_RESCAN)}},
                      "cache_dependencies_checked_at_start_end"]
