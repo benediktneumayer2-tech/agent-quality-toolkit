@@ -60,6 +60,26 @@ def test_strace_resumed_execs_context_and_exit():
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses Linux directory file descriptors")
+def test_system_programs_get_no_appimage_or_frozen_runtime_settings(monkeypatch):
+    from aqt_ui.activity import system_env
+
+    mount = "/run/app/.mount_aqt-x"
+    for key in list(__import__("os").environ):
+        monkeypatch.delenv(key)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    for key, value in {"HOME": "/home/u", "APPDIR": mount, "APPIMAGE": "/home/u/aqt.AppImage",
+                       "PYTHONHOME": f"{mount}/usr/", "PYTHONPATH": f"{mount}/usr/share/pyshared/:",
+                       "XDG_DATA_DIRS": f"{mount}/usr/share/:{mount}/usr/share:/usr/share:",
+                       "PATH": f"{mount}/usr/bin:/usr/local/bin:/usr/bin",
+                       "GI_TYPELIB_PATH": f"{mount}//usr/lib/girepository-1.0", "GTK_THEME": "Adwaita:light",
+                       "LD_LIBRARY_PATH": f"{mount}/usr/lib/aqt/_internal:{mount}/usr/lib/",
+                       "LD_LIBRARY_PATH_ORIG": f"{mount}/usr/lib/:{mount}/lib/:", "_PYI_ARCHIVE_FILE": f"{mount}/aqt",
+                       "LANG": "en_US.UTF-8"}.items():
+        monkeypatch.setenv(key, value)
+    assert system_env() == {"HOME": "/home/u", "APPDIR": mount, "APPIMAGE": "/home/u/aqt.AppImage",
+                            "XDG_DATA_DIRS": "/usr/share", "PATH": "/usr/local/bin:/usr/bin", "LANG": "en_US.UTF-8"}
+
+
 def test_manifest_text_binary_and_links(tmp_path):
     root = tmp_path / "project"
     root.mkdir()

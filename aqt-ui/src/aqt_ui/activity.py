@@ -373,12 +373,32 @@ def local_peer(sock: socket.socket) -> bool:
 
 
 def system_env() -> dict:
+    """The environment for system programs AQT starts (a terminal, the agent): without the frozen runtime's
+    and the AppImage's own settings. The AppImage's start script points PYTHONHOME, PYTHONPATH, GTK, GIO and
+    GI paths into its mount; Ubuntu's gnome-terminal is a Python script and fails with them."""
     env = dict(os.environ)
     if getattr(sys, "frozen", False):
         original = env.pop("LD_LIBRARY_PATH_ORIG", None)
         env.pop("LD_LIBRARY_PATH", None)
         if original:
             env["LD_LIBRARY_PATH"] = original
+        for key in [key for key in env if key.startswith("_PYI_")]:
+            del env[key]
+        appdir = env.get("APPDIR")
+        if appdir and env.get("APPIMAGE"):
+            mount = os.path.normpath(appdir)
+            inside = lambda part: os.path.normpath(part) == mount or os.path.normpath(part).startswith(mount + os.sep)
+            for key in [key for key in env if key != "APPDIR"]:
+                parts = env[key].split(os.pathsep)
+                if any(part and inside(part) for part in parts):
+                    kept = [part for part in parts if part and not inside(part)]
+                    if kept:
+                        env[key] = os.pathsep.join(kept)
+                    else:
+                        del env[key]
+            # Set by the start script for the app's own window, not chosen by the user.
+            for key in ("GTK_THEME", "PYTHONDONTWRITEBYTECODE"):
+                env.pop(key, None)
     return env
 
 
