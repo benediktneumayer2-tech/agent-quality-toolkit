@@ -179,8 +179,6 @@ REFUSED = {HOME: "home_folder", f"{HOME}/.ssh": "ssh_keys", f"{HOME}/.gnupg": "g
 SETTINGS_DIFF = ("--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -2,5 +2,13 @@\n   \"permissions\": {\n"
                  "     \"deny\": [\"Read(./.env)\"]\n-  }\n+  },\n+  \"hooks\": {\n+    \"PostToolUse\": [{\"matcher\": \"Bash\",\n"
                  "+      \"hooks\": [{\"type\": \"command\", \"command\": \"scripts/format.sh\"}]}]\n+  }\n }\n")
-PRE_COMMIT_DIFF = ("--- /dev/null\n+++ b/hooks/pre-commit\n@@ -0,0 +1,4 @@\n+#!/bin/sh\n+# run the linters before each commit\n"
-                   "+ruff check src || exit 1\n+exec python -m pytest -q tests/unit\n")
 LOCK_DIFF = ("--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1204,6 +1204,11 @@\n     \"node_modules/decimal.js\": {\n"
              "-      \"version\": \"10.4.2\",\n+      \"version\": \"10.4.3\",\n")
 README_DIFF = "--- a/README.md\n+++ b/README.md\n@@ -3,1 +3,2 @@\n Run the tests with pytest.\n+Totals are rounded to cents.\n"
@@ -239,6 +237,9 @@ class Lanes(Log):
                    took=0.18, aqt_hook=True)
 
     def file(self, seconds, path, change, *, place, root=None, diff=None, size=0, **fields):
+        if place in ("worktree_git", "harness", "cache", "temp"):      # the core keeps names and sizes only there
+            return self.add(seconds, "file", path=path, root=root or self.project, change=change, place=place, size=size,
+                            content_stored=False, **fields)
         return self.add(seconds, "file", path=path, root=root or self.project, change=change, place=place, diff=diff, size=size, **fields)
 
 
@@ -310,7 +311,7 @@ def lanes_session(start):
     log.chain(152.2, [["bash", "-c", "make setup"], ["make", "setup"]], took=0.6, exit=0, tool_call=call)
     log.chain(152.4, [["sh", "-c", "cp scripts/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit"],
                       ["cp", "scripts/pre-commit", ".git/hooks/pre-commit"]], took=0.02, ppid=log.pid, tool_call=call)
-    log.file(152.6, "hooks/pre-commit", "added", place="worktree_git", root=f"{REPO}/.git", diff=PRE_COMMIT_DIFF, size=104,
+    log.file(152.6, "hooks/pre-commit", "added", place="worktree_git", root=f"{REPO}/.git", size=104,
              runs_later=True, tool_call=call)
     # 9 Bash: git commit (Git data folded)
     call = log.tool(168.0, "Bash", "git commit -am 'Round totals to cents'")

@@ -14,7 +14,7 @@ export const WORDS = {
   whatFull: "This view shows every program the session started and every connection that left the box.",
   whatFiles: "This view shows every file that differs from the start in the folders the agent could write to.",
   whatPartial: "Only the sources whose lamp says all were recorded completely.",
-  notShown: "Not shown: what it read, what happens on other computers and services, the content of encrypted connections, what the files it changed do when they are run later.",
+  notShown: "Not shown: what it read, what happens on other computers and services, the content of encrypted connections, what the files it changed do when you or your tools run them, during or after the session.",
   network: "It ran in a closed box and reached the network only through AQT.",
   filesNote: "File changes include your own edits in those folders.",
   byAqt: "Recorded by AQT from outside the box, not written by the agent.",
@@ -47,6 +47,10 @@ export const WORDS = {
   snapshot_rescan: "A file snapshot during the session was incomplete.",
   snapshot_end: "The final file snapshot was incomplete.",
   network_recorder_lost: "AQT's network recorder stopped.",
+  // a program outside the box opened a socket in a folder the box can reach (the box's own sockets are not counted)
+  lateSocket: "A program outside the box opened a local socket in a folder the agent can reach ({path}, since {time}). Requests the agent sent it are not observed.",
+  socketCheckOff: "AQT's check for local sockets that programs outside the box open later did not run.",
+  "ev_late-socket": "A program outside the box opened a local socket",
   // durations
   ms: "{n} ms", s: "{n} s", min: "{m} min {s} s", h: "{h} h {m} min",
 };
@@ -79,11 +83,17 @@ export function coverageOf(session) {
 // A session AQT did not observe was started outside AQT, unless the core says AQT started it without its box
 // (origin "aqt": the first run's start when the box is not available).
 export function startedByAqt(session) { return !!session && session.origin === "aqt"; }
-// full only when the core says full and every source is complete; none when AQT did not observe it.
+// Sockets that programs outside the box opened during the session in folders the box can reach: [{ path, since }].
+export function lateSockets(session) {
+  const rows = Array.isArray(session && session.late_sockets) ? session.late_sockets : [];
+  return rows.filter((x) => x && x.path).map((x) => ({ path: String(x.path), since: x.since || null }));
+}
+// full only when the core says full, every source is complete and no outside socket appeared; none when AQT did
+// not observe it.
 export function observedLevel(session) {
   if (!session || session.observed === "none") return "none";
   const all = Object.values(coverageOf(session)).every((x) => x === "all");
-  return session.observed === "full" && all ? "full" : "partial";
+  return session.observed === "full" && all && !lateSockets(session).length ? "full" : "partial";
 }
 const TONE = { all: "finished", sampled: "warn", off: "off" };
 // The header's words: a stamp, one sentence, what was observed, a lamp per source with its count, what each
@@ -98,6 +108,9 @@ export function observedWords(session) {
   const how = lamps.filter((x) => x.coverage !== "off").map((x) => W[`how_${x.id}`]);
   return {
     level, lamps, limits, how, notShown: W.notShown,
+    // amber lines beside the limits: each outside socket, and a check that did not run (never shown as passed)
+    lateSockets: level === "none" ? [] : lateSockets(session),
+    socketCheckOff: level !== "none" && !!session && session.late_socket_check === "off",
     until: session && session.state === "lost" && session.ended ? session.ended : null,     // observed only until it was lost
     stamp: { full: W.stampFull, partial: W.stampPartial, none: W.stampNone }[level],
     title: level === "none" ? (startedByAqt(session) ? W.titleNoneAqt : W.titleNone) : { full: W.titleFull, partial: W.titlePartial }[level],
@@ -186,9 +199,11 @@ export function fileOutcome(event) {
   const change = event && event.change;
   return { tone: CHANGE_TONE[change] || "later", word: W[change] || String(change || "?") };
 }
-const EVENT_TONE = { started: "working", ended: "finished", stopped: "finished", "tracer-lost": "blocked", "source-off": "warn" };
+const EVENT_TONE = { started: "working", ended: "finished", stopped: "finished", "tracer-lost": "blocked", "source-off": "warn",
+  "late-socket": "warn" };
 export function sessionEventWords(event) {
   const { what, detail_code: code, detail_args: args, detail } = event || {};
+  if (code === "late_socket") return { tone: "warn", words: W["ev_late-socket"], detail: String((args && args.path) || ""), translated: false };
   let detailWords = reasonWords(code || detail);
   if (code === "file_snapshot_failed")
     detailWords = W[`snapshot_${args?.phase}`] || W.snapshot_rescan;
@@ -319,6 +334,8 @@ Object.assign(WORDS, {
   place_harness: "{agent}'s own files", place_cache: "Download cache", place_temp: "Temporary folder and home",
   place_other: "Other folder",
   namesOnly: "Names and sizes only.", deletedAtEnd: "Deleted at the end of the session.",
+  notStored: "content not stored",
+  notStoredWhy: "AQT does not store the content of this file, because files like it can hold keys. Open the file yourself to see what it contains now.",
   secretName: "AQT keeps no content of files whose names usually hold secrets.",
   // files that run later
   runsLater: "Runs later", runsLaterLede: "Git or {agent} runs or follows these files later, outside the box.",
@@ -339,7 +356,7 @@ Object.assign(WORDS, {
   g_everything_else: "everything else. That includes the rest of your home folder, SSH keys, password stores, browser profiles, the desktop session, Docker and other local services.",
   devLocalBin: "your own programs",
   n_git_author_passed: "Git author name and e-mail are passed in. Your Git settings and signing key are not.",
-  n_local_sockets_inside: "Programs in the box can talk to each other over local sockets. Sockets of programs outside the box are not reachable.",
+  n_local_sockets_inside: "Programs in the box can talk to each other over local sockets. Sockets of outside programs found at the start were blocked. If one appears later in a folder the agent can reach, this header says so.",
   n_no_ssh_or_git_login: "The agent can commit. Pulling from and pushing to remotes that need a login stays with you.",
   n_files_checked_every_n: "Files are checked every {n} seconds; a file created and removed between two checks is not shown.",
   // Allow folder…: why a folder was refused
@@ -670,4 +687,13 @@ export const DEFAULT_GRANTS = [
 export function secretName(path) {
   const name = baseName(path).toLowerCase();
   return name.startsWith(".env") || name.endsWith(".pem") || name.endsWith(".key") || name.includes("credentials");
+}
+// The core keeps only the name and size of this file (the agent's own files, Git data, cache, temporary folder,
+// secret names): content_stored is false. Logs without the field: no diff field in such a place.
+const NAMES_ONLY = new Set(["worktree_git", "harness", "cache", "temp"]);
+export function contentStored(event, session) {
+  const e = event || {};
+  if (e.content_stored === false) return false;
+  if (e.content_stored === true || Object.hasOwn(e, "diff")) return true;
+  return !NAMES_ONLY.has(placeOf(e, session)) && !secretName(e.path);
 }

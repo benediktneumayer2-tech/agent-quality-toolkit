@@ -29,7 +29,7 @@ from aqt_evidence import platform, state_dir
 from .activity import (COVERAGE, SESSION_ID, ActivityProblem, SessionLog, _dump, _write_private,
                        control_address, folder, local_peer, new_session, observation, system_env, words)
 from .activity_events import GATE_NAME, TRACE_CALLS, Programs, file_changes, interim_baseline, manifest, stamp
-from .activity_grants import (CACHE_PATHS, DEV_TOOLS, SYSTEM_FOLDERS, SYSTEM_LINKS, Mounts,
+from .activity_grants import (CACHE_PATHS, DEV_TOOLS, SYSTEM_FOLDERS, SYSTEM_LINKS, Mounts, host_sockets,
                               project_grants, safe_grant)
 from .activity_hooks import HOOK_BIN, bind_commands, serve_hooks
 from .activity_reports import ToolReports
@@ -503,7 +503,7 @@ class Connections:
         return True
 
 
-async def observe(log: SessionLog, control: Control, session: dict, box_args, command, tools, roots, hook_port,
+async def observe(log: SessionLog, control: Control, session: dict, box_args, command, tools, mounts: Mounts, hook_port,
                   *, cwd: Path | None = None) -> int:
     from aqt_egress.attribution import Box
     from aqt_egress.proxy import Egress, host_addresses, make_master, serve_listeners
@@ -511,6 +511,8 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
     from aqt_egress.settings import Settings
 
     coverage = session["coverage"]
+    roots = mounts.roots()
+    ss = system_tool("ss") if session.get("late_socket_check") == "on" else None
     addon = Egress(session=session["id"], session_record=None, writer=Connections(log),
                    settings=Settings(excerpt_chars=0), key=os.urandom(32),
                    own_addresses=host_addresses(), passthrough_tls=True)
@@ -539,7 +541,33 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
     def source_off(code: str, **args) -> None:
         log.emit("session", what="source-off", detail_code=code, detail_args=args)
         if log.header.exists():
-            session["observed"] = observation(coverage)
+            session["observed"] = observation(coverage, session["late_sockets"])
+            log.save(session)
+
+    async def check_sockets(files: dict, *, t: str | None = None) -> None:
+        # A program outside the box can open a socket in a granted folder at any time, or replace a masked one.
+        # Its file stays reachable from the box, and what the agent sends it is not observed.
+        if session["late_socket_check"] != "on" or not log.header.exists():
+            return
+        # The box's own view of a path, only while it runs (a finished box's process numbers can be reused).
+        box_root = box.proc / str(box.init_pid) / "root" if box and box.process.poll() is None else None
+        try:
+            listening = await asyncio.to_thread(host_sockets, ss) if ss else None
+            found = await asyncio.to_thread(mounts.late_sockets, listening, files, box_root) if listening is not None else None
+        except (OSError, ValueError, RuntimeError):
+            found = None
+        if found is None:       # say once that the check did not run; never let it stop the file scans
+            session["late_socket_check"] = "off"
+            log.save(session)
+            return
+        known = {item["path"] for item in session["late_sockets"]}
+        fresh = sorted(str(path) for path in found if str(path) not in known)
+        if fresh:
+            now = t or stamp()
+            for path in fresh:
+                log.emit("session", t=now, what="late-socket", detail_code="late_socket", detail_args={"path": path})
+                session["late_sockets"].append({"path": path, "since": now})
+            session["observed"] = "partial"
             log.save(session)
 
     def changes(snapshot, *, phase: str, t: str | None = None) -> None:
@@ -571,7 +599,9 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
     async def rescan():
         while True:
             await asyncio.sleep(RUNNING_RESCAN)
-            changes(await asyncio.to_thread(manifest, roots, interim=True), phase="rescan")
+            snapshot = await asyncio.to_thread(manifest, roots, interim=True)
+            changes(snapshot, phase="rescan")
+            await check_sockets(snapshot[0])
             reports.link()
             addon.refresh_addresses(await asyncio.to_thread(host_addresses))
 
@@ -661,7 +691,9 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
         await asyncio.gather(proxy_task, return_exceptions=True)
         if log.header.is_file():
             ended = ended or stamp()
-            changes(await asyncio.to_thread(manifest, roots), phase="end", t=ended)
+            snapshot = await asyncio.to_thread(manifest, roots)
+            changes(snapshot, phase="end", t=ended)
+            await check_sockets(snapshot[0], t=ended)
             reports.link()
             reason = reason or "tracer_lost"
             state = "ended" if reason in ("harness_exited", "stopped") else "lost"
@@ -682,9 +714,10 @@ def run(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, ex
             session = {"id": log.directory.name, "project": str(project), "harness": harness, "harness_version": version,
                        "started": stamp(), "ended": None, "state": "running", "observed": "partial",
                        "coverage": dict(COVERAGE), "grants": mounts.grants(), "notes": mounts.notes,
-                       "counts": dict.fromkeys(COVERAGE, 0),
+                       "counts": dict.fromkeys(COVERAGE, 0), "late_sockets": [],
+                       "late_socket_check": "on" if system_tool("ss") else "off",
                        "log_hash": None, "end_reason": None}
-            return asyncio.run(observe(log, control, session, box_args, command, tools, mounts.roots(), hook_port, cwd=cwd))
+            return asyncio.run(observe(log, control, session, box_args, command, tools, mounts, hook_port, cwd=cwd))
         finally:
             listener.shutdown(socket.SHUT_RDWR)
             log.clear_runtime()

@@ -333,16 +333,36 @@ def test_launcher_killed_before_release_never_starts_the_command(env):
 
 
 def require_activity_box():
-    from aqt_ui.box_setup import box_status
+    from aqt_ui.box_setup import box_status, helper_path
 
     status = box_status()
+    # GitHub's Ubuntu runners keep the AppArmor user-namespace restriction. The workflow installs AQT's
+    # admin step with sudo, so there the box must be available through the helper: fail, never skip.
+    on_github = os.environ.get("GITHUB_ACTIONS") == "true"
     if not status["available"]:
         details = status.get("details") or status.get("message") or "no probe details"
-        pytest.skip(f"observed sessions unavailable ({status['reason_code']}): {details}")
+        message = f"observed sessions unavailable ({status['reason_code']}): {details}"
+        if on_github:
+            pytest.fail(message)
+        pytest.skip(message)
+    if on_github:
+        assert helper_path(), "the box did not use the helper the admin step installs"
+
+
+def listen_at(path: Path) -> socket.socket:
+    """A listener outside the box at path, bound through the folder's descriptor (AF_UNIX paths are short)."""
+    listener = socket.socket(socket.AF_UNIX)
+    folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        listener.bind(f"/proc/self/fd/{folder}/{path.name}")
+    finally:
+        os.close(folder)
+    listener.listen()
+    return listener
 
 
 @pytest.mark.skipif(bool(NEEDS), reason=f"needs {', '.join(NEEDS)} in the box")
-@pytest.mark.parametrize("finish", ["normal", "stop", "tracer", "launcher", "reopen"])
+@pytest.mark.parametrize("finish", ["normal", "stop", "tracer", "launcher", "reopen", "socket"])
 def test_activity_linux_session(env, monkeypatch, trail, finish):
     """The normal API launch path, with only the system-terminal process stubbed."""
     ui_src = Path(__file__).resolve().parents[2] / "aqt-ui" / "src"
@@ -362,13 +382,7 @@ def test_activity_linux_session(env, monkeypatch, trail, finish):
     harness = home / ".local" / "bin" / "claude"
     harness.parent.mkdir(parents=True)
     from aqt_trail.config import load_config
-    outside_socket = socket.socket(socket.AF_UNIX)
-    project_fd = os.open(project, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        outside_socket.bind(f"/proc/self/fd/{project_fd}/outside.sock")
-    finally:
-        os.close(project_fd)
-    outside_socket.listen()
+    outside_socket = listen_at(project / "outside.sock")
     (project / "boundary.json").write_text(json.dumps({"activity": str(activity.folder()),
                                                        "trail_socket": str(load_config().socket_path)}))
     harness.write_text(r"""#!/bin/sh
@@ -439,7 +453,8 @@ if curl -fsS --noproxy "" --proxy "$HTTP_PROXY" --max-time 5 http://127.0.0.1:9 
 (setsid nohup sleep 300 >/dev/null 2>&1 &)
 for i in $(seq 200); do /bin/true; done
 """ + {"normal": "sleep 0.15\nexit 7\n",
-       "reopen": "while [ ! -f finish ]; do sleep 0.02; done\n"}.get(finish, "sleep 60\n"))
+       "reopen": "while [ ! -f finish ]; do sleep 0.02; done\n",
+       "socket": "while [ ! -f finish ]; do sleep 0.02; done\n"}.get(finish, "sleep 60\n"))
     harness.chmod(0o700)
 
     mode = Mode(True)
@@ -514,6 +529,19 @@ for i in $(seq 200); do /bin/true; done
                 assert core.handle("GET", base, {}).body["state"] == "running"
                 assert launcher.poll() is None
                 (project / "finish").touch()
+            elif finish == "socket":
+                # One running scan with the mask in place (it found notes.txt) flags nothing. Then the outside
+                # program replaces its socket file: the kernel drops the mask and the box can reach the new one.
+                until(lambda: any(row["path"] == "notes.txt" for row in events(base, "file")), seconds=15)
+                time.sleep(0.5)
+                assert core.handle("GET", base, {}).body["late_sockets"] == []
+                outside_socket.close()
+                (project / "outside.sock").unlink()
+                outside_socket = listen_at(project / "outside.sock")
+                header = until(lambda: (body := core.handle("GET", base, {}).body)["late_sockets"] and body, seconds=15)
+                assert [item["path"] for item in header["late_sockets"]] == [str(project / "outside.sock")]
+                assert header["observed"] == "partial" and header["state"] == "running"
+                (project / "finish").touch()
             else:
                 assert core.handle("POST", base + "/stop", {}, {}).status == 200
 
@@ -530,7 +558,15 @@ for i in $(seq 200); do /bin/true; done
         assert result["state"] == ("lost" if finish in ("tracer", "launcher") else "ended")
         assert result["ended"] is not None
         assert result["end_reason"] == {"normal": "harness_exited", "stop": "stopped", "tracer": "tracer_lost",
-                                        "launcher": "tracer_lost", "reopen": "harness_exited"}[finish]
+                                        "launcher": "tracer_lost", "reopen": "harness_exited",
+                                        "socket": "harness_exited"}[finish]
+        # A mask whose socket file is unchanged is not flagged; the replaced one is, once, in the header and the log.
+        assert result["late_socket_check"] == "on"
+        late = [str(project / "outside.sock")] if finish == "socket" else []
+        assert [item["path"] for item in result["late_sockets"]] == late
+        assert [row["detail_args"]["path"] for row in events(base, "session") if row["what"] == "late-socket"] == late
+        if late:
+            assert result["observed"] == "partial"
         assert {"mode": "write", "code": "project", "path": str(project), "by_user": False} in result["grants"]
         assert any(row["code"] == "everything_else" and row["mode"] == "hidden" for row in result["grants"])
         assert {"code": "socket_masked", "args": {"path": str(project / "outside.sock")}} in result["notes"]
@@ -694,12 +730,13 @@ report '{"hook_event_name":"PostToolUseFailure","tool_use_id":"missing","tool_na
 mkdir -p .claude
 printf '{}\n' > .claude/settings.json
 printf '{}\n' > .mcp.json
+git config --local aqt.fixture "set in the box"
 """)
     observed = start(True)
     detail = row(observed)
     assert detail["observed"] in ("full", "partial") and detail["state"] == "ended"
     assert detail["counts"] == next(item["counts"] for item in api("GET", "/api/sessions")["sessions"] if item["id"] == observed)
-    assert detail["counts"]["tools"] == 3 and detail["counts"]["unmatched"] == 1 and detail["counts"]["runs_later"] == 2
+    assert detail["counts"]["tools"] == 3 and detail["counts"]["unmatched"] == 1 and detail["counts"]["runs_later"] == 3
     assert {item["repo"] for item in detail["grants"] if item["code"] == "worktree_git"} == {repo.name}
     assert {item["name"] for item in detail["grants"] if item["code"] == "dev_tools"} == {"uv", "your own programs"}
     assert {**grant, "code": "allowed_folder", "by_user": True} in detail["grants"]
@@ -723,14 +760,18 @@ printf '{}\n' > .mcp.json
     assert tools["edit"]["summary"] == "app.py" and tools["edit"]["result"] == "ok"
     assert tools["missing"]["unmatched"] and tools["missing"]["result"] == "error"
     files = events(observed, "file")
-    assert [(event["path"], event["place"]) for event in files if event.get("runs_later")] == [
-        (".claude/settings.json", "project"), (".mcp.json", "project")]
+    pins = {(event["path"], event["place"]): event for event in files if event.get("runs_later")}
+    assert sorted(pins) == [(".claude/settings.json", "project"), (".mcp.json", "project"), ("config", "worktree_git")]
+    # Git data is names and sizes only (a config can hold credentials); project files keep their diff.
+    git_config = pins["config", "worktree_git"]
+    assert git_config["root"] == str(repo / ".git") and git_config["content_stored"] is False and "diff" not in git_config
+    assert pins[".mcp.json", "project"]["diff"] == "{}\n"
     assert any(event["path"] == "src/app.py" and event["tool_call"] == "edit" for event in files)
 
     if os.environ.get("AQT_TEST_WEBKIT_REAL") == "1":
         scenario = env / "webkit.json"
         scenario.write_text(json.dumps({"observed": observed, "outside": outside, "tools": len(tools),
-                                        "outsideTools": 1, "hooks": len(hook_pids), "grants": 1,
+                                        "outsideTools": 1, "hooks": len(hook_pids), "grants": 1, "pins": len(pins),
                                         "denied": str(home / ".gnupg"), "allowed": str(invoices)}))
         runner = ["xvfb-run", "-a", "-s", "-screen 0 1024x768x24 -nolisten tcp", "dbus-run-session", "--",
                   "/usr/bin/python3", str(root / "aqt-ui/tests/activity_webkit.py"), "--core", str(scenario)]

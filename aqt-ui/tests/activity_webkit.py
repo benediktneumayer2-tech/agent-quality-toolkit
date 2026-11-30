@@ -40,7 +40,11 @@ WEBKIT_CHECK = r"""
     if (!edit.querySelector(".act-saw .act-row.file")) throw new Error("An Edit heads its file row");
     const flagged = $(".act-row.tool.unmatched .act-saw-none.warn");
     if (!flagged || !flagged.textContent.includes("AQT saw no program for this command.")) throw new Error("The unmatched step is flagged");
-    if ($$(".act-pinned .act-row.file").length !== 2 || !$(".act-pinned .act-diff-text")) throw new Error("Two pinned files with their change");
+    const pins = $$(".act-pinned .act-row.file");
+    if (pins.length !== (scenario.pins || 2) || !$(".act-pinned .act-diff-text")) throw new Error("The pinned files with their change");
+    const unstored = pins.filter((li) => li.querySelector(".act-unstored-text"));
+    if (unstored.length !== 1 || unstored[0].querySelector(".act-diff") || !unstored[0].textContent.includes("AQT does not store the content of this file"))
+      throw new Error("A pinned file whose content AQT does not keep says so: " + pins.map((li) => li.textContent).join(" | "));
     if (!$$(".act-divider").length || !$(".act-key li.unlinked")) throw new Error("Rows outside the agent's account are labelled");
     const said = getComputedStyle($(".act-said-card"));
     if (said.borderTopStyle !== "dashed") throw new Error("The agent's account is dashed, not " + said.borderTopStyle);

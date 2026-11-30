@@ -68,10 +68,10 @@ def test_the_fixture_has_the_a2_fields_and_nothing_private():
     for e in log:
         if e["source"] == "file":
             assert e["place"] in ("project", "worktree_git", "harness", "cache", "temp", "allowed")
-            if e["place"] in ("harness", "cache", "temp"):
-                assert e["diff"] is None and "content" not in e                 # names and sizes only
+            if e["place"] in ("worktree_git", "harness", "cache", "temp"):       # names and sizes only, as the core writes
+                assert "diff" not in e and "content" not in e and e["content_stored"] is False
             if re.search(r"(^|/)\.env|\.pem$|\.key$|credentials", e["path"]):
-                assert e["diff"] is None
+                assert e.get("diff") is None
         if e["source"] == "program":
             assert "background" in e and "detached" not in e
     assert s["counts"]["tools"] == 14 and s["counts"]["unmatched"] == 1 and s["counts"]["runs_later"] == 2
@@ -180,7 +180,9 @@ def test_rows_fold_by_process_hook_runs_host_and_place():
 def test_files_that_run_later_are_pinned_with_their_change():
     s, log = lanes()
     pins = act("m.pinnedFiles(input)", log)
-    assert [p["path"] for p in pins] == [".claude/settings.json", "hooks/pre-commit"] and all(p["diff"] for p in pins)
+    assert [p["path"] for p in pins] == [".claude/settings.json", "hooks/pre-commit"] and pins[0]["diff"]
+    # Git data keeps its rule: names and sizes only. The pinned row says so instead of showing an empty change.
+    assert "diff" not in pins[1] and act("input.map((e) => m.contentStored(e))", pins) == [True, False]
     assert act("input.map(m.runsLaterWhy)", pins + [{"path": ".mcp.json"}, {"path": ".git/config"}]) == [
         "{agent} follows this file in later sessions.", "Git runs this file at commits, pushes and similar steps.",
         "{agent} starts the programs listed in this file.", "Git follows this file in every command."]
@@ -208,7 +210,7 @@ def test_the_box_header_names_the_grants_and_keeps_paths_for_details():
     assert words["filesChecked"]["vars"] == {"n": 5}
     assert words["filesChecked"]["words"] == "Files are checked every {n} seconds; a file created and removed between two checks is not shown."
     assert "every connection that left the box" in words["what"]
-    assert words["notShown"].endswith("what the files it changed do when they are run later.")
+    assert words["notShown"].endswith("what the files it changed do when you or your tools run them, during or after the session.")
     # a log before A2: the paths as they came
     sessions, _ = fixture()
     old = act("m.grantLines(input)", sessions["s-ended-cd34"])

@@ -227,7 +227,7 @@ class SessionLog:
         what = ("tracer-lost" if state == "lost" else "stopped" if reason == "stopped" else "ended")
         self.emit("session", t=ended, what=what, detail_code=reason, detail_args={})
         rows, digest = self.read(sync=True)
-        observed = "none" if session.get("observed") == "none" else observation(coverage)
+        observed = "none" if session.get("observed") == "none" else observation(coverage, session.get("late_sockets"))
         session.update(state=state, ended=ended, end_reason=reason, coverage=coverage,
                        observed=observed, counts=self.counts(rows), log_hash=digest)
         self.save(session)
@@ -356,8 +356,9 @@ def interrupted(session: dict) -> tuple[str, str]:
     return ("ended", "launcher_closed") if session.get("observed") == "none" else ("lost", "tracer_lost")
 
 
-def observation(coverage: dict) -> str:
-    return "full" if all(value == "all" for value in coverage.values()) else "partial"
+def observation(coverage: dict, late_sockets=None) -> str:
+    # A socket an outside program opened in a granted folder is a way out that AQT does not observe.
+    return "full" if not late_sockets and all(value == "all" for value in coverage.values()) else "partial"
 
 
 def control_address(session: str, *, startup: bool = False) -> str:

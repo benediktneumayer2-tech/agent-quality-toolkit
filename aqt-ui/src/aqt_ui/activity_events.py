@@ -271,6 +271,7 @@ class File:
     text: str | None
     mode: int
     private: bool = False
+    inode: int = 0          # kept for sockets: the late-socket check matches them to the host's socket list
 
 
 def _secret_name(name: str) -> bool:
@@ -312,7 +313,8 @@ def manifest(roots: dict[str, FileRoot], *, interim: bool = False) -> tuple[dict
     def record(fd: int, name: str, info: os.stat_result, label: str, rel: str, private: bool) -> None:
         nonlocal complete
         if private or not stat.S_ISREG(info.st_mode):
-            item = File((info.st_mtime_ns, info.st_ctime_ns), info.st_size, None, info.st_mode, private)
+            item = File((info.st_mtime_ns, info.st_ctime_ns), info.st_size, None, info.st_mode, private,
+                        info.st_ino if stat.S_ISSOCK(info.st_mode) else 0)
         else:
             item = _regular(fd, name)
         if item is None:
@@ -425,7 +427,9 @@ def file_changes(before: dict, after: dict, roots: dict[str, FileRoot]):
                "size": (new or old).size}
         if _runs_later(path, row["place"]):
             row["runs_later"] = True
-        if not (new or old).private:
+        if (new or old).private:
+            row["content_stored"] = False     # names and sizes only: such files can hold keys
+        else:
             diff, clipped = _diff(display, old, new)
             row.update(diff=diff, diff_truncated=clipped)
         yield row

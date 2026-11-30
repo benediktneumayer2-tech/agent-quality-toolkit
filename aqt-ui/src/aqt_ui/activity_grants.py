@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +31,9 @@ PRIVATE_HOME = {
                      ".cargo/credentials", ".cargo/credentials.toml"),
     "contains_secrets": (".config", ".gitconfig", ".claude", ".claude.json", ".codex", ".local/share/claude", *CACHE_PATHS),
 }
+# ss -Hxae: netid, state, queues, the socket's path, its number, the peer, then "ino:" (the inode of the
+# socket file) for sockets bound to a path. Paths may contain spaces.
+SS_LINE = re.compile(r"^\S+\s+\S+\s+\d+\s+\d+\s+(.+?)\s+\d+\s+\S+\s+\d+\s.*?\bino:(\d+)\b")
 WRITABLE_PLACES = {
     "project": "project", "worktree_git": "worktree_git", "harness_state": "harness",
     "aqt_cache": "cache", "box_home_tmp": "temp", "allowed_folder": "allowed",
@@ -168,6 +173,8 @@ class Mounts:
     def __init__(self):
         self.entries: dict[Path, Mount] = {}
         self.notes: list[str | dict] = []
+        self.masked: dict[Path, tuple[Path, int | None]] = {}     # box path -> host path, inode at the start
+        self.dropped: set[Path] = set()                           # masks the kernel removed during the session
 
     def add(self, source: Path | str | None, target: Path | str, mode: str, code: str, *, option=None,
             name: str | None = None, repo: str | None = None) -> None:
@@ -240,21 +247,89 @@ class Mounts:
     def mask_sockets(self) -> None:
         # Symlinks are resolved by the box itself. Scan their targets only in
         # mounts that expose the target, and skip files masked by another bind.
-        sockets = set()
+        # A mask holds only until the outside program replaces its socket file;
+        # the inode recorded here lets late_sockets() tell a replaced one apart.
+        sockets = {}
         for mount in self.entries.values():
             if not isinstance(mount.source, Path):
                 continue
             if mount.source.is_dir():
                 try:
-                    sockets.update(mount.target / path for path in _socket_paths(
-                        mount.source, self.covered(mount.target)))
+                    for path in _socket_paths(mount.source, self.covered(mount.target)):
+                        sockets[mount.target / path] = mount.source / path
                 except OSError:
                     raise ActivityProblem("activity_socket_scan") from None
             elif mount.source.is_socket():
-                sockets.add(mount.target)
+                sockets[mount.target] = mount.source
         for target in sorted(sockets):
             self.add(Path("/dev/null"), target, "read", "socket_masked")
+            self.masked[target] = (sockets[target], _inode(sockets[target]))
             self.notes.append({"code": "socket_masked", "args": {"path": str(target)}})
+
+    def exposed(self, host: Path) -> Path | None:
+        """Where the box sees a host path through a bind that no later mount covers."""
+        for mount in self.entries.values():
+            if (mount.code == "socket_masked" or mount.option not in ("--bind", "--ro-bind")
+                    or not isinstance(mount.source, Path) or not host.is_relative_to(mount.source)):
+                continue
+            target = mount.target / host.relative_to(mount.source)
+            if max((m for m in self.entries.values() if target.is_relative_to(m.target)),
+                   key=lambda m: len(m.target.parts)) is mount:
+                return target
+        return None
+
+    def late_sockets(self, listening: dict[int, set[str]], files: dict, box_root: Path | None = None) -> set[Path]:
+        """Box paths of host sockets the box can reach now: replaced masks, sockets in the writable
+        folders (however the outside program named them), and absolute names under any bind."""
+        found = set()
+        for target, (host, inode) in self.masked.items():
+            # Replacing the socket file drops the mask. File systems can hand the new file the old inode
+            # number, so look at the path inside the box while it runs; afterwards compare the inode.
+            try:
+                seen = os.lstat(box_root / target.relative_to("/")).st_mode if box_root else None
+            except OSError:
+                seen = None
+            if seen is not None and not stat.S_ISCHR(seen):
+                self.dropped.add(target)
+            now = _inode(host)
+            if now in listening and (target in self.dropped or seen is None and now != inode):
+                found.add(target)
+        found.update(Path(label) / rel for (label, rel), item in files.items()
+                     if stat.S_ISSOCK(item.mode) and item.inode in listening)
+        for inode, names in listening.items():
+            for name in names:
+                if not name.startswith("/") or name.startswith("/proc/"):
+                    continue
+                path = Path(name)
+                host = Path(os.path.realpath(path.parent)) / path.name
+                if _inode(host) == inode and (target := self.exposed(host)) is not None:
+                    found.add(target)
+        return found
+
+
+def _inode(path: Path) -> int | None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info.st_ino if stat.S_ISSOCK(info.st_mode) else None
+
+
+def host_sockets(ss: str) -> dict[int, set[str]] | None:
+    """The host's AF_UNIX sockets bound to a path, by the inode of their file. The box has its own
+    network namespace, so its sockets are not in this list. None: the check could not run."""
+    try:
+        result = subprocess.run([ss, "-Hxae"], env={"PATH": os.defpath, "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    found: dict[int, set[str]] = {}
+    for line in result.stdout.decode("utf-8", "surrogateescape").splitlines():
+        if match := SS_LINE.match(line):
+            found.setdefault(int(match[2]), set()).add(match[1])
+    return found
 
 
 def _socket_paths(source: Path, covered: frozenset[str], prefix: str = ""):

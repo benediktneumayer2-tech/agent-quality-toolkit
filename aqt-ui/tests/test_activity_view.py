@@ -108,6 +108,28 @@ def test_partly_observed_names_what_each_incomplete_source_misses():
 
 
 @node
+def test_an_outside_socket_makes_the_session_partly_observed_and_a_check_that_did_not_run_says_so():
+    full = {"observed": "full", "coverage": {"programs": "all", "connections": "all", "files": "all"}}
+    late = {**full, "late_sockets": [{"path": "/home/you/shop/dev.sock", "since": "2026-11-29T14:20:00+01:00"}]}
+    words = act("input.map(m.observedWords)", [full, late, {**full, "late_socket_check": "off"}])
+    assert [w["level"] for w in words] == ["full", "partial", "full"]
+    assert words[0]["lateSockets"] == [] and not words[0]["socketCheckOff"]
+    assert words[1]["lateSockets"] == late["late_sockets"] and words[1]["stamp"] == "Partly observed"
+    assert words[2]["socketCheckOff"]
+    row = act("m.sessionEventWords(input)", {"what": "late-socket", "detail_code": "late_socket",
+                                             "detail_args": {"path": "/home/you/shop/dev.sock"}})
+    assert row == {"tone": "warn", "words": "A program outside the box opened a local socket",
+                   "detail": "/home/you/shop/dev.sock", "translated": False}
+    # runs-later rows whose content AQT does not keep (the harness folder, worktree Git data); project files keep a diff
+    stored = act("input.map((e) => m.contentStored(e, {project: '/home/you/shop'}))", [
+        {"place": "harness", "path": "settings.json", "content_stored": False},
+        {"place": "worktree_git", "path": "hooks/pre-commit"},
+        {"place": "project", "path": ".mcp.json", "diff": "{}\n"},
+        {"place": "project", "path": ".env"}])
+    assert stored == [False, False, True, False]
+
+
+@node
 def test_not_observed_is_the_agents_own_account_and_not_shown_is_always_there():
     words = act("[null, {observed: 'none'}, {observed: 'full', coverage: {programs: 'all', connections: 'all', files: 'all'}}].map(m.observedWords)")
     assert words[0]["level"] == words[1]["level"] == "none"
@@ -115,7 +137,8 @@ def test_not_observed_is_the_agents_own_account_and_not_shown_is_always_there():
     assert words[1]["lamps"] == [] and words[1]["byAqt"] is None and words[1]["network"] is None
     for w in words:
         assert w["notShown"] == ("Not shown: what it read, what happens on other computers and services, "
-                                 "the content of encrypted connections, what the files it changed do when they are run later.")
+                                 "the content of encrypted connections, what the files it changed do when you or your tools run them, "
+                                 "during or after the session.")
 
 
 @node

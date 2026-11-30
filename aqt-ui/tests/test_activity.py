@@ -94,6 +94,54 @@ def test_manifest_text_binary_and_links(tmp_path):
     assert by_path["long"]["diff"] == "x" * DIFF_BYTES and by_path["long"]["diff_truncated"]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux AF_UNIX socket files and ss")
+def test_late_sockets_by_inode_relative_names_and_a_check_that_cannot_run(tmp_path, monkeypatch):
+    from aqt_ui.activity_grants import Mounts, host_sockets
+
+    fake = tmp_path / "ss"
+    fake.write_text("#!/bin/sh\ncat <<'EOF'\n"
+                    "u_str LISTEN 0 128 /home/you/my project/dev.sock 260849 * 0 <-> ino:41 dev:0/28 peers:\n"
+                    "u_str ESTAB 0 0 * 211816 * 211817 <->\n"
+                    "u_dgr UNCONN 0 0 relative.sock 5501 * 0 <-> ino:42 dev:0/28\n"
+                    "EOF\n")
+    fake.chmod(0o700)
+    assert host_sockets(str(fake)) == {41: {"/home/you/my project/dev.sock"}, 42: {"relative.sock"}}
+    fake.write_text("#!/bin/sh\nexit 1\n")
+    assert host_sockets(str(fake)) is None and host_sockets(str(tmp_path / "missing")) is None
+
+    project, tools = tmp_path / "p", tmp_path / "t"
+    project.mkdir()
+    tools.mkdir()
+    monkeypatch.chdir(project)
+    listeners = []
+
+    def plant(name, folder=project):
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(name if folder == project else str(folder / name))
+        listeners.append(listener)
+        return (folder / name).lstat().st_ino
+
+    try:
+        masked = plant("old.sock")
+        mounts = Mounts()
+        mounts.add(project, project, "write", "project")
+        mounts.add(tools, tools, "read", "dev_tools")
+        mounts.mask_sockets()
+        relative, absolute = plant("rel.sock"), plant("x.sock", tools)
+        listening = {masked: {"old.sock"}, relative: {"rel.sock"}, absolute: {str(tools / "x.sock")}}
+        files, _ = manifest(mounts.roots(), interim=True)
+        # the mask with its own inode is not flagged; a new name in a writable folder and one under a read-only bind are
+        assert mounts.late_sockets(listening, files) == {project / "rel.sock", tools / "x.sock"}
+        box = tmp_path / "box" / project.relative_to("/")
+        box.mkdir(parents=True)
+        (box / "old.sock").write_text("")          # the box sees a file there now: the kernel dropped the mask
+        assert project / "old.sock" in mounts.late_sockets(listening, files, tmp_path / "box")
+        assert project / "old.sock" in mounts.late_sockets(listening, files)      # it stays dropped
+    finally:
+        for listener in listeners:
+            listener.close()
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="uses Linux directory file descriptors")
 def test_harness_cache_temp_and_secret_contents_never_enter_the_journal(tmp_path):
     project = tmp_path / "project"
@@ -156,11 +204,12 @@ def test_harness_cache_temp_and_secret_contents_never_enter_the_journal(tmp_path
     assert "project preview" in raw and "allowed preview" in raw
     pinned = {row["place"]: row for row in rows if row.get("runs_later")}
     assert pinned["project"]["diff"] == "project hook"
-    assert "diff" not in pinned["harness"]
+    assert "diff" not in pinned["harness"] and pinned["harness"]["content_stored"] is False
+    assert "content_stored" not in pinned["project"]
     for path, content in samples.items():
         row = next(row for row in rows if Path(row["path"]).name == path.name)
         assert row["size"] == len(content.encode())
-        assert "diff" not in row and "content" not in row
+        assert "diff" not in row and "content" not in row and row["content_stored"] is False
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="A1 is available on Linux")

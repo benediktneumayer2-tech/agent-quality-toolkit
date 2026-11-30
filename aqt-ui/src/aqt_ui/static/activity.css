@@ -58,6 +58,8 @@
 .act-limits { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
 .act-limits li { display: flex; gap: 7px; align-items: flex-start; font: var(--type-body-s); color: var(--warn); }
 .act-limits .ic { width: var(--icon-s); height: var(--icon-s); margin-top: 2px; }
+.act-unstored-text { display: flex; gap: 7px; align-items: flex-start; margin: 0; font: var(--type-body-s); }
+.act-unstored-text .ic { width: var(--icon-s); height: var(--icon-s); margin-top: 2px; flex: none; }
 .act-not-shown { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); font: var(--type-body-s); color: var(--text-2); }
 .act-not-shown strong { font-weight: 600; color: var(--text-1); }
 .act-observed.none .act-title { color: var(--warn); }

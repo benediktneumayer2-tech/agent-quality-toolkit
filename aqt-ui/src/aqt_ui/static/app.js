@@ -7,7 +7,7 @@ import { initMachines, machineLine, machineName, machinesPart, onMachine, pageLo
   setupPicker, unknownBox, unknownText } from "./machines.js";
 import { MESSAGES } from "./messages.js";
 import { deskState, laneOf } from "./state.js";
-import { DEFAULT_GRANTS, HARNESSES, SESSION_ID, WORDS as AW, baseName, burstOutcome, burstWords, commandText, connectionOutcome, depths,
+import { DEFAULT_GRANTS, HARNESSES, SESSION_ID, WORDS as AW, baseName, burstOutcome, burstWords, commandText, connectionOutcome, contentStored, depths,
   diffLines, durationWords, fileOutcome, foldRows, grantLines, grantNotes, grantRefusalWords, groupOutcome, harnessName, isBackground,
   laneRows, mergeEvents, observedLevel, observedWords, pinnedFiles, placeOf, programOf, programOutcome, runsLaterWhy, secretName, sessionEventWords,
   startedByAqt, stateWords, toolWords } from "./activity.js";
@@ -4224,9 +4224,17 @@ function observedScreen(s, o) {
     h("p", { class: "act-title", text: t(o.title) }),
     o.what ? h("p", { class: "act-what-all", text: [o.what, o.whatFiles].filter(Boolean).map((word) => t(word)).join(" ") }) : null,
     lamps.length ? h("ul", { class: "act-lamps", "aria-label": t("What AQT recorded") }, lamps) : null,
-    o.limits.length ? h("ul", { class: "act-limits" }, o.limits.map((x) => h("li", {}, icon("alert-triangle"), h("span", { text: t(x) })))) : null,
+    limitsList(o),
     h("p", { class: "act-not-shown" }, rest.length ? [h("strong", { text: `${head}:` }), ` ${rest.join(": ")}`] : head),
     next);
+}
+// The amber lines: what each incomplete source misses, each socket an outside program opened where the agent could
+// reach it, and a socket check that did not run.
+function limitsList(o) {
+  const lines = [...o.limits.map((x) => t(x)),
+    ...o.lateSockets.map((x) => t(AW.lateSocket, { path: x.path, time: x.since ? clock(x.since) : "–" })),
+    o.socketCheckOff ? t(AW.socketCheckOff) : null].filter(Boolean);
+  return lines.length ? h("ul", { class: "act-limits" }, lines.map((x) => h("li", {}, icon("alert-triangle"), h("span", { text: x })))) : null;
 }
 // A grant in words: the names of what the box allowed (paths only under Details); a log before A2 has paths.
 function grantText(item) {
@@ -4552,18 +4560,24 @@ function fileParts(e, opts = {}) {
   const s = ACT.session;
   const o = fileOutcome(e);
   const place = placeOf(e, s);
-  const sub = [opts.pinned || e.runs_later ? t(runsLaterWhy(e), { agent: harnessName(s) }) : null,
+  const later = opts.pinned || e.runs_later;
+  // A file that runs later but whose content AQT does not keep: say so plainly instead of an empty change.
+  const unstored = later && e.change !== "deleted" && !contentStored(e, s);
+  const sub = [later ? t(runsLaterWhy(e), { agent: harnessName(s) }) : null, unstored ? t(AW.notStored) : null,
     e.root && e.root !== s.project ? t("in {folder}", { folder: e.root }) : null, Number.isFinite(e.size) && e.change !== "deleted" ? bytesText(e.size) : null]
     .filter(Boolean).join(" · ");
+  const seen = () => h("p", { class: "screen-note", text: `${e.root || s.project || ""}${e.root || s.project ? " · " : ""}${t("seen at {time}", { time: clock(e.t) })}` });
   return {
     title: e.path || "–", mono: true, sub, outcome: { tone: o.tone, words: t(o.word) },
-    details: () => h("div", { class: "screen au-screen act-diff" },
+    details: () => unstored ? h("div", { class: "screen au-screen act-unstored" },
+      h("p", { class: "act-unstored-text" }, icon("lock"), h("span", { text: t(AW.notStoredWhy) })), seen())
+      : h("div", { class: "screen au-screen act-diff" },
       e.diff == null ? h("p", { class: "screen-note", text: e.change === "deleted" ? t("The file was deleted.")
         : PLACE_NOTE[place] ? t(PLACE_NOTE[place]) : secretName(e.path) ? t(AW.secretName) : t("Text preview unavailable.") })
         : h("pre", { class: "act-diff-text" }, e.change === "added" ? e.diff
           : diffLines(e.diff).map((line) => h("span", { class: `dl ${line.kind}`, text: line.text }))),
       e.diff_truncated ? h("p", { class: "screen-note", text: t("Shortened: the change is longer than shown.") }) : null,
-      h("p", { class: "screen-note", text: `${e.root || s.project || ""}${e.root || s.project ? " · " : ""}${t("seen at {time}", { time: clock(e.t) })}` })),
+      seen()),
   };
 }
 function sessionEventNode(e) {
