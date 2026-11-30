@@ -363,6 +363,26 @@ def test_appimage_setup_records_from_the_saved_hook_without_path(tmp_path, monke
 
 
 @LINUX_SYSTEMD
+def test_connecting_from_an_appimage_installs_the_launcher_before_the_hooks(tmp_path, monkeypatch):
+    image = tmp_path / "AQT.AppImage"
+    image.touch(mode=0o755)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("APPIMAGE", str(image))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    repo = tmp_path / "project"
+    repo.mkdir()
+    status, done = post(core_for(), "/api/projects/connect", {"path": str(repo), "items": ["claude.hooks", "claude.deny"]})
+    assert status == 200 and done["ok"], done
+    launcher = checks.bundled_hook_launcher()
+    assert launcher == Path.home() / ".local/bin/aqt"
+    settings = json.loads((repo / ".claude/settings.json").read_text())
+    assert all(shlex.split(handler["command"])[0] == str(launcher)
+               for groups in settings["hooks"].values() for group in groups for handler in group["hooks"])
+    ctx = project.ProjectContext(root=repo)
+    assert project.check_hooks(ctx).result == checks.OK
+
+
+@LINUX_SYSTEMD
 def test_launcher_install_failure_is_coded_and_leaves_existing_commands_alone(tmp_path, monkeypatch):
     image = tmp_path / "AQT.AppImage"
     image.touch(mode=0o755)

@@ -394,6 +394,13 @@ def project_connect(path: str, items) -> dict:
         raise UsageProblem("choose at least one item")
     said: list[str] = []
     ctx = _project_ctx(path, say=said.append)
+    # Hooks call the AppImage's launcher by its full path, so agents need no PATH entry: install it before the
+    # hooks are written. When that fails, they call aqt from PATH and the command check names the problem.
+    if checks.appimage_path() and checks.bundled_hook_launcher() is None:
+        try:
+            checks.step_command(checks.Context(say=_quiet))
+        except checks.StepFailed:
+            pass
     errors = {}
     for check in project.PROJECT_CHECKS:
         if check.step is None or check.id not in chosen:
