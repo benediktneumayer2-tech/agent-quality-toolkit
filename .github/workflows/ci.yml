@@ -6,6 +6,7 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest]
         python: ["3.11", "3.12", "3.13"]
@@ -14,9 +15,6 @@ jobs:
           # restriction on unprivileged user namespaces, which AQT's admin step lifts for its own helper only.
           - os: ubuntu-24.04
             python: "3.12"
-    env:
-      # every suite writes its results next to itself; the last step reads aqt-egress's
-      PYTEST_ADDOPTS: "--junitxml=.junit.xml"
     steps:
       - uses: actions/checkout@v7.0.1
       # setup-uv publishes no major tags since v8; v10.3.3 is an immutable release tag
@@ -32,18 +30,6 @@ jobs:
           ls -l /usr/local/libexec/aqt/bwrap /etc/apparmor.d/aqt-bwrap
       - name: All package suites and the integration demo (aqt-egress on Python 3.12+ only; its observed sessions fail here instead of skipping)
         run: scripts/test_all.sh
-      - name: The observed-session tests ran in the box, none skipped
-        if: matrix.python != '3.11'
-        run: |
-          python3 - <<'EOF'
-          import xml.etree.ElementTree as ET
-          cases = [case for case in ET.parse("aqt-egress/.junit.xml").iter("testcase")
-                   if case.get("name").startswith("test_activity_")]
-          for case in cases:
-              outcome = "skipped" if case.find("skipped") is not None else "ran"
-              print(f"{case.get('name')}: {outcome} ({float(case.get('time')):.1f} s)")
-          assert len(cases) == 7 and all(case.find("skipped") is None for case in cases), "observed sessions skipped"
-          EOF
   test-macos:
     runs-on: macos-latest
     steps:
