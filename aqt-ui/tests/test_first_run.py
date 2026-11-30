@@ -1,7 +1,7 @@
 """The guided first run in a real browser engine (WebKitGTK, the engine of the Linux desktop app), with the fake core of
 firstrun_fixture.js: the step flow from the cover to the hidden window by clicks only, the exact typed name and
 passphrase while the page refreshes, one signal key and no command, path or config name outside Details on every
-setup screen, the admin step declined (setup goes on, the session is "Not observed"), the practice case through a
+setup screen, the admin step discloses strace and shows a network failure (the session is "Not observed"), the practice case through a
 notification and the sign pad, the tray step applying its pre-set toggles on its last key, and after an interruption
 at any step only the resume card on the Overview. The tray legend shows the tray's own icons."""
 
@@ -16,8 +16,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 STATIC = HERE.parent / "src" / "aqt_ui" / "static"
 TRAY = HERE.parents[1] / "aqt-desktop" / "icons-src" / "tray"
-PRESET = {"at": "cover", "recorderFailures": 1, "git": False, "autoNotify": True, "boxFix": "declined",
-          "box": {"available": False, "reason_code": "userns_denied", "fix": "admin_prompt"}}
+PRESET = {"at": "cover", "recorderFailures": 1, "git": False, "autoNotify": True, "boxFix": "offline",
+          "box": {"available": False, "reason_code": "strace_missing", "fix": "admin_prompt",
+                  "files": [{"package": "strace"}, {"path": "/etc/apparmor.d/aqt-bwrap"}]}}
 
 CHECK = r"""
 (async () => {
@@ -127,7 +128,7 @@ CHECK = r"""
       && FR.enrolled.role === "developer" && FR.enrolled.signer_id === "human:test-person", "The signing key got exactly what was typed");
     check(!get("ob-pass") && !document.body.innerHTML.includes("test-passphrase!"), "The passphrase stays in no page element");
 
-    // 3 project: the folder, a Git repository by key, connect; the admin step explained, declined; not observed
+    // 3 project: connect and review what needs installing; on failure, continue without observation.
     plain("project");
     get("main").querySelector(".fr-choose .key").click();
     await until(() => document.querySelector(".preview .items"), "the preview");
@@ -136,11 +137,17 @@ CHECK = r"""
     [...document.querySelectorAll(".fr-git button")].find((b) => b.textContent === "Create a Git repository here").click();
     await until(() => FR.git && document.querySelector("#pi-change\\.settings:not(:disabled)"), "change control after the Git repository");
     document.querySelector(".preview .fr-keys .key.signal").click();
-    await atTitle("AQT needs one helper to watch your agent.");
+    await atTitle("Allow AQT to set up session observation.");
     plain("admin step");
+    check(get("main").textContent.includes("Installs the tracer AQT uses to observe sessions."), "Disclose the tracer");
+    check(get("main").textContent.includes("Installs a helper"), "Disclose the AppArmor helper too");
+    document.querySelector('[aria-controls="fr-details"]').click();
+    check(!get("fr-details").hidden && get("fr-details").textContent.includes("strace"), "Name strace under Details");
+    check(!FR.calls.some(([, path]) => path === "/api/setup/box/fix"), "Wait for Allow before installing");
     get("main").querySelector(".fr-go").click();
     await atTitle("AQT records what Claude Code reports.");
-    check(get("main").textContent.includes("Not observed"), "A declined admin step says sessions are not observed");
+    check(visible().includes("Could not resolve the package server."), "Show the installation failure outside Details");
+    check(get("main").textContent.includes("Not observed"), "A failed admin step says sessions are not observed");
     plain("not observed");
     [...get("main").querySelectorAll("button")].find((b) => b.textContent.trim() === "Start Claude Code").click();
     await atTitle("Claude Code opens in a terminal.");

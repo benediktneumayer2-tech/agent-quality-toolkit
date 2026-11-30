@@ -113,13 +113,14 @@ def test_box_probe_and_explicit_admin_fix_are_wired_without_running_pkexec(env, 
     core = core_for()
     helper = None
     monkeypatch.setattr(box_setup, "helper_path", lambda: helper)
-    monkeypatch.setattr(box_setup, "_root_executable", lambda path: path == box_setup.SYSTEM_BWRAP)
+    monkeypatch.setattr(box_setup, "_root_executable", lambda path: path in (box_setup.SYSTEM_BWRAP, box_setup.PKEXEC))
     monkeypatch.setattr(box_setup, "strace_path", lambda: "/usr/bin/strace")
     monkeypatch.setattr(box_setup, "_probe", lambda path: (True, None))
     assert get(core, "/api/setup/box") == {"available": True, "reason_code": "available", "fix": "none"}
 
     monkeypatch.setenv("AQT_FORCE_BOX_FIX", "1")
-    assert get(core, "/api/setup/box") == {"available": False, "reason_code": "apparmor_userns", "fix": "admin_prompt"}
+    status = get(core, "/api/setup/box")
+    assert (status["available"], status["reason_code"], status["fix"]) == (False, "apparmor_userns", "admin_prompt")
     invoked = []
     exit_code = 126
 
@@ -135,6 +136,7 @@ def test_box_probe_and_explicit_admin_fix_are_wired_without_running_pkexec(env, 
     rehearsal = post(core, fix, {"allow": True, "dry_run": True})
     assert rehearsal.status == 200 and rehearsal.body["reason_code"] == "dry_run" and not invoked
     plan = rehearsal.body["details"]
+    assert plan["files"] == status["files"]
     helper_file, profile = plan["files"]
     assert helper_file == {"path": "/usr/local/libexec/aqt/bwrap", "source": "/usr/bin/bwrap",
                            "owner": "root:root", "mode": "0755"}
@@ -162,14 +164,113 @@ def test_box_probe_and_explicit_admin_fix_are_wired_without_running_pkexec(env, 
     assert get(core, "/api/setup/box")["available"]
 
 
-def test_box_setup_reports_missing_strace(env, monkeypatch):
-    core = core_for()
+@pytest.fixture
+def ubuntu_box(env, monkeypatch):
+    restriction = env / "apparmor_restrict_unprivileged_userns"
+    restriction.write_text("0\n")
     monkeypatch.setattr(box_setup.platform, "IS_LINUX", True)
-    monkeypatch.setattr(box_setup, "box_path", lambda: "/usr/bin/bwrap")
-    monkeypatch.setattr(box_setup, "strace_path", lambda: None)
-    status = get(core, "/api/setup/box")
-    assert status["available"] is False and status["reason_code"] == "strace_missing"
-    assert "strace" in status["message"] and "strace" in status["message_de"]
+    monkeypatch.setattr(box_setup, "USERNS_RESTRICTION", restriction)
+    monkeypatch.setattr(box_setup.os_platform, "freedesktop_os_release", lambda: {"ID": "ubuntu"})
+    tools = {box_setup.SYSTEM_BWRAP, box_setup.PKEXEC, box_setup.PARSER, box_setup.APT_GET, box_setup.DPKG}
+    monkeypatch.setattr(box_setup, "_root_executable", tools.__contains__)
+    monkeypatch.setattr(box_setup, "_probe", lambda path: (True, None))
+    return tools, restriction
+
+
+@pytest.mark.parametrize("apt,restricted,tracer,reason,fix", [
+    pytest.param(True, False, False, "strace_missing", "admin_prompt", id="ubuntu"),
+    pytest.param(True, True, False, "strace_missing", "admin_prompt", id="ubuntu-apparmor"),
+    pytest.param(False, False, False, "strace_missing", "unsupported", id="non-apt"),
+    pytest.param(True, False, True, "available", "none", id="ready"),
+])
+def test_box_status_and_install_plan(ubuntu_box, monkeypatch, apt, restricted, tracer, reason, fix):
+    tools, restriction = ubuntu_box
+    restriction.write_text(f"{int(restricted)}\n")
+    if not apt:
+        tools.difference_update((box_setup.APT_GET, box_setup.DPKG))
+        monkeypatch.setattr(box_setup.os_platform, "freedesktop_os_release", lambda: {"ID": "fedora"})
+    if tracer:
+        tools.add(box_setup.SYSTEM_STRACE)
+
+    status = box_setup.box_status()
+    assert (status["available"], status["reason_code"], status["fix"]) == (tracer, reason, fix)
+    plan = box_setup.install_plan()
+    script = plan["command"][-1]
+    packages = [{"package": "strace"}] if apt and not tracer else []
+    assert [item for item in plan["files"] if "package" in item] == packages
+    assert (f"{box_setup.APT_GET} install -y --no-install-recommends strace" in script) == bool(packages)
+    assert [item["path"] for item in plan["files"] if "path" in item] == (
+        [str(box_setup.HELPER), str(box_setup.PROFILE)] if restricted else [])
+    assert (box_setup.PROFILE_TEXT in script) == restricted
+    if fix == "admin_prompt":
+        assert status["files"] == plan["files"]
+    if not tracer:
+        assert "strace" in status["message"] and "strace" in status["message_de"]
+
+
+def test_strace_fix_dry_run_failure_and_success(ubuntu_box, monkeypatch):
+    tools, _ = ubuntu_box
+    core = core_for()
+    fix = "/api/setup/box/fix"
+    invoked = []
+    error = "E: Could not resolve the package server"
+
+    def pretend(argv, **kwargs):
+        invoked.append(argv)
+        if len(invoked) == 1:
+            return subprocess.CompletedProcess(argv, 1, "", error)
+        tools.add(box_setup.SYSTEM_STRACE)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(box_setup.subprocess, "run", pretend)
+    response = post(core, fix, {"dry_run": True})
+    assert response.status == 200 and response.body["reason_code"] == "dry_run" and not invoked
+    plan = response.body["details"]
+    assert plan["files"] == [{"package": "strace"}]
+    assert f"{box_setup.APT_GET} install -y --no-install-recommends strace" in plan["command"][-1]
+    assert post(core, fix, {"allow": True}).body == {"ok": False, "reason_code": "fix_failed", "details": error}
+    assert post(core, fix, {"allow": True}).body == {"ok": True, "reason_code": "available"}
+    assert invoked == [plan["command"]] * 2
+
+
+@pytest.mark.skipif(not platform.IS_LINUX, reason="exercises the Linux install script with a fake apt-get")
+@pytest.mark.parametrize("mirror,commands,success", [
+    ("stale", ["install", "update", "install"], True),
+    ("offline", ["install"], False),
+    ("stale-offline", ["install", "update"], False),
+])
+def test_strace_install_only_refreshes_stale_lists(env, ubuntu_box, monkeypatch, mirror, commands, success):
+    tools, _ = ubuntu_box
+    apt = env / "apt-get"
+    apt.write_text("""#!/bin/sh
+printf '%s\\n' "$1" >> "$CALLS"
+if [ "$1" = update ] && [ "$MIRROR" = stale ]; then
+  touch "$UPDATED"
+elif [ "$1" = update ] || [ "$MIRROR" = offline ]; then
+  echo 'E: Could not resolve the package server' >&2
+  exit 100
+elif [ ! -e "$UPDATED" ]; then
+  echo 'E: Unable to locate package strace' >&2
+  exit 100
+else
+  echo 'Setting up strace'
+fi
+""")
+    apt.chmod(0o755)
+    tools.add(apt)
+    monkeypatch.setattr(box_setup, "APT_GET", apt)
+    calls = env / "calls"
+    monkeypatch.setenv("CALLS", str(calls))
+    monkeypatch.setenv("UPDATED", str(env / "updated"))
+    monkeypatch.setenv("MIRROR", mirror)
+
+    script = box_setup.install_plan()["command"][-1]
+    result = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True)
+    assert calls.read_text().splitlines() == commands
+    if success:
+        assert result.returncode == 0 and result.stdout.strip() == "Setting up strace"
+    else:
+        assert result.returncode != 0 and result.stderr.strip() == "E: Could not resolve the package server"
 
 
 @pytest.mark.parametrize("core_args", [{"mode": Mode(False, explicit=True)},

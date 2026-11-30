@@ -22,7 +22,17 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install bubblewrap, strace, tmux and nftables for optional checks and the observation box
+        if: matrix.os != 'ubuntu-24.04'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap strace tmux nftables
+      - name: Install bubblewrap, tmux and nftables and leave strace for AQT
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap tmux nftables
+          if [ -x /usr/bin/strace ]; then
+            sudo apt-get remove -y strace
+          fi
+          test ! -e /usr/bin/strace
       - name: AQT's admin step for the box - the exact script the app runs through pkexec, here through sudo
         run: |
           script=$(PYTHONPATH=aqt-ui/src:aqt-spec/src python3 -c 'from aqt_ui.box_setup import install_plan; print(install_plan()["command"][-1])')

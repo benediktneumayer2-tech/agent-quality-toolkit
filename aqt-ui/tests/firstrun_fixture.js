@@ -156,6 +156,7 @@
       case "POST /api/setup/box/fix":
         if (body.allow !== true) return ok({ ok: false, reason_code: "permission_required" });
         if (FR.boxFix === "ok") { FR.box = { available: true, reason_code: "", fix: "none" }; return ok({ ok: true }); }
+        if (FR.boxFix === "offline") return ok({ ok: false, reason_code: "fix_failed", details: "Could not resolve the package server." });
         return ok({ ok: false, reason_code: "admin_declined", message: "The password dialog was closed." });
       case "POST /api/sessions":
         if (body.observe === false && !FR.unobservedStart) return refused(503, "activity_box_unavailable", "AQT cannot start the closed box on this computer.");

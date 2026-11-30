@@ -3643,20 +3643,23 @@ async function renderWelcome(main) {
         W.commandProblem = status === 200 && data.ok ? null : commandProblem(data);
       } catch (error) { W.commandProblem = commandProblem({}); }
     }
-    W.box = await boxState();
-    W.sub = !W.box.available && W.box.fix === "admin_prompt" ? "admin" : "start";
-    draw();
+    await checkBox();
   }
   // Can an observed session start here (GET /api/setup/box)? An older core without the route: assume yes and let
   // the start say what is missing.
-  async function boxState() {
-    try { return await api("/api/setup/box"); } catch (error) { return { available: true, unknown: true }; }
+  async function checkBox() {
+    try { W.box = await api("/api/setup/box"); } catch (error) { W.box = { available: true, unknown: true }; }
+    W.sub = !W.box.available && W.box.fix === "admin_prompt" ? "admin" : "start";
+    draw();
   }
 
   // 3 Project (b): the admin step, explained first; one password dialog of the system follows.
   function adminScreen() {
     const out = h("div", { class: "fr-out", "aria-live": "polite" });
-    const install = frKey(t("Install the helper"), async () => {
+    const files = W.box.files || [];
+    const tracer = files.find((file) => file.package === "strace");
+    const helper = files.some((file) => file.path) || W.box.reason_code === "apparmor_userns";
+    const install = frKey(t("Allow"), async () => {
       put(clear(out), frLine("running", t("Waiting for your password in the system dialog…")));
       let answer;
       try { answer = await post("/api/setup/box/fix", { allow: true }); }
@@ -3667,17 +3670,17 @@ async function renderWelcome(main) {
       W.sub = "start";
       draw();
     }, "lock");
-    return frScreen({ step: "project", title: t("AQT needs one helper to watch your agent."),
+    return frScreen({ step: "project", title: t("Allow AQT to set up session observation."),
       lede: [t("AQT runs your agent in a closed box (sandbox) and watches it from outside."),
-        t("On this computer, such a box needs a small helper that an administrator installs.")],
-      body: [h("div", { class: "screen au-screen fr-steps" }, h("ol", {},
-        h("li", { text: t("You press the key below.") }),
-        h("li", { text: t("Your computer asks for your password once.") }),
-        h("li", { text: t("AQT installs the helper. Then you start your agent.") }))), out],
-      does: t("Installs the helper and nothing else. Without it, AQT still works, but cannot watch from outside."),
+        t("Your computer asks for your password once.")],
+      body: out,
+      does: [tracer ? t("Installs the tracer AQT uses to observe sessions.") : null,
+        helper ? t("Installs a helper that lets AQT create the closed box.") : null],
       key: install,
       after: frQuiet(t("Skip: do not observe"), () => { W.box = { available: false, declined: true, fix: "admin_prompt", skipped: true }; W.sub = "start"; draw(); }),
-      details: [h("p", { class: "small", text: t("The helper is a copy of bubblewrap (bwrap) owned by root, with its own AppArmor rule that allows user namespaces. The dialog comes from polkit.") }),
+      details: [tracer ? h("p", { class: "small", text: t("Installs the {package} package from your system’s package repositories.", { package: tracer.package }) }) : null,
+        helper ? h("p", { class: "small", text: t("The helper is a copy of bubblewrap (bwrap) owned by root, with its own AppArmor rule that allows user namespaces.") }) : null,
+        h("p", { class: "small", text: t("The dialog comes from polkit.") }),
         W.box && W.box.reason_code ? h("p", { class: "small muted break", text: `${t("Reason")}: ${W.box.reason_code}` }) : null] });
   }
 
@@ -3685,7 +3688,8 @@ async function renderWelcome(main) {
   function startScreen() {
     const name = baseName(W.project);
     const observed = !W.box || W.box.available;
-    const out = h("div", { class: "fr-out", "aria-live": "polite" }, W.problem ? frLine("failed", W.problem) : null);
+    const error = W.problem || (W.box?.declined && W.box.message);
+    const out = h("div", { class: "fr-out break", "aria-live": "polite" }, error ? frLine("failed", error) : null);
     const start = async (observe) => {
       put(clear(out), frLine("running", t("Opening a terminal…")));
       let answer;
@@ -3713,22 +3717,22 @@ async function renderWelcome(main) {
     const codex = h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Codex is observed too when AQT starts it. Held pages and change checks work for Claude Code only.") }));
     if (!observed) {
       return frScreen({ step: "project", title: t("AQT records what Claude Code reports."),
-        lede: [W.box.declined ? t("The helper was not installed, so AQT cannot watch your agent from outside.")
+        lede: [W.box.declined ? t("AQT needs this setup step to observe sessions.")
           : t("This computer cannot run the closed box that AQT watches agents in."),
         t("Its hooks still report each step. Such sessions show as “Not observed”.")],
         body: [connected, command, h("div", { class: "fr-alt" }, frRaised(t("Start Claude Code"), "player-play", () => start(false)),
           h("p", { class: "conseq", text: t("Opens a terminal with Claude Code in this folder, without the closed box.") })), restart, out],
         does: t("Programs, connections and file changes of such sessions are not recorded."),
         key: frKey(t("Continue"), async () => { if (await markStep("project")) await advance(); }),
-        after: W.box.declined ? frQuiet(t("Try the helper again"), () => { W.sub = "admin"; draw(); }) : null,
+        after: W.box.declined ? frQuiet(t("Try observation setup again"), checkBox) : null,
         details: [W.box.reason_code ? h("p", { class: "small muted break", text: `${t("Reason")}: ${W.box.reason_code}` }) : null,
-          W.box.message ? h("p", { class: "small muted break", text: msgOf(W.box, "message") }) : null,
+          !W.box.declined && W.box.message ? h("p", { class: "small muted break", text: msgOf(W.box, "message") }) : null,
           h("p", { class: "small muted break", text: t("Project folder: {path}", { path: W.project }) })] });
     }
     const grant = (glyph, label, words) => h("div", { class: "fr-grant" }, icon(glyph), h("dt", { text: label }), h("dd", { text: words }));
     return frScreen({ step: "project", title: t("Start Claude Code in {project}, observed.", { project: name }),
       lede: [t("AQT opens a terminal with Claude Code in a closed box."), t("AQT records from outside what happens there.")],
-      body: [connected, W.box && W.box.fixed ? h("p", { class: "fr-done-line" }, stateMark("finished"), h("span", { text: t("Helper installed. AQT can watch your agent now.") })) : null,
+      body: [connected, W.box && W.box.fixed ? h("p", { class: "fr-done-line" }, stateMark("finished"), h("span", { text: t("AQT can observe your agent now.") })) : null,
         command,
         h("div", { class: "screen au-screen fr-grants" }, h("p", { class: "legend", text: t("What Claude Code may do there") }),
           h("dl", {}, grant("pencil", t("Write"), t("This project and its linked Git data, Claude Code's own state, a download cache and temporary files.")),
