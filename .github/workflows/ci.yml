@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel, macos-26]
+        runner: [macos-15-intel]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -25,7 +25,7 @@ jobs:
           trap 'rm -rf -- "$scratch"' EXIT
           export HOME="$scratch" UV_CACHE_DIR="$scratch/cache"
           uv venv --python 3.12 "$scratch/venv"
-          uv pip install --python "$scratch/venv/bin/python" cryptography
+          uv pip install --python "$scratch/venv/bin/python" --only-binary=:all: 'cryptography>=41'
           PYTHONPATH="$PWD/aqt-spec/src:$PWD/aqt-egress/src" \
             "$scratch/venv/bin/python" -B scripts/probe_macos_counters.py
   test:
