@@ -34,16 +34,22 @@ the proxy. What Seatbelt cannot do is listed in ``MACOS_LIMITS`` and in ``docs/b
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import hashlib
 import json
 import os
 import platform
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
 import tomllib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 from aqt_evidence import platform as aqt_platform
 from aqt_evidence import seatbelt, spool_file, state_dir
@@ -70,6 +76,69 @@ MACOS_LIMITS = ("macOS (Seatbelt) box, unlike Linux: a direct connection is refu
 
 class BoxUnavailable(RuntimeError):
     pass
+
+
+class _SeccompArg(ctypes.Structure):
+    _fields_ = [("arg", ctypes.c_uint), ("op", ctypes.c_int), ("a", ctypes.c_uint64), ("b", ctypes.c_uint64)]
+
+
+@contextmanager
+def linux_seccomp(*, restrict_sockets: bool = False) -> Iterator[int]:
+    """Export the Linux box's seccomp program for bwrap to install."""
+    import termios
+
+    try:
+        lib = ctypes.CDLL("libseccomp.so.2")
+        lib.seccomp_init.argtypes = [ctypes.c_uint32]
+        lib.seccomp_init.restype = ctypes.c_void_p
+        lib.seccomp_release.argtypes = [ctypes.c_void_p]
+        lib.seccomp_release.restype = None
+        lib.seccomp_arch_native.argtypes = []
+        lib.seccomp_arch_native.restype = ctypes.c_uint32
+        lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+        lib.seccomp_rule_add_array.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int,
+                                             ctypes.c_uint, ctypes.POINTER(_SeccompArg)]
+        lib.seccomp_export_bpf.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    except (OSError, AttributeError) as error:
+        raise BoxUnavailable("the Linux box needs libseccomp.so.2") from error
+
+    # libseccomp enables only the native ABI and rejects the others,
+    # including i386/x32 on x86_64 and AArch32 on aarch64.
+    ctx = lib.seccomp_init(0x7fff0000)    # SCMP_ACT_ALLOW
+    if not ctx:
+        raise BoxUnavailable("could not initialize the Linux seccomp filter")
+    try:
+        ioctl = lib.seccomp_syscall_resolve_name(b"ioctl")
+        if ioctl < 0:
+            raise BoxUnavailable("libseccomp does not know the native ioctl syscall")
+        # Kernels before 5.4 also accepted the untagged x32 ioctl number.
+        ioctl_numbers = (ioctl, 514) if lib.seccomp_arch_native() == 0xc000003e else (ioctl,)  # SCMP_ARCH_X86_64
+        # ioctl's request is an unsigned int, so match its low 32 bits (SCMP_CMP_MASKED_EQ).
+        rules = [(number, _SeccompArg(1, 7, 0xffffffff, request))
+                 for number in ioctl_numbers for request in (termios.TIOCSTI, termios.TIOCLINUX)]
+        if restrict_sockets:
+            # The network namespace does not isolate AF_VSOCK. io_uring can
+            # create and connect sockets without going through socket().
+            socket_rules = (
+                (b"socket", _SeccompArg(0, 4, getattr(socket, "AF_VSOCK", 40), 0)),  # SCMP_CMP_EQ
+                (b"io_uring_setup", None),
+            )
+            for name, arg in socket_rules:
+                if (number := lib.seccomp_syscall_resolve_name(name)) >= 0:
+                    rules.append((number, arg))
+        deny = 0x00050000 | errno.EPERM    # SCMP_ACT_ERRNO
+        for number, arg in rules:
+            if lib.seccomp_rule_add_array(ctx, deny, number, int(arg is not None),
+                                          ctypes.byref(arg) if arg is not None else None) != 0:
+                raise BoxUnavailable("could not add a rule to the Linux seccomp filter")
+        with tempfile.TemporaryFile() as filter_file:
+            fd = filter_file.fileno()
+            if lib.seccomp_export_bpf(ctx, fd) != 0:
+                raise BoxUnavailable("could not export the Linux seccomp filter")
+            filter_file.seek(0)
+            yield fd
+    finally:
+        lib.seccomp_release(ctx)
 
 
 def bwrap_path() -> str | None:
@@ -122,9 +191,12 @@ def available() -> tuple[bool, str]:
     if not bwrap:
         return False, "bubblewrap (bwrap) is not installed"
     try:
-        done = subprocess.run([bwrap, "--ro-bind", "/", "/", "--unshare-user", "--unshare-net", "--unshare-pid",
-                               "--disable-userns", "--die-with-parent", "--", "true"],
-                              capture_output=True, text=True, timeout=20)
+        with linux_seccomp() as seccomp:
+            done = subprocess.run([bwrap, "--ro-bind", "/", "/", "--unshare-user", "--unshare-net", "--unshare-pid",
+                                   "--disable-userns", "--die-with-parent", "--seccomp", str(seccomp), "--", "true"],
+                                  pass_fds=(seccomp,), capture_output=True, text=True, timeout=20)
+    except BoxUnavailable as error:
+        return False, str(error)
     except (OSError, subprocess.TimeoutExpired) as error:
         return False, f"bwrap could not run: {error}"
     if done.returncode != 0:
@@ -210,14 +282,14 @@ def _legacy_tiocsti() -> bool:
     try:
         return Path("/proc/sys/dev/tty/legacy_tiocsti").read_text().strip() != "0"
     except OSError:
-        return True      # older kernels: TIOCSTI always works, so keep the box off the terminal's session
+        return True      # older kernels do not expose the switch
 
 
 def _under_tmp(path: Path) -> bool:
     return path.resolve().is_relative_to("/tmp") and path.resolve() != Path("/tmp")
 
 
-def bwrap_argv(command: list[str], *, project: Path, public: dict[str, Path], info_fd: int,
+def bwrap_argv(command: list[str], *, project: Path, public: dict[str, Path], info_fd: int, seccomp_fd: int,
                block_fd: int, token: str = "go", private_tmp: bool = False) -> tuple[list[str], dict]:
     """The bwrap command line and the facts about it (for the session record)."""
     if unsupported():
@@ -266,8 +338,8 @@ def bwrap_argv(command: list[str], *, project: Path, public: dict[str, Path], in
     new_session = _legacy_tiocsti()
     if new_session:
         argv.append("--new-session")
-    argv += ["--chdir", str(project), "--info-fd", str(info_fd), "--", "/bin/sh", "-c", GATE, "aqt-egress-gate",
-             str(block_fd), token, *command]
+    argv += ["--chdir", str(project), "--info-fd", str(info_fd), "--seccomp", str(seccomp_fd),
+             "--", "/bin/sh", "-c", GATE, "aqt-egress-gate", str(block_fd), token, *command]
     facts = {"bwrap": bwrap_version(), "tools": tool_facts(), "kernel": platform.release(), "hidden": hidden,
              "read_only": read_only,
              "run": "empty tmpfs", "tmp": "private" if private_tmp else "shared", "new_session": new_session}
@@ -419,13 +491,17 @@ class BoxProcess:
             self._start_seatbelt(command, project=project, public=public, env=env, private_tmp=private_tmp,
                                  port=port, profile_path=profile_path, access=seatbelt_access)
             return
+        if reason := unsupported():
+            raise BoxUnavailable(reason)
         info_r, info_w = os.pipe()
         block_r, block_w = os.pipe()
         self._token = os.urandom(16).hex()
         try:
-            argv, self.facts = bwrap_argv(command, project=project, public=public, info_fd=info_w,
-                                          block_fd=block_r, token=self._token, private_tmp=private_tmp)
-            self.process = subprocess.Popen(argv, pass_fds=(info_w, block_r), env=env)
+            with linux_seccomp() as seccomp:
+                argv, self.facts = bwrap_argv(command, project=project, public=public, info_fd=info_w,
+                                              seccomp_fd=seccomp, block_fd=block_r, token=self._token,
+                                              private_tmp=private_tmp)
+                self.process = subprocess.Popen(argv, pass_fds=(info_w, block_r, seccomp), env=env)
         except BaseException:
             for fd in (info_r, info_w, block_r, block_w):
                 os.close(fd)

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import ctypes
-import errno
 import importlib.util
 import json
 import os
@@ -22,7 +20,7 @@ from types import SimpleNamespace
 import uuid
 from pathlib import Path
 
-from aqt_egress.box import GATE, _legacy_tiocsti
+from aqt_egress.box import GATE, BoxUnavailable, _legacy_tiocsti, linux_seccomp
 from aqt_egress.netns import PROXY_PORT, open_listeners, system_tool
 from aqt_evidence import platform, state_dir
 
@@ -91,9 +89,11 @@ def _harness_version(real: Path, command: list[str], bwrap: str, args: list[str]
             return match[1]
     try:
         version_command = command[:2] if command[1:2] == ["--no-daemon"] else command[:1]
-        result = subprocess.run([bwrap, *args, "--", *version_command, "--version"],
-                                env={"PATH": os.defpath, "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=4)
+        with linux_seccomp(restrict_sockets=True) as seccomp:
+            result = subprocess.run([bwrap, *args, "--seccomp", str(seccomp), "--", *version_command, "--version"],
+                                    pass_fds=(seccomp,), env={"PATH": os.defpath, "LC_ALL": "C"},
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    text=True, timeout=4)
         if result.returncode == 0 and (match := re.search(r"\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b", result.stdout)):
             return match[0]
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -255,44 +255,6 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
     return [*args, *mounts.arguments(), *settings], command + list(extra), mounts, version, hook_port
 
 
-class SeccompArg(ctypes.Structure):
-    _fields_ = [("arg", ctypes.c_uint), ("op", ctypes.c_int), ("a", ctypes.c_uint64), ("b", ctypes.c_uint64)]
-
-
-def socket_filter(fd: int) -> None:
-    # Unix sockets in granted folders are masked by the mount list. The
-    # network namespace does not isolate AF_VSOCK; keep the existing denial.
-    try:
-        lib = ctypes.CDLL("libseccomp.so.2")
-        lib.seccomp_init.argtypes = [ctypes.c_uint32]
-        lib.seccomp_init.restype = ctypes.c_void_p
-        lib.seccomp_release.argtypes = [ctypes.c_void_p]
-        lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
-        lib.seccomp_rule_add_array.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int,
-                                             ctypes.c_uint, ctypes.POINTER(SeccompArg)]
-        lib.seccomp_export_bpf.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    except (OSError, AttributeError):
-        raise ActivityProblem("activity_box_unavailable") from None
-    ctx = lib.seccomp_init(0x7fff0000)    # SCMP_ACT_ALLOW
-    if not ctx:
-        raise ActivityProblem("activity_box_unavailable")
-    try:
-        deny = 0x00050000 | errno.EPERM    # SCMP_ACT_ERRNO
-        # io_uring can create and connect sockets without a socket syscall.
-        rules = [(b"socket", SeccompArg(0, 4, getattr(socket, "AF_VSOCK", 40), 0)),  # SCMP_CMP_EQ
-                 (b"io_uring_setup", None)]
-        for syscall, arg in rules:
-            number = lib.seccomp_syscall_resolve_name(syscall)
-            if number >= 0 and lib.seccomp_rule_add_array(ctx, deny, number, int(arg is not None),
-                                                          ctypes.byref(arg) if arg is not None else None) != 0:
-                raise ActivityProblem("activity_box_unavailable")
-        if lib.seccomp_export_bpf(ctx, fd) != 0:
-            raise ActivityProblem("activity_box_unavailable")
-        os.lseek(fd, 0, os.SEEK_SET)
-    finally:
-        lib.seccomp_release(ctx)
-
-
 class Control:
     def __init__(self, listener: socket.socket, startup: socket.socket):
         self.startup = startup
@@ -352,10 +314,6 @@ class TracedBox:
         gate_r, gate_w = os.pipe()
         fds = [outer_r, outer_w, inner_r, inner_w, gate_r, gate_w]
         try:
-            with tempfile.TemporaryFile(dir=log.directory) as filter_file:
-                seccomp = os.dup(filter_file.fileno())
-            fds.append(seccomp)
-            socket_filter(seccomp)
             _write_private(log.raw_trace, b"")
             outer = [bwrap, "--unshare-user", "--unshare-pid", "--as-pid-1", "--die-with-parent",
                      "--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc",
@@ -363,17 +321,18 @@ class TracedBox:
             trace = [tracer, "-f", "-q", "--seccomp-bpf", "--kill-on-exit", "--interruptible=3",
                      "-e", f"trace={TRACE_CALLS}", "-e", "signal=none", "-ttt", "-s", "4096", "-y",
                      "--decode-pids=pidns", "-o", str(log.raw_trace)]
-            inner = [bwrap, *args, "--seccomp", str(seccomp), "--info-fd", str(inner_w),
-                     "--", "/bin/sh", "-c", GATE, GATE_NAME, str(gate_r), self.token, *command]
             if control.stopped_at is not None:
                 raise ActivityProblem("activity_start")
-            self.process = subprocess.Popen([*outer, "--", *trace, "--", *inner],
-                                            pass_fds=(outer_w, inner_w, gate_r, seccomp), stderr=stderr,
-                                            env={"PATH": os.defpath, "LC_ALL": "C"})
-            control.process = self.process
+            with linux_seccomp(restrict_sockets=True) as seccomp:
+                inner = [bwrap, *args, "--seccomp", str(seccomp), "--info-fd", str(inner_w),
+                         "--", "/bin/sh", "-c", GATE, GATE_NAME, str(gate_r), self.token, *command]
+                self.process = subprocess.Popen([*outer, "--", *trace, "--", *inner],
+                                                pass_fds=(outer_w, inner_w, gate_r, seccomp), stderr=stderr,
+                                                env={"PATH": os.defpath, "LC_ALL": "C"})
+                control.process = self.process
             if control.stopped_at is not None:
                 self.process.kill()
-            for fd in (outer_w, inner_w, gate_r, seccomp):
+            for fd in (outer_w, inner_w, gate_r):
                 os.close(fd)
                 fds.remove(fd)
             self.observer_pid = _box_pid(outer_r)
@@ -456,7 +415,7 @@ def probe_box(bwrap: str, tracer: str) -> tuple[bool, str | None]:
             for line in log.raw_trace.read_text(encoding="ascii", errors="replace").splitlines():
                 reader.line(line)
             return code == 0 and "/usr/bin/true" in executions, None
-        except (OSError, ActivityProblem, subprocess.TimeoutExpired) as error:
+        except (OSError, ActivityProblem, BoxUnavailable, subprocess.TimeoutExpired) as error:
             diagnostic.seek(0)
             return False, diagnostic.read(2000).decode("utf-8", "replace").strip() or str(error)
         finally:
@@ -737,6 +696,8 @@ def run_linux(log: SessionLog, project: Path, harness: str, sock: socket.socket,
                        "late_socket_check": "on" if system_tool("ss") else "off",
                        "log_hash": None, "end_reason": None}
             return asyncio.run(observe(log, control, session, box_args, command, tools, mounts, hook_port, cwd=cwd))
+        except BoxUnavailable as error:
+            raise ActivityProblem("activity_box_unavailable") from error
         finally:
             listener.shutdown(socket.SHUT_RDWR)
             log.clear_runtime()

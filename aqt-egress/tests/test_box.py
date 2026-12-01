@@ -349,6 +349,84 @@ def require_activity_box():
         assert helper_path(), "the box did not use the helper the admin step installs"
 
 
+TTY_IOCTL_PROBE = """#!/usr/bin/python3
+import ctypes
+import errno
+import sys
+import termios
+
+ioctl = ctypes.CDLL(None, use_errno=True).ioctl
+ioctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p]
+
+def refused(fd, request):
+    # A null argument cannot supply terminal input. With an invalid fd, EPERM
+    # proves seccomp intervened before the kernel could return EBADF.
+    result = ioctl(fd, request, None)
+    error = ctypes.get_errno()
+    assert result == -1 and error == errno.EPERM, (fd, hex(request), result, errno.errorcode.get(error))
+
+requests = (termios.TIOCSTI, termios.TIOCLINUX)
+for request in requests:
+    refused(-1, request)
+    if ctypes.sizeof(ctypes.c_ulong) == 8:
+        refused(-1, request | (1 << 32))
+if sys.argv[1:] == ["--version"]:
+    print("Claude Code 1.0.0")
+else:
+    termios.tcgetwinsize(0)
+    for request in requests:
+        refused(0, request)
+    print("terminal ioctls refused")
+"""
+
+
+@pytest.mark.parametrize("launcher", ["activity", pytest.param("egress", marks=needs_egress_box)])
+def test_linux_box_refuses_terminal_ioctls(env, monkeypatch, trail, launcher):
+    import pty
+    import select
+    import tty
+
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        assert Path("/proc/sys/dev/tty/legacy_tiocsti").read_text().strip() == "1"
+
+    project = env / "project"
+    project.mkdir()
+    harness = Path.home() / ".local" / "bin" / "claude"
+    harness.parent.mkdir(parents=True)
+    harness.write_text(TTY_IOCTL_PROBE)
+    harness.chmod(0o700)
+    if launcher == "activity":
+        ui_src = str(Path(__file__).resolve().parents[2] / "aqt-ui" / "src")
+        monkeypatch.syspath_prepend(ui_src)
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (ui_src, os.environ.get("PYTHONPATH")))))
+        monkeypatch.setenv("SHELL", "/bin/bash")
+        from aqt_ui.activity import folder
+        from aqt_ui.activity_wrappers import set_observe, wrapper_dir
+
+        require_activity_box()
+        set_observe({"on": True})
+        command = [str(wrapper_dir() / "claude")]
+    else:
+        command = [sys.executable, "-m", "aqt_egress.cli", "run", "--project", str(project), "--", str(harness)]
+
+    terminal = ("import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
+                "os.execv(sys.argv[1], sys.argv[1:])")
+    master, slave = pty.openpty()
+    try:
+        tty.setraw(slave)
+        done = subprocess.run([sys.executable, "-c", terminal, *command], cwd=project, stdin=slave,
+                              capture_output=True, text=True, start_new_session=True, timeout=30)
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "terminal ioctls refused" in done.stdout
+        assert not select.select([master, slave], [], [], 0)[0]
+    finally:
+        os.close(slave)
+        os.close(master)
+    if launcher == "activity":
+        [header] = folder().glob("*/session.json")
+        assert json.loads(header.read_text())["harness_version"] == "1.0.0"
+
+
 def test_box_info_written_in_two_pieces_is_read_whole(monkeypatch):
     import threading
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "aqt-ui" / "src"))

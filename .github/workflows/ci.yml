@@ -38,6 +38,9 @@ jobs:
           script=$(PYTHONPATH=aqt-ui/src:aqt-spec/src python3 -c 'from aqt_ui.box_setup import install_plan; print(install_plan()["command"][-1])')
           sudo /bin/sh -c "$script"
           ls -l /usr/local/libexec/aqt/bwrap /etc/apparmor.d/aqt-bwrap
+      - name: Enable the legacy tty ioctl on the runner for the Linux seccomp test
+        if: matrix.python != '3.11'
+        run: sudo sysctl -w dev.tty.legacy_tiocsti=1
       - name: All package suites and the integration demo (aqt-egress on Python 3.12+ only; its observed sessions fail here instead of skipping)
         run: scripts/test_all.sh
   test-macos:

@@ -6,7 +6,7 @@ Under that restriction bubblewrap needs an AppArmor profile that allows user nam
 `/usr/bin/bwrap`, so without one the box fails with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`.
 The profile (two commands) is in the [manual, 6.4](../../docs/manual.md#64-sandbox-validation-and-capa). The box
 tests in `tests/test_box.py` repeat these checks on every run and skip themselves where bubblewrap or user
-namespaces are missing.
+namespaces are missing. Linux box startup uses `libseccomp.so.2` to build the syscall filter for bubblewrap.
 
 ## How the box starts
 
@@ -32,7 +32,7 @@ namespaces are missing.
 | Other UDP (QUIC, NTP …)? | Dropped (`EPERM` at `sendto`); clients fall back to TCP. |
 | Connection reuse | The proxy must not rewrite the destination address of a connection: mitmproxy reuses server connections by address, at most five per address, and a rewritten one is never reused (requests on a keep-alive connection then hang). The loopback check therefore resolves the name, checks every answer and leaves the address as it is; a connection that still lands on loopback (DNS rebinding) is closed in `server_connected`, before anything is sent. |
 | Server-first protocols (SMTP, SSH banners) | Need eager server connections (mitmproxy's default); only the box's ports 80/443, whose destination comes from the TLS server name or Host header, connect lazily. |
-| Terminal injection (`TIOCSTI`) | Not possible with `dev.tty.legacy_tiocsti = 0` (this kernel). Where it is 1 or unknown, the box gets `--new-session`. |
+| Terminal input (`TIOCSTI`, `TIOCLINUX`) | The Linux box's seccomp filter returns `EPERM` for both requests regardless of the kernel setting. Where `dev.tty.legacy_tiocsti` is 1 or unknown, the box also gets `--new-session`. |
 
 ## Escape tests (all in `tests/test_box.py`)
 
