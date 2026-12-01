@@ -13,7 +13,11 @@
 @font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: block; src: url(fonts/ibm-plex-mono-500.woff2) format("woff2"); }
 @font-face { font-family: "IBM Plex Mono"; font-weight: 600; font-display: block; src: url(fonts/ibm-plex-mono-600.woff2) format("woff2"); }
 
-:root.os-linux { --density: 1.02; }      /* font sizes only; 0.85 on macOS and Windows (tokens.css) */
+/* font sizes only; 0.85 on macOS and Windows (tokens.css), times the text size of Settings › Appearance */
+:root { --text-scale: 1; --density: calc(0.85 * var(--text-scale)); }
+:root[data-text="150"] { --text-scale: 1.5; }
+:root[data-text="200"] { --text-scale: 2; }
+:root.os-linux { --density: calc(1.02 * var(--text-scale)); }
 :root {
   --gutter: 12px;
   --hdr-h: 44px;
@@ -90,7 +94,7 @@ kbd { font: 500 var(--fs-mono)/1 var(--font-mono); padding: 2px 6px; border-radi
 .hdr select.machine-pick {
   min-width: 0; max-width: 9rem; height: 28px; min-height: 0; padding: 0 6px;
   font: 500 calc(12.5px * var(--density))/1 var(--font-mono); color: var(--text-1);
-  background: var(--well-bg); border: 1px solid var(--border); border-radius: var(--radius-s);
+  background: var(--well-bg); border: 1px solid var(--key-edge); border-radius: var(--radius-s);
 }
 .hdr select.machine-pick.remote { color: var(--accent); border-color: var(--accent); }
 .ribbon {
@@ -296,10 +300,10 @@ kbd { font: 500 var(--fs-mono)/1 var(--font-mono); padding: 2px 6px; border-radi
 .btn.small { min-height: 30px; padding: 2px 11px; font-size: var(--fs-body-s); }
 input, select, textarea {
   font: 400 var(--fs-body-m)/1.4 var(--font-ui); color: var(--text-1);
-  background: var(--well-bg); border: 1px solid var(--border); border-radius: var(--radius-s); box-shadow: var(--well-shadow);
-}
+  background: var(--well-bg); border: 1px solid var(--key-edge); border-radius: var(--radius-s); box-shadow: var(--well-shadow);
+}                                         /* the edge of a field: 3:1 against the body (WCAG 1.4.11) */
 input[type="checkbox"], input[type="radio"] { box-shadow: none; accent-color: var(--accent); }
-input:focus, select:focus, textarea:focus { border-color: var(--border); outline: var(--focus-w) solid var(--accent); outline-offset: -1px; }
+input:focus, select:focus, textarea:focus { border-color: var(--key-edge); outline: var(--focus-w) solid var(--accent); outline-offset: -1px; }
 input.invalid { border-color: var(--err); outline-color: var(--err); }
 table.list th { background: var(--bg); }
 .chip-btn { background: var(--key-raised-bg); border-color: var(--key-edge); box-shadow: var(--key-raised-shadow); }
@@ -493,3 +497,27 @@ dialog.sign-pad::backdrop { background: var(--scrim); }
 .hero .calm-sub { margin: 6px 0 0; color: inherit; font: var(--type-body-m); }
 .hero .key.signal { margin-top: 12px; }
 .overview .calm-rows .row:not(button) { cursor: default; }
+
+/* ---- larger text (Settings › Text size, 150 and 200 %): nothing is cut off ------------------------------------ */
+/* The header grows and wraps, the readout wraps its words, keys and chips grow with their labels. */
+:root[data-text] .hdr { height: auto; min-height: var(--hdr-h); flex-wrap: wrap; row-gap: 6px; padding-block: 6px; }
+:root[data-text] .readout { height: auto; min-height: 26px; padding-block: 3px; white-space: normal; line-height: 1.2; }
+:root[data-text] .readout > span:last-child { overflow: visible; text-overflow: clip; }
+:root[data-text] .more { top: calc(var(--hdr-h) * 2); }
+:root[data-text] .key { height: auto; min-height: var(--row); padding-block: 6px; white-space: normal; text-align: center; }
+:root[data-text] .act-chip { height: auto; min-height: 30px; padding-block: 3px; }
+:root[data-text] .st, :root[data-text] .age, :root[data-text] .act-out, :root[data-text] .act-dur, :root[data-text] .act-time { white-space: normal; }
+.kind > span { min-width: 0; overflow-wrap: anywhere; }
+/* label and value lists stack: the value gets the whole width */
+:root[data-text] .readings, :root[data-text] .act-grants, :root[data-text] dl.kv, :root[data-text] dl.manifest { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
+:root[data-text] .readings dd + dt, :root[data-text] .act-grants dd + dt, :root[data-text] dl.kv dd + dt, :root[data-text] dl.manifest dd + dt { margin-top: 8px; }
+.sentence { overflow-wrap: anywhere; }
+:root[data-text] .latch { height: auto; min-height: 30px; padding-block: 4px; white-space: normal; text-align: left; }
+
+/* ---- WCAG 1.4.11 and 2.5.8 ------------------------------------------------------------------------------------ */
+/* Night shift: key and field edges a step lighter, so they stand out 3:1 from the body, the header and cards.
+   Screens keep their own line colour (.au-screen resolves --key-edge to its palette). */
+[data-theme="night-shift"] { --key-edge: #948e84; }
+/* small keys and links that stand alone are at least 24 px high */
+.hash { min-height: 24px; }
+p.small > a:only-child { display: inline-block; min-height: 24px; padding-block: 3px; }

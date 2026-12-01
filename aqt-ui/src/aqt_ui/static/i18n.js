@@ -1676,7 +1676,6 @@ export const DE = {
   "AQT holds back a sample page. Decide it as you would a real one; it is recorded with a practice label and never counts as a real problem.": "AQT hält eine Beispielseite zurück. Entscheide sie wie eine echte; sie wird mit Übungsvermerk aufgezeichnet und zählt nie als echtes Problem.",
   "Read-only: open AQT yourself to practise.": "Nur lesen: Öffne AQT selbst, um zu üben.",
   "What a word means, which keys work, and how to practise a decision.": "Was ein Wort bedeutet, welche Tasten wirken und wie du eine Entscheidung übst.",
-  "No key ever decides: every decision needs a click and your passphrase.": "Keine Taste entscheidet je: Jede Entscheidung braucht einen Klick und deine Passphrase.",
   "Where it stands": "Wo sie steht",
   "Plan file": "Plandatei",
   "Signed by": "Unterschrieben von",
@@ -1690,6 +1689,11 @@ export const DE = {
   "Using the built-in values removes these lines from the [review] section of trail.toml.": "Die eingebauten Werte zu verwenden entfernt diese Zeilen aus dem Abschnitt [review] von trail.toml.",
   "Removes your values from the review settings; the built-in ones apply from the next review. Recorded under your ID.": "Entfernt deine Werte aus den Einstellungen der Durchsicht; ab der nächsten Durchsicht gelten die eingebauten. Unter deiner ID aufgezeichnet.",
   "Test time stamps stop counting. Recorded under your ID; switching it on again stays a change to the recorder's settings file.": "Testzeitstempel zählen nicht mehr. Unter deiner ID aufgezeichnet; Wiedereinschalten bleibt eine Änderung an der Einstellungsdatei des Rekorders.",
+  // S6: accessibility
+  "Text size": "Textgröße", "Normal": "Normal", "Preview": "Vorschau",
+  "Makes every text in this window larger. Kept in this window on this computer.": "Macht jeden Text in diesem Fenster größer. Gilt für dieses Fenster auf diesem Rechner.",
+  "New case: {title}": "Neuer Fall: {title}", "{n} new cases": "{n} neue Fälle",
+  "Enter never decides. A decision needs your passphrase and the Sign key: a click, or Space after you moved to it with Tab.": "Die Eingabetaste entscheidet nie. Eine Entscheidung braucht deine Passphrase und die Taste zum Unterschreiben: einen Klick oder die Leertaste, nachdem du mit Tab zu ihr gegangen bist.",
   // S6: macOS and Windows sessions
   "limited": "begrenzt",
   "Programs are complete only for a stated part.": "Programme sind nur für einen genannten Teil vollständig.",

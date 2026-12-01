@@ -42,7 +42,7 @@ def test_the_passphrase_stays_in_page_memory_only():
     app = (STATIC / "app.js").read_text()
     scripts = "".join(path.read_text() for path in sorted(STATIC.glob("*.js")))
     writes = re.findall(r"(?:local|session)Storage\.setItem\(([^,]+),", scripts)
-    assert sorted(writes) == ['"aqt-ui-key"', '"aqt-ui-lang"', '"aqt-ui-theme"'], writes
+    assert sorted(writes) == ['"aqt-ui-key"', '"aqt-ui-lang"', '"aqt-ui-text"', '"aqt-ui-theme"'], writes      # text: the text size
     assert "pendingPass" not in app       # the first run makes the key from the field at once; nothing is held
 
 

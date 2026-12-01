@@ -226,10 +226,12 @@ function stWord(word, label) {
 function hashButton(value, n) {
   if (!value) return h("span", { class: "muted", text: "–" });
   return h("button", {
-    class: "hash", type: "button", title: `${value} (${t("click to copy")})`, "aria-label": `hash ${value}, ${t("click to copy")}`,
+    class: "hash", type: "button", title: `${value} (${t("click to copy")})`,
     onclick: () => { navigator.clipboard?.writeText(String(value)).then(() => announce(t("Copied")), () => {}); },
   }, short(value, n));
 }
+// A block of stored text (JSON, a prompt) that can scroll by itself: reachable with Tab, named for screen readers.
+function textBlock(cls, label, text) { return h("pre", { class: cls, tabindex: "0", role: "region", "aria-label": label, text }); }
 function kv(pairs) {
   return h("dl", { class: "kv" }, pairs.filter(Boolean).map(([k, v]) => [h("dt", { text: k }), h("dd", {}, v ?? "–")]));
 }
@@ -812,8 +814,10 @@ function signSheet({ action, subject, signers, submit, note }) {
         sign.disabled = false;
       }
     });
-    // A signature is never a side effect of a key in the passphrase field: the signer moves to the button.
+    // A signature is never a side effect of a key in the passphrase field: the signer moves to the button. Enter
+    // decides nothing there either; Space or a click signs.
     pass.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });
+    sign.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });
     cancel.addEventListener("click", () => finish(null));
     dlg.addEventListener("cancel", (event) => { event.preventDefault(); finish(null); });
     document.body.appendChild(dlg);
@@ -1148,6 +1152,7 @@ async function refresh(force) {
   const sessions = sessionListKey(S.sessions);
   const [data] = await Promise.all([api("/api/overview"), loadSessions()]);
   S.overview = data;
+  announceNew(data);
   if (!S.setupState || setupOpen()) await loadSetupState().catch(() => null);
   if ($("more").hidden) renderMore();          // an open menu keeps its keys (and the focus on them)
   renderTopbar();
@@ -1156,6 +1161,18 @@ async function refresh(force) {
   else if (force && S.view === "settings" && !S.page) route();
   if (data.status.verifying) pollVerify();
   return data;
+}
+// A case that was not there at the last look is announced in the polite live region (screen readers say it when
+// they are free); the focus never moves for it. The first look after the start announces nothing.
+function announceNew(data) {
+  const L = lanes(data);
+  const items = [...L.now, ...L.later].map((entry) => entry.item);
+  if (S.knownNeeds) {
+    const fresh = items.filter((item) => !S.knownNeeds.has(item.id));
+    if (fresh.length === 1) announce(t("New case: {title}", { title: needText(fresh[0])[0] }));
+    else if (fresh.length > 1) announce(t("{n} new cases", { n: num(fresh.length) }));
+  }
+  S.knownNeeds = new Set(items.map((item) => item.id));
 }
 let verifyTimer = null;
 function pollVerify() {
@@ -1315,7 +1332,7 @@ function againRow(onAgain) {
 }
 // Details: the request for the agent as text, the terminal commands, links to the full views.
 function promptPart(prompt) {
-  return h("section", { class: "detail-part" }, h("h3", { text: t("Text for the agent") }), h("pre", { class: "text plain", text: prompt }));
+  return h("section", { class: "detail-part" }, h("h3", { text: t("Text for the agent") }), textBlock("text plain", t("Text for the agent"), prompt));
 }
 function commandsPart(steps) {
   const rows = (steps || []).filter(Boolean);
@@ -1495,7 +1512,7 @@ const CASES = {
         [t("Approvals"), a.approvals.length ? a.approvals.map((y) => y.signer).join(", ") : t("none yet")]]),
       a.spec_ok ? null : h("p", { class: "flag", role: "alert", text: `${t("Not decidable here:")} ${msgOf(a, "spec_error")}` }),
       vis(specText) !== specText ? h("p", { class: "flag", text: t("The specification contains hidden characters, shown as <U+XXXX>. Check exactly what will run.") }) : null,
-      h("pre", { class: "spec", tabindex: "0", "aria-label": t("What will run (text)"), text: specText })],
+      textBlock("spec", t("What will run (text)"), specText)],
       screenKeys: [wideViewKey()],
       details: [x.summary, commandsPart(unknown ? [[t("The same decision in a terminal; it asks for your passphrase there."), `aqt signoff resolve ${sq(a.id)} --as succeeded --reason "…"`]] : x.commands),
         linksPart([[t("Open in {view}", { view: t("Agent actions") }), `/records/actions?item=${encodeURIComponent(a.id)}`]])],
@@ -2424,7 +2441,7 @@ async function renderQualifications(main, part) {
           kv([[t("Kind"), codeWord("validate.kind.", q.kind)], [t("Decision"), t(q.decision)], [t("Conclusion"), codeWord("validate.conclusion.", q.conclusion)], [t("Valid until"), fmtTime(q.valid_until)], [t("Approved by"), `${q.approver_name || ""} ${q.approver || ""}`],
             [t("Reason"), q.reason], [t("Band"), q.band ? t(q.band) : "–"], [t("Expected FPR ≤"), q.expected_fpr_upper_ppm != null ? `${num(q.expected_fpr_upper_ppm)} ppm` : "–"], [t("Record"), h("code", { text: q.record })],
             [t("Triggers"), triggerWords(q.triggers) || t("none recorded")]])),
-        q.report_summary ? inspSection(t("Run report"), kv([[t("Issued"), fmtTime(q.report_summary.time)], [t("Report"), q.report_summary.subject || "–"]]), h("pre", { class: "json", text: JSON.stringify(q.report_summary.data, null, 2) })) : null) })) });
+        q.report_summary ? inspSection(t("Run report"), kv([[t("Issued"), fmtTime(q.report_summary.time)], [t("Report"), q.report_summary.subject || "–"]]), textBlock("json", t("Run report"), JSON.stringify(q.report_summary.data, null, 2))) : null) })) });
     put(col, list.node);
     const wanted = query().get("item");
     if (wanted) list.select(wanted);
@@ -2623,7 +2640,7 @@ async function openRecord(row) {
     inspSection(t("Signatures"), (r.sig || []).map((s) => kv([[t("Writer key"), h("code", { text: s.key })]])),
       sig ? kv([[t("Detached"), h("span", {}, stWord(sig.status), ` ${sig.meaning ? t(sig.meaning) : "–"} · ${sig.signer || "–"}`)],
         sig.detail ? [t("Check"), msgOf(sig, "detail")] : null, [t("Key"), h("code", { text: sig.key || "–" })]]) : null),
-    inspSection(t("Stored record (text)"), h("pre", { class: "json", text: JSON.stringify(r, null, 2) })),
+    inspSection(t("Stored record (text)"), textBlock("json", t("Stored record (text)"), JSON.stringify(r, null, 2))),
   );
 }
 
@@ -2681,7 +2698,7 @@ function quarantineParts(c, { full, open, onDone, bare }) {
   const content = h("div");
   const unseen = c.unseen_pages || [];
   if (c.content) {
-    const pre = h("pre", { class: "text", tabindex: "0", "aria-label": t("Case content, untrusted") });
+    const pre = h("pre", { class: "text", tabindex: "0", role: "region", "aria-label": t("Case content, untrusted") });
     for (const w of c.content.windows) {
       if (w.cut_before) put(pre, h("span", { class: "muted", text: "… " }));
       for (const piece of w.pieces) put(pre, piece.mark ? h("mark", { title: piece.mark.split("; ").map(detectorReason).join("; "), text: piece.text }) : document.createTextNode(vis(piece.text)));
@@ -2813,7 +2830,7 @@ function actionParts(a, signers, { onDone, bare }) {
     spec: inspSection(t("What will run (text)"),
       a.spec_ok ? null : h("p", { class: "flag", role: "alert", text: `${t("Not decidable here:")} ${msgOf(a, "spec_error")}` }),
       vis(specText) !== specText ? h("p", { class: "flag", text: t("The specification contains hidden characters, shown as <U+XXXX>. Check exactly what will run.") }) : null,
-      h("pre", { class: "json", text: specText })),
+      textBlock("json", t("What will run (text)"), specText)),
     decision: open ? decisionPanel({ bare,
       actions: [{ id: "approve", label: t("Approve"), icon: "check", meaning: "approved", button: t("Sign and approve"),
         signs: t("your approval of action {id}, version {version}", { id: a.id, version: a.version }),
@@ -2978,7 +2995,7 @@ function settingsPlate(label, ...rows) { return h("ul", { class: "plate settings
 // An on/off switch: a latch with its LED and the word On or Off. onChange(on) returns the new state (or throws).
 function onOff({ on, enabled = true, labelledBy, onChange }) {
   const key = h("button", { class: "latch", type: "button", role: "switch", "aria-labelledby": labelledBy, disabled: !enabled });
-  const draw = (value) => { key.setAttribute("aria-checked", String(value)); put(clear(key), h("span", { class: `led ${value ? "lit" : "off"}` }), h("span", { text: value ? t("On") : t("Off") })); };
+  const draw = (value) => { key.setAttribute("aria-checked", String(value)); put(clear(key), h("span", { class: `led ${value ? "lit" : "off"}` }), h("span", { "aria-hidden": "true", text: value ? t("On") : t("Off") })); };
   draw(!!on);
   key.addEventListener("click", async () => {
     const want = key.getAttribute("aria-checked") !== "true";
@@ -3142,7 +3159,10 @@ function appearancePart() {
   const radios = segKeys(t("Language"), [["en", "English"], ["de", "Deutsch"]], LANG, (value) => setLang(value));
   return h("section", { class: "group", id: "appearance" }, h("h2", { class: "legend", text: t("Appearance and language") }), settingsPlate(t("Appearance and language"),
     settingRow({ label: t("Language"), effect: t("Labels change at once. Records and the tools' own messages keep the words they were written in."), more: radios }),
-    settingRow({ label: t("Colouring"), effect: t("Auto follows your system: Studio grey by day, Night shift by night."), more: themeKeys(() => route()) })));
+    settingRow({ label: t("Colouring"), effect: t("Auto follows your system: Studio grey by day, Night shift by night."), more: themeKeys(() => route()) }),
+    settingRow({ label: t("Text size"), effect: t("Makes every text in this window larger. Kept in this window on this computer."),
+      more: segKeys(t("Text size"), [["100", t("Normal")], ["150", "150 %"], ["200", "200 %"]], window.aqtText ? window.aqtText.get() : "100",
+        (value) => { window.aqtText?.set(value); route(); }) })));
 }
 // The colourings as small device previews (More and Settings).
 function themeKeys(after) {
@@ -3478,7 +3498,7 @@ function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnecte
         todo && item.backup ? h("p", { class: "small muted", text: t("The file exists: AQT saves a backup copy first.") }) : null,
         todo && (item.file || item.preview) ? h("details", { class: "fr-added" }, h("summary", { text: t("Show what is added") }),
           item.file ? h("p", { class: "small muted break" }, `${t("File:")} `, h("code", { text: item.file })) : null,
-          item.preview ? h("pre", { class: "json", text: item.preview }) : null) : null));
+          item.preview ? textBlock("json", t("Preview"), item.preview) : null) : null));
   });
   const result = h("div", { "aria-live": "polite" });
   const nothing = data.connected && !Object.keys(boxes).length;
@@ -3699,7 +3719,7 @@ async function renderWelcome(main) {
   const step = setupStep();
   if (W.step !== step) { W.step = step; W.sub = ""; }
   const readOnly = !S.mode || !S.mode.decisions;
-  const body = h("div", { class: "col fr", "aria-labelledby": "step-title" });
+  const body = h("section", { class: "col fr", "aria-labelledby": "step-title" });
   put(clear(main), body);
   const draw = (focus = true) => {
     W.reached = W.step;
@@ -4589,7 +4609,7 @@ function observedScreen(s, o) {
     lamps.length ? h("ul", { class: "act-lamps", "aria-label": t("What AQT recorded") }, lamps) : null,
     limitsList(o),
     h("p", { class: "act-not-shown" }, rest.length ? [h("strong", { text: `${head}:` }), ` ${rest.join(": ")}`] : head),
-    o.notShownMore ? headed("act-not-shown more", t(o.notShownMore)) : null,
+    o.notShownMore ? headed("act-not-shown act-not-shown-more", t(o.notShownMore)) : null,
     next);
 }
 // The amber lines: what each incomplete source misses, each socket an outside program opened where the agent could
@@ -5221,7 +5241,7 @@ async function renderHelp(main) {
     pageGroup(t("Practice"), todo([practice, t("AQT holds back a sample page. Decide it as you would a real one; it is recorded with a practice label and never counts as a real problem.")]),
       can ? null : readOnlyLine(t("Read-only: open AQT yourself to practise.")), out),
     pageGroup(t("Keys"), h("dl", { class: "glossary keys-list" }, keys.map(([key, words]) => [h("dt", {}, h("kbd", { text: key })), h("dd", { text: words })])),
-      h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("No key ever decides: every decision needs a click and your passphrase.") }))),
+      h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Enter never decides. A decision needs your passphrase and the Sign key: a click, or Space after you moved to it with Tab.") }))),
     pageGroup(t("Words used here"), glossaryList()),
     pageGroup(t("In a terminal"), h("p", { class: "conseq", text: t("Everything the app does, the aqt command does too, for agents, scripts and anyone who likes the terminal. Both write to the same audit trail.") }),
       pageDetails(commandSection(S.setup)))));
