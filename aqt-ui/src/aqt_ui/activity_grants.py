@@ -76,9 +76,12 @@ def _grant_refusal(path: Path, home: Path, *, harness: str | None = None) -> str
         return "contains_secrets"
     trail = load_config()
     protected = [*(Path(p) for p in (*SYSTEM_FOLDERS, *SYSTEM_LINKS, "/dev", "/proc", "/sys", "/run")),
-                 state_dir(), platform.config_dir(), trail.state.absolute(), trail.socket_path.absolute()]
+                 state_dir(), platform.config_dir(), trail.state.absolute()]
+    # A Windows pipe is outside the filesystem. Resolving it can open an instance on the live writer.
+    if not platform.is_pipe(trail.socket_path):
+        protected.append(trail.socket_path.absolute())
     sink, _, location = os.environ.get("AQT_SINK", "").partition(":")
-    if location and sink in ("file", "unix"):
+    if location and sink in ("file", "unix") and not platform.is_pipe(location):
         protected.append(Path(location).expanduser().absolute())
     for name in ("AQT_QUARANTINE_STATE", "AQT_QUARANTINE_CONFIG", "AQT_SIGNERS"):
         if location := os.environ.get(name):
