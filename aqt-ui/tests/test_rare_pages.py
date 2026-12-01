@@ -23,7 +23,8 @@ def test_disconnect_a_project_keeps_the_rest_of_ui_toml(env, ui_factory):
     one.mkdir()
     toml = env / "config/aqt/ui.toml"
     toml.parent.mkdir(parents=True)
-    toml.write_text(f'# my settings\nreview_due_days = 9\n[changes]\nprojects = ["{one}", "{two}"]   # two is gone\n')
+    # TOML literal strings: Windows paths have backslashes.
+    toml.write_text(f"# my settings\nreview_due_days = 9\n[changes]\nprojects = ['{one}', '{two}']   # two is gone\n")
     for client in refusing_clients(ui_factory):
         assert client.post("/api/projects/disconnect", {"project": str(one)})[0] == 403
     client = ui_factory()
