@@ -22,6 +22,7 @@ HARNESS = r"""
 import errno
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -87,11 +88,12 @@ try:
     refuse_direct(socket.AF_INET, socket.SOCK_STREAM, ("1.1.1.1", 443))
     refuse_direct(socket.AF_INET, socket.SOCK_STREAM, ("1.1.1.1", recorder_port))
     refuse_direct(socket.AF_INET, socket.SOCK_DGRAM, ("1.1.1.1", 53))
+    refuse_direct(socket.AF_INET, socket.SOCK_DGRAM, ("127.0.0.1", recorder_port))
     refuse_direct(socket.AF_INET6, socket.SOCK_STREAM, ("::1", recorder_port))
 finally:
     os.environ.update(proxies)
 refuse(lambda: connect(socket.AF_UNIX, test["outside_socket"]))
-refuse(lambda: os.kill(os.getppid(), 0))
+refuse(lambda: os.kill(os.getppid(), signal.SIGSTOP))
 
 for command in (["/usr/bin/open", "-a", "Calculator"],
                 ["/usr/bin/osascript", "-e", "return 1"],
