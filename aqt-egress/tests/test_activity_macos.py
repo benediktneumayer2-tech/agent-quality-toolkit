@@ -31,9 +31,10 @@ test = json.loads(Path("fixture.json").read_text())
 tmp = Path(os.environ["TMPDIR"])
 assert Path.home() == Path(test["home"])
 assert tmp.is_dir() and tmp != Path(test["shared_tmp"])
-for name in ("PYTHONHOME", "PYTHONPATH", "_PYI_APPLICATION_HOME_DIR", "GTK_THEME",
-             "GI_TYPELIB_PATH", "DYLD_LIBRARY_PATH"):
-    assert name not in os.environ, name
+for name, value in os.environ.items():
+    assert name not in ("PYTHONHOME", "PYTHONPATH", "GTK_THEME", "GI_TYPELIB_PATH"), name
+    assert not name.startswith(("_PYI_", "DYLD_")), name
+    assert ".app/Contents/" not in value, name
 
 
 def refuse(action):
@@ -51,12 +52,31 @@ def connect(family, address):
         sock.connect(address)
 
 
+def refuse_direct(family, kind, address):
+    with socket.socket(family, kind) as sock:
+        sock.settimeout(1)
+        start = time.monotonic()
+        try:
+            sock.connect(address)
+        except OSError as error:
+            assert (error.errno, error.strerror) == (errno.EPERM, os.strerror(errno.EPERM)), error
+            assert time.monotonic() - start < 0.5
+        else:
+            raise AssertionError("the box allowed a direct connection")
+
+
 refuse(lambda: (Path.home() / "outside-grant").write_text("outside"))
-refuse(lambda: (Path.home() / ".ssh" / "test-key").read_text())
-refuse(lambda: connect(socket.AF_INET, ("192.0.2.1", 443)))
+refuse(lambda: (Path.home() / ".ssh" / "known_hosts").read_text())
 refuse(lambda: connect(socket.AF_INET, ("127.0.0.1", test["outside_port"])))
 recorder_port = int(os.environ["HTTPS_PROXY"].rsplit(":", 1)[1])
-refuse(lambda: connect(socket.AF_INET6, ("::1", recorder_port)))
+proxies = {name: os.environ.pop(name) for name in list(os.environ) if name.lower().endswith("_proxy")}
+try:
+    refuse_direct(socket.AF_INET, socket.SOCK_STREAM, ("1.1.1.1", 443))
+    refuse_direct(socket.AF_INET, socket.SOCK_STREAM, ("1.1.1.1", recorder_port))
+    refuse_direct(socket.AF_INET, socket.SOCK_DGRAM, ("1.1.1.1", 53))
+    refuse_direct(socket.AF_INET6, socket.SOCK_STREAM, ("::1", recorder_port))
+finally:
+    os.environ.update(proxies)
 refuse(lambda: connect(socket.AF_UNIX, test["outside_socket"]))
 refuse(lambda: os.kill(os.getppid(), 0))
 
@@ -82,22 +102,36 @@ Path("notes.txt").write_text("observed file\n")
 hook = {"hook_event_name": "PostToolUse", "session_id": "stand-in", "cwd": os.getcwd(),
         "tool_name": "Bash", "tool_use_id": "scripted-tool", "tool_input": {"command": "echo probe"}}
 subprocess.run(["aqt-trail", "hook", "claude-code"], input=json.dumps(hook), text=True, check=True, timeout=20)
-if not Path("crash").exists():
+crash = Path("crash").exists()
+fallback = Path("fallback").exists()
+if not crash:
     subprocess.run(["/usr/bin/curl", "--fail", "--silent", "--show-error", "--limit-rate", "160", "--max-time", "25",
                     "--output", "example.html", "https://example.com/"], check=True)
 
-# The grandchild lives in a new POSIX session with an empty environment.
+# The usual detached job clears its environment. In tree mode it keeps the session marker.
 if (child := os.fork()) == 0:
     os.setsid()
     if os.fork() == 0:
         Path("detached.pid").write_text(str(os.getpid()))
-        os.execve("/bin/sleep", ["sleep", "300"], {})
+        marker = {"AQT_AGENT_SESSION": os.environ["AQT_AGENT_SESSION"]} if fallback else {}
+        os.execve("/bin/sleep", ["sleep", "300"], marker)
     os._exit(0)
 os.waitpid(child, 0)
-subprocess.run(["/bin/sleep", "2"], check=True)
-for _ in range(200):
-    subprocess.run(["/usr/bin/true"], check=True)
-Path("ready.json").write_text(json.dumps({"temp": str(tmp), "pid": os.getpid()}))
+if fallback:
+    attached = subprocess.Popen(["/bin/sleep", "300"], env={})
+    Path("attached.pid").write_text(str(attached.pid))
+if not crash:
+    subprocess.run(["/bin/sleep", "2"], check=True)
+    for _ in range(200):
+        subprocess.run(["/usr/bin/true"], check=True)
+Path("ready.tmp").write_text(json.dumps({"temp": str(tmp), "pid": os.getpid()}))
+Path("ready.tmp").rename("ready.json")
+if not crash:
+    while not (duration := Path("duration.txt")).is_file():
+        time.sleep(0.02)
+    for _ in range(50):
+        subprocess.run(["/bin/sleep", duration.read_text()], check=True)
+    Path("sample-complete").touch()
 while not Path("finish").is_file():
     time.sleep(0.02)
 raise SystemExit(7)
@@ -119,7 +153,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
     project.mkdir()
     home = Path.home().resolve()
     (home / ".ssh").mkdir()
-    (home / ".ssh" / "test-key").write_text("synthetic\n")
+    (home / ".ssh" / "known_hosts").write_text("synthetic\n")
     harness = home / ".local" / "bin" / "claude"
     harness.parent.mkdir(parents=True)
     (project / "stand-in.py").write_text(HARNESS, encoding="utf-8")
@@ -145,6 +179,13 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             assert not set(poison).intersection(environ)
         environ["PYTHONPATH"] = str(ui_src)
         environ["GTK_THEME"] = "mock-bundle-theme"
+        if (project / "fallback").exists():
+            force_self_test_failure = (
+                "import runpy, sys; from aqt_ui.activity_macos_process import Members; "
+                "Members.self_test = lambda *_: False; sys.argv = sys.argv[1:]; "
+                "runpy.run_module(sys.argv[0], run_name='__main__')"
+            )
+            command = [command[0], "-c", force_self_test_failure, *command[2:]]
         with output.open("wb") as stream:
             launcher = subprocess.Popen(command, cwd=project, env=environ, start_new_session=True,
                                         stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
@@ -210,6 +251,14 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             sid = api("POST", "sessions", body=body)["id"]
             route = f"sessions/{sid}"
             info = until(ready, launcher=children[-1])
+            running = api("GET", route)
+            sample = running["programs_sample"]
+            assert running["membership"] == "sandbox"
+            assert sample["looks"] >= 2 and sample["max_gap_s"] > 0
+            duration = f'{sample["max_gap_s"] + 0.2:.6f}'
+            duration_path = project / "duration.txt"
+            duration_path.with_suffix(".tmp").write_text(duration)
+            duration_path.with_suffix(".tmp").rename(duration_path)
             members = own_processes(route, info)
             detached = int((project / "detached.pid").read_text())
             pids = members.snapshot()
@@ -224,6 +273,11 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             job = next(row for row in rows if row["pid"] == detached and row["exe"] == "/bin/sleep"
                        and row["ended"] is None)
             assert job["detached"] and not job["exit_known"]
+            until((project / "sample-complete").is_file, timeout=50 * float(duration) + 15, launcher=children[-1])
+            rows = programs(route)
+            assert len({row["pid"] for row in rows
+                        if row["exe"] == "/bin/sleep" and row["argv"][-1:] == [duration]}) == 50
+            shorts = len({row["pid"] for row in rows if row["exe"] == "/usr/bin/true"})
 
             assert serve(core, io.BytesIO(), io.BytesIO()) == 0
             core.recorder.close()
@@ -237,6 +291,10 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             session = api("GET", route)
             assert session["state"] == "ended" and session["observed"] == "partial"
             assert {key: session[key] for key in expected} == expected
+            final_sample = session["programs_sample"]
+            assert final_sample["looks"] > sample["looks"]
+            assert final_sample["max_gap_s"] >= sample["max_gap_s"]
+            print(f"macOS sample: {final_sample}, 50/50 at {duration}s, {shorts}/200 short programs")
             [harness_grant] = [row for row in session["grants"] if row["path"] == str(home / ".claude")]
             assert harness_grant["code"] == "harness_state_mac" and harness_grant["mode"] == "write"
             rows = programs(route)
@@ -262,33 +320,55 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             assert anchors[-1]["subject"]["sha256"] == digest
             for row in (journal[1], journal[max(journal)], *(anchor["data"] for anchor in anchors)):
                 assert {key: row[key] for key in expected} == expected
+                assert row["membership"] == "sandbox"
+            assert journal[max(journal)]["programs_sample"] == anchors[-1]["data"]["programs_sample"] == final_sample
             if out := os.environ.get("S6_MAC_EVIDENCE"):
                 paths = [(project, "<project>"), (home, "<home>"), (Path(info["temp"]).parent, "<session-runtime>"),
                          (env, "<test>"), (Path(sys.prefix), "<python>"), (Path(sys.base_prefix), "<base-python>"),
                          (ui_src.parents[2], "<checkout>")]
-                redacted = log.events.read_text(encoding="utf-8")
+                lines = []
+                for line in log.events.read_text(encoding="utf-8").splitlines():
+                    row = json.loads(line)
+                    fields = row.get("fields", row)
+                    if "host" in fields:
+                        fields["host"] = "<test-host>"
+                    if fields.get("path") == "example.html" and fields.get("diff"):
+                        fields["diff"] = "<downloaded example>"
+                    lines.append(json.dumps(row, separators=(",", ":")).replace("example.com", "<test-host>"))
+                redacted = "\n".join(lines) + "\n"
                 for path, replacement in sorted(paths, key=lambda pair: -len(str(pair[0]))):
                     redacted = redacted.replace(str(path), replacement).replace(str(path.resolve()), replacement)
                 Path(out).write_text(redacted, encoding="utf-8")
 
-            for name in ("finish", "ready.json", "detached.pid"):
-                (project / name).unlink()
             (project / "crash").touch()
-            crashed_sid = api("POST", "sessions", body=body)["id"]
-            route = "sessions/" + crashed_sid
-            info = until(ready, launcher=children[-1])
-            members = own_processes(route, info)
-            pids = members.snapshot()
-            assert {info["pid"], int((project / "detached.pid").read_text())} <= pids.keys()
-            start = time.monotonic()
-            children[-1].kill()
-            children[-1].wait(1)
-            assert_reaped(members, pids, start)
-            # The cleanup process still owns the journal lock while it removes scratch files.
-            crashed_log = activity.SessionLog(activity.folder() / crashed_sid)
-            until(lambda: not crashed_log.launcher_alive(), timeout=5)
-            core.activity.recover()
-            assert api("GET", route)["state"] == "lost"
+            for membership in ("sandbox", "tree"):
+                for name in ("finish", "ready.json", "detached.pid"):
+                    (project / name).unlink(missing_ok=True)
+                if membership == "tree":
+                    (project / "fallback").touch()
+                crashed_sid = api("POST", "sessions", body=body)["id"]
+                route = "sessions/" + crashed_sid
+                info = until(ready, launcher=children[-1])
+                assert api("GET", route)["membership"] == membership
+                members = own_processes(route, info)
+                expected_pids = {info["pid"], int((project / "detached.pid").read_text())}
+                if membership == "tree":
+                    expected_pids.add(int((project / "attached.pid").read_text()))
+                until(lambda: expected_pids <= {row["pid"] for row in programs(route)}, launcher=children[-1])
+                pids = members.snapshot()
+                assert expected_pids <= pids.keys()
+                start = time.monotonic()
+                children[-1].kill()
+                children[-1].wait(1)
+                assert_reaped(members, pids, start)
+                # The cleanup process still owns the journal lock while it removes scratch files.
+                crashed_log = activity.SessionLog(activity.folder() / crashed_sid)
+                until(lambda: not crashed_log.launcher_alive(), timeout=5)
+                core.activity.recover()
+                assert api("GET", route)["state"] == "lost"
+                journal, _ = crashed_log.read()
+                finish = journal[max(journal)]
+                assert finish["membership"] == membership and finish["programs_sample"]["looks"] >= 2
         finally:
             for child in children:
                 if child.poll() is None:

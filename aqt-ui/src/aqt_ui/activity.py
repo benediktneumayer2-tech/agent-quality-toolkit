@@ -118,7 +118,8 @@ def _write_private(path: Path, data: bytes) -> None:
 
 
 def _observation_fields(session: dict) -> dict:
-    fields = {key: session[key] for key in ("platform", "contained", "coverage", "watched", "services")
+    fields = {key: session[key] for key in ("platform", "contained", "coverage", "watched", "services",
+                                            "programs_sample", "membership")
               if key in session} if "platform" in session else {}
     if "process_total" in session.get("counts", {}):
         fields["counts"] = {"process_total": session["counts"]["process_total"]}
