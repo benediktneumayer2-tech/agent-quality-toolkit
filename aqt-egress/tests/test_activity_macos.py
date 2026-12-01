@@ -24,6 +24,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -113,8 +114,11 @@ if (child := os.fork()) == 0:
     os.setsid()
     if os.fork() == 0:
         Path("detached.pid").write_text(str(os.getpid()))
-        marker = {"AQT_AGENT_SESSION": os.environ["AQT_AGENT_SESSION"]} if fallback else {}
-        os.execve("/bin/sleep", ["sleep", "300"], marker)
+        if fallback:
+            # Use the stand-in interpreter so macOS exposes the test process's environment.
+            os.execve(sys.executable, [sys.executable, "-S", "-c", "import time; time.sleep(45)"],
+                      {"AQT_AGENT_SESSION": os.environ["AQT_AGENT_SESSION"]})
+        os.execve("/bin/sleep", ["sleep", "300"], {})
     os._exit(0)
 os.waitpid(child, 0)
 if fallback:
