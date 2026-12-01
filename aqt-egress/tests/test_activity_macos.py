@@ -321,7 +321,10 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             for row in (journal[1], journal[max(journal)], *(anchor["data"] for anchor in anchors)):
                 assert {key: row[key] for key in expected} == expected
                 assert row["membership"] == "sandbox"
-            assert journal[max(journal)]["programs_sample"] == anchors[-1]["data"]["programs_sample"] == final_sample
+            assert journal[max(journal)]["programs_sample"] == final_sample
+            assert anchors[-1]["data"]["programs_sample"] == {
+                **final_sample, "max_gap_s": str(final_sample["max_gap_s"]),
+            }
             if out := os.environ.get("S6_MAC_EVIDENCE"):
                 paths = [(project, "<project>"), (home, "<home>"), (Path(info["temp"]).parent, "<session-runtime>"),
                          (env, "<test>"), (Path(sys.prefix), "<python>"), (Path(sys.base_prefix), "<base-python>"),

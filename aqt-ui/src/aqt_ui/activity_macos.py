@@ -167,7 +167,8 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, read_only_ma
     proxy = f"http://127.0.0.1:{port}"
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         env[key] = env[key.lower()] = proxy
-    env.update(HOME=str(home), TMPDIR=str(temp), SHELL="/bin/bash", PATH=str(hook_bin) + os.pathsep + _paths(mounts),
+    path = _paths(mounts, system_env().get("PATH", os.defpath))
+    env.update(HOME=str(home), TMPDIR=str(temp), SHELL="/bin/bash", PATH=str(hook_bin) + os.pathsep + path,
                XDG_CACHE_HOME=str(cache / "xdg"), npm_config_cache=str(cache / "npm"), UV_CACHE_DIR=str(cache / "uv"),
                CARGO_HOME=str(cache / "cargo"), UV_LINK_MODE="copy",
                AQT_ACTIVITY_HOOK_SOCKET=str(hook), AQT_AGENT_SESSION=log.directory.name,

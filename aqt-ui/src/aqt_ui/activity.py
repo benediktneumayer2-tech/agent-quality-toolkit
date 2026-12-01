@@ -280,7 +280,11 @@ class SessionLog:
 
     @staticmethod
     def platform_fields(session: dict) -> dict:
-        return _observation_fields(session)
+        fields = _observation_fields(session)
+        if sample := fields.get("programs_sample"):
+            # Canonical trail records require fractional numbers as strings.
+            fields["programs_sample"] = {**sample, "max_gap_s": str(sample["max_gap_s"])}
+        return fields
 
     def recover(self) -> None:
         if not self.header.is_file() or self.metadata()["state"] != "running":
