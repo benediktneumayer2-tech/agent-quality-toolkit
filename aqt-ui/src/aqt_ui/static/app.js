@@ -4355,8 +4355,9 @@ function connectedProjects() { return (S.projects || []).map((p) => (typeof p ==
 function rememberProject(root) { if (root && !connectedProjects().includes(root)) S.projects = [...(S.projects || []), root]; }
 function sessionListKey(sessions) { return JSON.stringify(sessions?.map((s) => [s.id, s.state, s.counts])); }
 
-// numbers in the reader's language ("2,4 s"), and the words of a [key, values] pair from activity.js
-function fmtNum(value) { return typeof value === "number" ? value.toLocaleString(LANG === "de" ? "de-DE" : "en-US", { maximumFractionDigits: 1 }) : value; }
+// numbers in the reader's language ("2,4 s", "0,05 s"), and the words of a [key, values] pair from activity.js (which
+// rounds its numbers itself: durations to tenths, the Mac watcher's gap up to hundredths)
+function fmtNum(value) { return typeof value === "number" ? value.toLocaleString(LANG === "de" ? "de-DE" : "en-US", { maximumFractionDigits: 2 }) : value; }
 function tv(key, vars) { return t(key, Object.fromEntries(Object.entries(vars || {}).map(([k, v]) => [k, fmtNum(v)]))); }
 function durationText(millis) { const words = durationWords(millis); return words ? tv(words[0], words[1]) : ""; }
 function clock(iso, millis) {
@@ -4700,7 +4701,8 @@ function observedScreen(s, o) {
       h("span", { text: o.until ? `${t(o.stamp)} · ${t("until {time}", { time: clock(o.until) })}` : t(o.stamp) }),
       h("span", { class: `led ${o.level === "full" ? "finished" : o.level === "partial" ? "warn" : "off"}` })),
     h("p", { class: "act-title", text: t(o.title) }),
-    o.what ? h("p", { class: "act-what-all", text: [tv(o.what, o.whatVars), o.whatFiles ? t(o.whatFiles) : null].filter(Boolean).join(" ") }) : null,
+    o.what ? h("p", { class: "act-what-all", text: [tv(o.what, o.whatVars), o.programsLine ? tv(o.programsLine[0], o.programsLine[1]) : null,
+      o.whatFiles ? t(o.whatFiles) : null].filter(Boolean).join(" ") }) : null,
     lamps.length ? h("ul", { class: "act-lamps", "aria-label": t("What AQT recorded") }, lamps) : null,
     limitsList(o),
     h("p", { class: "act-not-shown" }, rest.length ? [h("strong", { text: `${head}:` }), ` ${rest.join(": ")}`] : head),
@@ -4717,7 +4719,7 @@ function headed(cls, text) {
 function limitsList(o) {
   const lines = [...o.limits.map((x) => (Array.isArray(x) ? tv(x[0], x[1]) : t(x))),
     ...o.lateSockets.map((x) => t(AW.lateSocket, { path: x.path, time: x.since ? clock(x.since) : "–" })),
-    o.socketCheckOff ? t(AW.socketCheckOff) : null].filter(Boolean);
+    o.socketCheckOff ? t(AW.socketCheckOff) : null, o.membershipTree ? t(o.membershipTree) : null].filter(Boolean);
   return lines.length ? h("ul", { class: "act-limits" }, lines.map((x) => h("li", {}, icon("alert-triangle"), h("span", { text: x })))) : null;
 }
 // A grant in words: the names of what the box allowed (paths only under Details); a log before A2 has paths.
@@ -4759,7 +4761,7 @@ function watchedPart(s, o) {
 function detailsPart(s, o) {
   const lines = grantLines(s).filter((line) => line.items.some((item) => item.paths && item.paths.length));
   const notes = grantNotes(s).filter((note) => note.code !== "files_checked_every_n");
-  const how = [...o.how.map((x) => t(x)), o.filesChecked ? tv(o.filesChecked.words, o.filesChecked.vars) : null].filter(Boolean);
+  const how = [...o.how.map((x) => (Array.isArray(x) ? tv(x[0], x[1]) : t(x))), o.filesChecked ? tv(o.filesChecked.words, o.filesChecked.vars) : null].filter(Boolean);
   const body = h("div", { class: "case-details", id: "act-details", hidden: !ACT.details },
     h("section", { class: "detail-part" }, readings([
       [t("Session"), s.id, "mono"],
@@ -4964,7 +4966,7 @@ function toolNode(u) {
       h("ol", { class: "act-rows caused", "aria-label": t(AW.aqtSaw) }, u.caused.map(unitNode)))
       : w.saw ? h("p", { class: `act-saw-none ${w.saw.tone}` }, icon(w.saw.tone === "warn" ? "alert-triangle" : "eye-off"),
         h("span", { text: w.saw.words.map((x) => t(x)).join(" ") })) : null;
-    return h("li", { class: `act-row tool${u.unmatched ? " unmatched" : ""}${open ? " open" : ""}${saw ? "" : " alone"}` },
+    return h("li", { class: `act-row tool${w.flagged ? " unmatched" : ""}${open ? " open" : ""}${saw ? "" : " alone"}` },
       h("div", { class: "act-said-card" }, line, details), saw);
   });
 }

@@ -114,6 +114,7 @@ export function observedWords(session) {
   const limits = told && told.usual ? [] : lamps.filter((x) => x.coverage !== "all").map((x) => (told && told.limit[x.id]) || W[`${x.id}_${x.coverage}`]);
   if (told && told.mismatch && coverage.programs === "all") limits.unshift(told.limit.programs);
   const how = lamps.filter((x) => x.coverage !== "off").map((x) => W[`how_${x.id}_${platform}`] || W[`how_${x.id}`]);
+  if (told && told.looks && coverage.programs !== "off") how.splice(1, 0, told.looks);   // macOS: after the programs line
   return {
     level, lamps, limits, how, notShown: W.notShown, platform,
     notShownMore: told ? told.notShown : null, boxTitle: told ? told.boxTitle : W.boxAllowed, contained: !told || told.contained,
@@ -127,6 +128,10 @@ export function observedWords(session) {
     title: level === "none" ? (startedByAqt(session) ? W.titleNoneAqt : W.titleNone)
       : told ? W.titleFull : { full: W.titleFull, partial: W.titlePartial }[level],
     what: told && told.usual ? told.what : level === "full" ? W.whatFull : level === "partial" ? W.whatPartial : W.whatNone,
+    // macOS: the programs line closes the paragraph (when it is not among the limits); [key, vars] or null
+    programsLine: told && told.usual ? told.programs || null : null,
+    // macOS: the session's programs were found by their parent process (the sandbox self-test failed): an amber line
+    membershipTree: level !== "none" && !!(told && told.tree) ? W.macTree : null,
     whatFiles: level !== "none" && coverage.files === "all" && !(told && told.usual) ? W.whatFiles : null,
     network: level !== "none" && coverage.connections === "all" && !told ? W.network : null,
     filesNote: level !== "none" && coverage.files !== "off" ? W.filesNote : null,
@@ -370,7 +375,9 @@ Object.assign(WORDS, {
   line_read: "Read", line_network: "Network", line_hidden: "Hidden",
   g_project: "the project folder", g_worktree_git: "this worktree's Git data in {repo}",
   g_harness_state: "{agent}'s own settings, login and history",
-  g_harness_state_mac: "{agent}'s own settings and history (its login stays in the keychain, which the box hides)",
+  g_harness_state_mac: "{agent}'s own settings and history",
+  // macOS: the box hides the keychain; where the login really is AQT does not check, so the words claim no more
+  g_keychain_mac: "the macOS keychain, where Claude Code normally keeps its login",
   g_aqt_cache: "a download cache that only observed sessions use",
   g_box_home_tmp: "a private temporary folder and home folder",
   g_system: "the system and its installed programs", g_harness_program: "{agent}", g_aqt_parts: "AQT's recorder parts",
@@ -601,12 +608,15 @@ export function toolWords(unit, session) {
   if (!none && !unit.count) {
     const coverage = coverageOf(session);
     const kind = PROGRAM_TOOLS.has(tool.tool) ? "programs" : FILE_TOOLS.has(tool.tool) ? "files" : null;
-    if (unit.unmatched) {
+    // macOS samples programs: a command with no program seen is expected there, not a finding (never the amber flag)
+    if (kind === "programs" && platformOf(session) === "macos" && coverage.programs !== "all") saw = { tone: "quiet", words: [W.macNoProgram] };
+    else if (unit.unmatched) {
       saw = { tone: "warn", words: [kind === "programs" ? W.unmatchedProgram : kind === "files" ? W.unmatchedFile : W.unmatchedOther] };
       if (kind && coverage[kind] !== "all") saw.words.push(W.unmatchedSampled);
     } else saw = { tone: "quiet", words: [READ_TOOLS.has(tool.tool) ? W.nothingRead : W.nothingLinked] };
   }
-  return { name: unit.tool ? toolName(tool.tool) : null, summary: tool.summary || "", result, saw, pending: !unit.tool };
+  return { name: unit.tool ? toolName(tool.tool) : null, summary: tool.summary || "", result, saw, pending: !unit.tool,
+    flagged: !!saw && saw.tone === "warn" };
 }
 
 // Files that Git or the agent will run or obey later, the newest row of each, oldest first: pinned on top.
@@ -631,7 +641,7 @@ export const GRANT_LINES = [["write", W.line_write, "pencil"], ["write_kept", W.
   ["hidden", W.line_hidden, "lock"]];
 const LINE_OF_CODE = { aqt_cache: "write_kept", box_home_tmp: "write_temp" };
 const LINE_OF_MODE = { write: "write", write_temp: "write_temp", read: "read", network: "network", hidden: "hidden" };
-const GRANT_ORDER = ["project", "worktree_git", "harness_state", "aqt_cache", "box_home_tmp", "system", "harness_program", "aqt_parts",
+const GRANT_ORDER = ["project", "worktree_git", "harness_state", "harness_state_mac", "aqt_cache", "box_home_tmp", "system", "harness_program", "aqt_parts",
   "dev_tools", "allowed_folder", "web_via_recorder", "everything_else"];
 const DEV_TOOL_NAMES = [[/(^|\/)\.local\/share\/uv(\/|$)/, "uv"], [/(^|\/)\.nvm(\/|$)/, "Node (nvm)"], [/(^|\/)\.(cargo|rustup)(\/|$)/, "Rust"],
   [/(^|\/)\.local\/bin(\/|$)/, W.devLocalBin]];
@@ -675,12 +685,14 @@ export function grantLines(session) {
     const rank = (item) => { const at = GRANT_ORDER.indexOf(item.code); return at < 0 ? GRANT_ORDER.length : at; };
     for (const items of lines.values()) items.sort((a, b) => rank(a) - rank(b));
   }
-  // macOS: the box reaches only AQT's recorder, and servers on the Mac are closed too; said even when no row says it
+  // macOS: the box reaches only AQT's recorder, and servers on the Mac are closed too; it hides the keychain. Both
+  // are said even when no row says them.
   if (platformOf(session) === "macos") {
     const network = lines.get("network");
     const web = network.find((item) => item.code === "web_via_recorder");
     if (web) web.words = W.g_web_via_recorder_macos;
     else network.unshift({ code: "web_via_recorder", words: W.g_web_via_recorder_macos, vars: { agent }, byUser: false, paths: [], text: null, mode: "network" });
+    lines.get("hidden").unshift({ code: "keychain_mac", words: W.g_keychain_mac, vars: { agent }, byUser: false, paths: [], text: null, mode: "hidden" });
   }
   return GRANT_LINES.map(([id, label, glyph]) => ({ id, label, glyph, items: lines.get(id) })).filter((line) => line.items.length);
 }
@@ -699,7 +711,7 @@ export function grantRefusalWords(code) { return code && Object.hasOwn(W, `r_${c
 Object.assign(WORDS, {
   d_worktree_git: "the worktree's Git data, when the project is a worktree",
   d_harness_state: "the agent's own settings, login and history",
-  d_harness_state_mac: "the agent's own settings and history (its login stays in the keychain, which the box hides)",
+  d_harness_state_mac: "the agent's own settings and history",
   d_harness_program: "the agent's program",
   d_dev_tools: "your developer tools (uv, Node, Rust) where you have them",
   d_allowed: "folders you allow per project",
@@ -748,9 +760,15 @@ Object.assign(WORDS, {
   byAqtUnboxed: "Recorded by AQT, not written by the agent.",
   // macOS
   macWhat: "The session ran in a closed box. Shown: every connection that left the box, and every file that differs from the start in the folders the agent could write to. Programs are shown as AQT saw them running; one that ran only for an instant can be missing.",
+  // with the watcher's measured gap (programs_sample): the same paragraph, its last sentence replaced by the programs line
+  macWhatBox: "The session ran in a closed box. Shown: every connection that left the box, and every file that differs from the start in the folders the agent could write to.",
+  macPrograms: "Programs are sampled: every program that ran longer than {gap} s is shown. A shorter one is shown only if AQT happened to look while it ran, so quick commands are often missing. What a missed program changed or connected to is still shown.",
+  macLooks: "AQT looked {n} times. The longest time between two looks was {gap} s.",
+  macTree: "AQT found the session's programs by their parent process this time, so a program that detached itself can be missed and left running.",
+  macNoProgram: "no program seen; quick commands are often missed on this Mac",
   macNotShown: "Also not shown: exit codes of programs, and what macOS system services did at its request.",
   g_web_via_recorder_macos: "web connections through AQT's recorder. Everything else is closed, including SSH and servers on this Mac.",
-  how_programs_macos: "Programs: AQT looks at the session's running programs from outside the box; one that runs only for an instant can be missing.",
+  how_programs_macos: "Programs: AQT looks again and again at the session's running programs from outside the box; quick commands are often missing.",
   servicesTitle: "System services the box allowed",
   servicesNote: "Programs in the box could ask these macOS services for help. What a service did at their request is not shown.",
   exitUnknown: "exit code not available", exitsUnknown: "exit codes not available", someExitsUnknown: "{n} without an exit code",
@@ -784,8 +802,24 @@ export function watchedFolders(session) {
   });
 }
 
-// What the platform observes: { usual, what, vars, limit, notShown, boxTitle, contained, watched, services }, or
-// null on Linux (and for a session AQT did not observe). usual: every source is as the platform promises.
+// macOS: the longest time between two of the watcher's looks, in seconds, rounded up so that "every program that ran
+// longer than B s is shown" stays true: 0.05, 0.35, 1.2, 12. null without a usable value.
+export function gapSeconds(value) {
+  const b = Number(value);
+  if (value === null || value === undefined || !Number.isFinite(b) || b <= 0) return null;
+  const step = b < 1 ? 100 : b < 10 ? 10 : 1;
+  return Math.ceil(b * step - 1e-9) / step;
+}
+// programs_sample (macOS): { looks, gap } (looks null when not given), or null when the core sent no usable gap.
+export function programsSample(session) {
+  const given = session && session.programs_sample;
+  const gap = given && typeof given === "object" ? gapSeconds(given.max_gap_s) : null;
+  if (gap === null) return null;
+  return { looks: Number.isFinite(given.looks) && given.looks >= 0 ? given.looks : null, gap };
+}
+
+// What the platform observes: { usual, what, vars, programs, looks, tree, limit, notShown, boxTitle, contained, watched,
+// services }, or null on Linux (and for a session AQT did not observe). usual: every source is as the platform promises.
 function platformWords(session, level, coverage) {
   const platform = platformOf(session);
   if (platform === "linux" || level === "none") return null;
@@ -793,7 +827,12 @@ function platformWords(session, level, coverage) {
   const usual = level === "partial" && Object.keys(expected).every((id) => coverage[id] === expected[id]);
   if (platform === "macos") {
     const services = Array.isArray(session.services) ? session.services.filter(Boolean).map(String) : [];
-    return { usual, what: W.macWhat, vars: {}, limit: {}, notShown: W.macNotShown, boxTitle: W.boxAllowed, contained: true, watched: [], services };
+    // the programs line needs the measured gap; without it the paragraph keeps its old last sentence
+    const sample = programsSample(session);
+    const programs = sample ? [W.macPrograms, { gap: sample.gap }] : null;
+    return { usual, what: sample ? W.macWhatBox : W.macWhat, vars: {}, programs, limit: programs && coverage.programs === "sampled" ? { programs } : {},
+      looks: sample && sample.looks !== null ? [W.macLooks, { n: sample.looks, gap: sample.gap }] : null,
+      tree: session.membership === "tree", notShown: W.macNotShown, boxTitle: W.boxAllowed, contained: true, watched: [], services };
   }
   const counts = session.counts || {};
   const total = Number.isFinite(counts.process_total) ? counts.process_total : null;
@@ -831,6 +870,7 @@ export function defaultGrants(platform) {
   if (platform === "macos") {
     return DEFAULT_GRANTS.map((line) => (line[0] === "network" ? [...line.slice(0, 3), [W.g_web_via_recorder_macos]]
       : line[0] === "write" ? [...line.slice(0, 3), line[3].map((words) => (words === W.d_harness_state ? W.d_harness_state_mac : words))]
+      : line[0] === "hidden" ? [...line.slice(0, 3), [W.g_keychain_mac, ...line[3]]]
       : line));
   }
   return DEFAULT_GRANTS;
