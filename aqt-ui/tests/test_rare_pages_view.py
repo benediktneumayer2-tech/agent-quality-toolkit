@@ -139,3 +139,25 @@ def test_no_command_path_or_config_name_outside_details(app_module, path):
         found = [word for word in page["words"] if COMMAND.search(word)]
         assert not found, (path, lang, found)
         assert not page["unexpected"], page["unexpected"]
+
+
+def test_a_change_with_a_reason_no_record_clears_asks_to_undo_the_edit(app_module):
+    """A weakened test (or an edit of the project settings): no record clears it, so block 4 says the way out is undoing
+    the edit and offers the request for the agent before Check again; nothing offers to accept it."""
+    plan = {**PLAN, "decision": "MANUAL_VERIFY_REQUIRED", "evaluated_at": TIME, "receipts": [], "review_records": [], "release": {},
+            "reasons": [{"code": "anti_gaming_warning", "text": "A test or check was weakened in this change", "detail": "skip_marker: tests/test_total.py"}]}
+    steps = [{"id": step, "state": "done" if step in ("plan", "checks", "review") else "person" if step == "gate" else "open",
+              "current": step == "gate", "codes": ["anti_gaming_warning"] if step == "gate" else []} for step in ("plan", "checks", "review", "gate", "release")]
+    responses = {**RESPONSES, "/api/change/0/s01": {"root": PROJECT["root"], "project": 0, "signers": SIGNERS, "installed": {"aqt-signoff": True},
+                                                    "release_policy": {"min_signatures": 1, "roles": [], "distinct_from_author": False},
+                                                    "steps": steps, "plan": plan}}
+    for lang, said, keys in (("en", "The change weakens a test or check. No record clears that: the way out is to undo the edit.",
+                              ["Copy for the agent", "Check again"]),
+                             ("de", "Die Änderung schwächt einen Test oder eine Prüfung ab. Kein Eintrag hebt das auf: Der Ausweg ist, die Bearbeitung rückgängig zu machen.",
+                              ["Für den Agenten kopieren", "Erneut prüfen"])):
+        words = render(app_module, "/change/0/s01", lang, responses=responses)["words"]
+        at = words.index(said)
+        copy = words.index(keys[0], at)
+        assert words.index(keys[1], copy) > copy
+        assert not [word for word in words if COMMAND.search(word)]
+        assert not any("accept" in word.lower() or "akzept" in word.lower() for word in words)

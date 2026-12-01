@@ -1,7 +1,10 @@
 """The Activity view on macOS and Windows (s6 contract): the header says what each platform observes and never more,
 "Fully observed" needs all three sources complete (so never without a box), "limited" has its lamp and words, Mac
 program rows without an exit code say so instead of "all exit 0", Windows direct connections are rows of their own,
-and Codex and Observe every start stay on Linux. The page parts are rendered by the real router in Node, in English
+and Codex and Observe every start stay on Linux. After CP-E (s6 contract addendum): the Mac programs line names the
+longest gap between two of the watcher's looks (Details: how often it looked), a Mac command with no program seen is not
+a finding, the Mac box lists Claude Code's settings and history and hides the keychain (no claim where the login is),
+and a session whose programs were found by the process tree says so. The page parts are rendered by the real router in Node, in English
 and German."""
 
 import json
@@ -20,6 +23,15 @@ NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(not NODE, reason="node is not installed")
 NOW = datetime(2026, 12, 1, 14, 30, tzinfo=timezone.utc)
 LEAD = "Observed by AQT, not reported by the agent."
+MAC_PROGRAMS = ("Programs are sampled: every program that ran longer than {gap} s is shown. A shorter one is shown only if AQT happened "
+                "to look while it ran, so quick commands are often missing. What a missed program changed or connected to is still shown.")
+MAC_BOX = ("The session ran in a closed box. Shown: every connection that left the box, and every file that differs from the start in "
+           "the folders the agent could write to.")
+MAC_OLD = MAC_BOX + " Programs are shown as AQT saw them running; one that ran only for an instant can be missing."
+MAC_TREE = ("AQT found the session's programs by their parent process this time, so a program that detached itself can be missed and "
+            "left running.")
+MAC_NO_PROGRAM = "no program seen; quick commands are often missed on this Mac"
+KEYCHAIN = "the macOS keychain, where Claude Code normally keeps its login"
 
 
 def act(script: str, value=None):
@@ -46,13 +58,14 @@ def test_macos_is_partly_observed_with_its_own_paragraph_and_network_line():
     assert w["limits"] == [] and w["whatFiles"] is None              # the paragraph says it once
     assert w["notShownMore"] == "Also not shown: exit codes of programs, and what macOS system services did at its request."
     assert w["boxTitle"] == "What the box allowed" and w["contained"] and w["services"] == mac["services"]
-    assert w["how"][0].startswith("Programs: AQT looks at the session's running programs")
+    assert w["how"][0].startswith("Programs: AQT looks again and again at the session's running programs")
     network = [line for line in act("m.grantLines(input)", mac) if line["id"] == "network"]
     assert [item["words"] for item in network[0]["items"]] == [
         "web connections through AQT's recorder. Everything else is closed, including SSH and servers on this Mac."]
-    # the network line is there even when the core sends no network row
-    bare = act("m.grantLines(input).map((l) => l.id)", {**mac, "grants": None})
-    assert bare == ["network"]
+    # the network line and the hidden keychain are there even when the core sends no row for them
+    bare = act("m.grantLines(input).map((l) => [l.id, l.items.map((i) => i.words)])", {**mac, "grants": None})
+    assert bare == [["network", ["web connections through AQT's recorder. Everything else is closed, including SSH and servers on this Mac."]],
+                    ["hidden", [KEYCHAIN]]]
 
 
 def test_windows_is_partly_observed_counts_programs_and_names_what_it_watched():
@@ -144,6 +157,10 @@ def test_codex_and_observe_every_start_stay_on_linux():
     assert [x[0] for x in lines[2]] == ["watched", "not_contained"]
     assert dict(lines[1])["network"] == ["web connections through AQT's recorder. Everything else is closed, including SSH and servers on this Mac."]
     assert dict(lines[0])["network"] == ["web connections (HTTP, HTTPS) through AQT's recorder. Everything else is closed, including SSH."]
+    # Settings › Observation on macOS: settings and history, no login; the keychain is hidden. Linux keeps its words.
+    assert "the agent's own settings and history" in dict(lines[1])["write"]
+    assert dict(lines[1])["hidden"][0] == KEYCHAIN and len(dict(lines[1])["hidden"]) == 2
+    assert "the agent's own settings, login and history" in dict(lines[0])["write"] and KEYCHAIN not in dict(lines[0])["hidden"]
 
 
 # -- the page, rendered by the real router in Node -----------------------------------------------------------------------
@@ -223,3 +240,100 @@ def test_observe_every_start_and_codex_show_on_linux_only(app_module, platform):
     activity = " ".join(render(app_module, "/activity", "en", platform, responses, [])["words"])
     assert "Start Claude Code, observed" in activity
     assert ("Start Codex, observed" in activity) == (platform == "linux")
+
+
+# -- after CP-E: the Mac programs line, Details, tool calls without a program, the keychain, the process tree -------------
+def test_mac_programs_line_promises_only_what_the_longest_gap_allows():
+    sessions, _ = fixture()
+    mac = sessions["s-mac-kl56"]
+    assert mac["programs_sample"] == {"looks": 4380, "max_gap_s": 0.137} and mac["membership"] == "sandbox"
+    w = act("m.observedWords(input)", mac)
+    # the paragraph ends with the programs line instead of "one that ran only for an instant can be missing"
+    assert (w["what"], w["programsLine"], w["limits"]) == (MAC_BOX, [MAC_PROGRAMS, {"gap": 0.14}], [])
+    assert w["membershipTree"] is None
+    # B is rounded up, never down: a program that lived longer than the number shown was seen
+    gaps = act("input.map(m.gapSeconds)", [0.05, 0.054, 0.137, 0.3, 1.2, 1.234, 12.3, 0, -1, None, "x"])
+    assert gaps == [0.05, 0.06, 0.14, 0.3, 1.2, 1.3, 13, None, None, None, None]
+    # without the field (an older core): the old sentence, and no Details line
+    old = act("m.observedWords(input)", {k: v for k, v in mac.items() if k != "programs_sample"})
+    assert (old["what"], old["programsLine"]) == (MAC_OLD, None)
+    assert not any(isinstance(x, list) for x in old["how"])
+    # a source that is not as the Mac promises: the generic paragraph, and the programs line among the limits
+    off = act("m.observedWords(input)", {**mac, "coverage": {**mac["coverage"], "connections": "off"}})
+    assert off["programsLine"] is None and off["limits"] == [[MAC_PROGRAMS, {"gap": 0.14}], "Connections were not recorded."]
+    # a watcher that stopped: "not recorded", never the promise
+    stopped = act("m.observedWords(input)", {**mac, "coverage": {**mac["coverage"], "programs": "off"}})
+    assert stopped["limits"] == ["Programs were not recorded."] and not any(isinstance(x, list) for x in stopped["how"])
+
+
+def test_mac_details_say_how_often_aqt_looked():
+    sessions, _ = fixture()
+    how = act("m.observedWords(input).how", sessions["s-mac-kl56"])
+    assert how[0] == "Programs: AQT looks again and again at the session's running programs from outside the box; quick commands are often missing."
+    assert how[1] == ["AQT looked {n} times. The longest time between two looks was {gap} s.", {"n": 4380, "gap": 0.14}]
+    no_count = act("m.observedWords(input).how", {**sessions["s-mac-kl56"], "programs_sample": {"max_gap_s": 0.2}})
+    assert not any(isinstance(x, list) for x in no_count)
+
+
+def test_a_mac_command_without_a_seen_program_is_not_a_finding():
+    sessions, _ = fixture()
+    mac, linux = sessions["s-mac-kl56"], sessions["s-partial-gh78"]
+    unit = {"type": "tool", "tool": {"tool": "Bash", "summary": "npm test -s", "result": "ok"}, "count": 0, "unmatched": True}
+    said = act("input[1].map((s) => m.toolWords(input[0], s))", [unit, [mac, linux]])
+    assert (said[0]["saw"], said[0]["flagged"]) == ({"tone": "quiet", "words": [MAC_NO_PROGRAM]}, False)
+    assert said[1]["saw"]["tone"] == "warn" and said[1]["flagged"]            # Linux, sampled: still flagged
+    # also when the core did not mark it unmatched; an edit without a file change stays a finding on the Mac
+    quiet = act("m.toolWords(input[0], input[1]).saw", [{**unit, "unmatched": False}, mac])
+    assert quiet == {"tone": "quiet", "words": [MAC_NO_PROGRAM]}
+    edit = act("m.toolWords(input[0], input[1])", [{**unit, "tool": {"tool": "Edit", "summary": "src/app.py"}}, mac])
+    assert edit["flagged"] and edit["saw"]["words"] == ["AQT saw no file change for this edit."]
+
+
+def test_the_mac_box_lists_settings_and_history_and_hides_the_keychain():
+    sessions, _ = fixture()
+    lines = {line["id"]: [(i["code"], i["words"]) for i in line["items"]] for line in act("m.grantLines(input)", sessions["s-mac-kl56"])}
+    assert ("harness_state_mac", "{agent}'s own settings and history") in lines["write"]
+    assert lines["hidden"][0] == ("keychain_mac", KEYCHAIN) and lines["hidden"][1][0] == "everything_else"
+    words = " ".join(w for items in lines.values() for _, w in items if w)
+    assert "login" not in words.replace(KEYCHAIN, "")                          # no claim where the login actually is
+
+
+def test_a_mac_session_found_by_its_process_tree_says_so():
+    sessions, _ = fixture()
+    mac = sessions["s-mac-kl56"]
+    assert act("m.observedWords(input).membershipTree", {**mac, "membership": "tree"}) == MAC_TREE
+    assert act("m.observedWords(input).membershipTree", {**mac, "membership": "sandbox"}) is None
+    assert act("m.observedWords(input).membershipTree", {**sessions["s-partial-gh78"], "membership": "tree"}) is None   # Linux
+
+
+def test_the_mac_page_after_cp_e_in_both_languages(app_module):
+    sessions, events = fixture()
+    mac = {**sessions["s-mac-kl56"], "membership": "tree", "programs_sample": {"looks": 9000, "max_gap_s": 0.05}}
+    log = [*events["s-mac-kl56"], {"seq": 900, "t": events["s-mac-kl56"][-1]["t"], "source": "tool", "tool": "Bash", "call_id": "toolu_q1",
+                                   "summary": "npm test -s", "result": "ok", "unmatched": True}]
+    mac["counts"] = {**mac["counts"], "tools": 1, "unmatched": 1}
+    shown = {}
+    for lang in ("en", "de"):
+        page = render(app_module, f"/activity/{mac['id']}", lang, "macos", session_responses(mac, log), [mac])
+        assert not page["unexpected"], page["unexpected"]
+        shown[lang] = " ".join(page["words"])
+    en, de = shown["en"], shown["de"]
+    assert MAC_PROGRAMS.format(gap="0.05") in en and "one that ran only for an instant" not in en
+    assert "Jedes Programm, das länger als 0,05 s lief, wird gezeigt." in de
+    assert MAC_TREE in en and "diesmal über ihren Elternprozess gefunden" in de
+    assert MAC_NO_PROGRAM in en and "AQT saw no program for this command." not in en
+    assert "kein Programm gesehen; schnelle Befehle werden auf diesem Mac oft verpasst" in de
+    assert "Claude Code's own settings and history" in en and KEYCHAIN in en and "its login stays" not in en
+    assert "die eigenen Einstellungen und der Verlauf von Claude Code" in de
+    assert "der macOS-Schlüsselbund, in dem Claude Code seine Anmeldung normalerweise aufbewahrt" in de
+    for sentence in ("Programs are sampled", "quick commands", "keychain", "parent process"):
+        assert sentence not in de, sentence
+
+
+def test_settings_on_macos_hide_the_keychain(app_module):
+    responses = {"/api/settings/timestamp": {"url": None}, "/api/signatures": {"signers": []}, "/api/projects": {"projects": [], "config": "x"}}
+    for lang, keychain in (("en", KEYCHAIN), ("de", "der macOS-Schlüsselbund, in dem Claude Code seine Anmeldung normalerweise aufbewahrt")):
+        words = " ".join(render(app_module, "/settings", lang, "macos", responses, [])["words"])
+        assert keychain in words
+    assert KEYCHAIN not in " ".join(render(app_module, "/settings", "en", "linux", {**responses,
+                                    "/api/settings/observe-every-start": {"on": False, "folder": "/x", "changed": []}}, [])["words"])

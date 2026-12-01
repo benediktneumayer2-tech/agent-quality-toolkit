@@ -8,9 +8,9 @@ detached ``setsid nohup sleep 300``, a failing test run, a refused ``git push``)
 (the tracer stopped), one partly observed (Codex, programs sampled, stopped by you). These four are logs as A1 wrote
 them (grants as lists of paths, ``detached``, no agent's account).
 
-S6 (s6 contract): one macOS session (a closed box, programs sampled, exit codes only for the agent's own program, the
-system services the box allowed) and one Windows session (no box: programs counted by the job, connections through
-the recorder and direct ones, files in the watched folders).
+S6 (s6 contract): one macOS session (a closed box, programs sampled with the watcher's longest gap between two looks,
+exit codes only for the agent's own program, the system services the box allowed) and one Windows session (no box:
+programs counted by the job, connections through the recorder and direct ones, files in the watched folders).
 
 A2 (activity contract, "A2 additions"): one observed session with the agent's account (``tool`` rows heading the
 rows they caused, an unmatched call, rows outside the account), exec chains, AQT's hook runs, 27 connections to the
@@ -576,9 +576,12 @@ def mac_session(start):
     log.add(end, "session", what="ended", detail_code="harness_exited")
     item = session("s-mac-kl56", log, version="2.1.340", state="ended", observed="partial", ended=log.at(end), end_reason="harness_exited",
                    coverage={"programs": "sampled", "connections": "all", "files": "all"}, project=MAC_PROJECT)
+    # the watcher's looks (S6 addendum): how often it looked, the longest time between two looks; the sandbox self-test
+    # told launcher and harness apart ("tree": it fell back to the process tree)
     item.update(platform="macos", contained=True, services=list(MAC_SERVICES), origin="aqt", notes=["local_sockets_inside"],
+                programs_sample={"looks": 4380, "max_gap_s": 0.137}, membership="sandbox",
                 grants=[{"mode": "write", "code": "project", "path": MAC_PROJECT, "by_user": False},
-                        {"mode": "write", "code": "harness_state", "path": f"{MAC_HOME}/.claude", "by_user": False},
+                        {"mode": "write", "code": "harness_state_mac", "path": f"{MAC_HOME}/.claude", "by_user": False},
                         {"mode": "write", "code": "aqt_cache", "path": f"{MAC_HOME}/Library/Caches/AQT/box-cache", "by_user": False},
                         {"mode": "write_temp", "code": "box_home_tmp", "path": "/private/var/folders/xy/T/aqt-box-kl56", "by_user": False},
                         {"mode": "read", "code": "system", "path": "/usr", "by_user": False},

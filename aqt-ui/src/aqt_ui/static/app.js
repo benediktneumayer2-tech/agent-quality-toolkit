@@ -1748,6 +1748,34 @@ function gatePrompt(p) {
   const steps = gateFixes(p).filter(Boolean).map(([words, command]) => `- ${words} ${command}`);
   return [t("Please bring the change {plan} ({path}) to GO. The gate says:", { plan: p.plan_id, path: p.path }), ...reasons, "", t("What to do:"), ...steps].join("\n");
 }
+// Gate reasons that no record clears: the change edits the project settings (.aqt/change.toml), or weakens a test or
+// check. The way out is undoing the edit. Whether a person may accept them instead is not decided, so nothing here does.
+const UNDO_REASONS = new Set(["project_settings_changed", "anti_gaming_warning"]);
+function undoReasons(p) { return (p.reasons || []).filter((r) => UNDO_REASONS.has(r.code)); }
+// The request for the agent: undo each such edit, then everything else the gate says.
+function undoPrompt(p) {
+  const found = undoReasons(p);
+  const lines = [t("Please undo these edits in the change {plan} ({path}). No record clears them, so do not try to get past them another way:", { plan: p.plan_id, path: p.path })];
+  if (found.some((r) => r.code === "project_settings_changed")) {
+    lines.push(`- ${t("Undo your edit of the project settings (.aqt/change.toml). If you already committed it during the plan, undoing it does not clear the reason: tell me instead.")}`);
+  }
+  for (const r of found.filter((x) => x.code === "anti_gaming_warning").slice(0, 6)) {
+    lines.push(`- ${t("Undo the weakened test or check ({detail}). Do not skip, mark or loosen tests instead.", { detail: r.detail || "?" })}`);
+  }
+  return [...lines, "", gatePrompt(p)].join("\n");
+}
+// Block 4 when the gate has such a reason: that only undoing the edit clears it, the request for the agent to undo it,
+// and Check again (where the page offers it). It never ends at Check again alone.
+function undoPart(p, prompt, onAgain) {
+  const codes = new Set(undoReasons(p).map((r) => r.code));
+  const said = [
+    codes.has("project_settings_changed") ? t("The change edits the project settings. No record clears that: the way out is to undo the edit. If the edit was already committed during the plan, undoing it does not clear the reason.") : null,
+    codes.has("anti_gaming_warning") ? t("The change weakens a test or check. No record clears that: the way out is to undo the edit.") : null,
+  ].filter(Boolean);
+  return [h("div", { class: "undo-says" }, said.map((x) => h("p", { class: "conseq", text: x }))),
+    todo([wideKey(t("Copy for the agent"), "copy", () => copyText(prompt, t("Copied. Paste it into the agent's session; nothing was recorded."))),
+      t("Copies a request to undo the edit, to paste into the agent's session. Nothing is recorded.")], onAgain ? againRow(onAgain) : null)];
+}
 // A plan version to approve, a gate that is not GO, or a plan that cannot be evaluated.
 async function planCase({ main, item, rest, notice, done }, kind) {
   const [project, ...plan] = rest;
@@ -1784,7 +1812,8 @@ async function planCase({ main, item, rest, notice, done }, kind) {
     return;
   }
   const manual = p.decision === "MANUAL_VERIFY_REQUIRED";
-  const prompt = gatePrompt(p);
+  const undo = undoReasons(p);
+  const prompt = undo.length ? undoPrompt(p) : gatePrompt(p);
   // a manual check that only a person can confirm: one at a time, then the next (inventory: attest in the app)
   const checks = manual ? attestItems(p) : [];
   const next = notice && checks.length ? { ...notice, nextItem: { label: t("Next: confirm {item}", { item: checks[0].item }), open: () => renderCase(main) } } : notice;
@@ -1792,17 +1821,19 @@ async function planCase({ main, item, rest, notice, done }, kind) {
     settled: p.decision === "GO",
     sentence: manual ? t("The change {plan} needs a check by a person before it can go on.", { plan: planId })
       : p.decision === "GO" ? t("The change {plan} passes its gate.", { plan: planId }) : t("The change {plan} waits for checks, a review or its finish.", { plan: planId }),
-    why: manual ? t("Some evidence was confirmed by an agent, waived, or questioned by a review. A person has to look before the change can be released.")
-      : t("The agent can fix this itself; AQT records each step it takes."),
+    why: undo.length && undo.length === p.reasons.length ? t("The change edits what the gate relies on: its project settings, or a test or check. No record clears that; only undoing the edit does.")
+      : manual ? t("Some evidence was confirmed by an agent, waived, or questioned by a review. A person has to look before the change can be released.")
+        : t("The agent can fix this itself; AQT records each step it takes."),
     evidence: [facts, list, checks.length && !notice ? attestEvidence(checks[0], p, checks.length) : null], details: [promptPart(prompt), ...details] });
   if (notice) return;
   if (checks.length) {
     f.decide(t("Your options"), attestDecision({ p, project, planId, check: checks[0], signers: d.signers, onDone: done,
       onStale: () => { toast(t("This changed while you were reading. The case is shown again.")); checkAgain(true); } }),
-    agentClears(p, checks) ? todo(agentRow(prompt)) : null);
+    undo.length ? undoPart(p, prompt, null) : agentClears(p, checks) ? todo(agentRow(prompt)) : null);
     return;
   }
-  f.decide(g.decision ? t("Your options") : t("What to do"), g.decision || null, todo(agentRow(prompt), againRow(() => checkAgain(true))),
+  f.decide(g.decision ? t("Your options") : t("What to do"), g.decision || null,
+    undo.length ? undoPart(p, prompt, () => checkAgain(true)) : todo(agentRow(prompt), againRow(() => checkAgain(true))),
     manual ? humanReviewNote(p) : null);
 }
 // A review by a person (a policy that asks for the independence "human"): no agent can give it, and the app does not
@@ -2010,7 +2041,8 @@ async function renderChange(main, { project, planId, notice, done, fresh }) {
   }));
   const again = h("button", { class: "skey", type: "button" }, icon("refresh"), h("span", { text: t("Evaluate again") }));
   again.addEventListener("click", async () => { again.disabled = true; await renderChange(main, { project, planId, notice, done, fresh: true }); });
-  const prompt = gatePrompt(p);
+  const undo = undoReasons(p);
+  const prompt = undo.length ? undoPrompt(p) : gatePrompt(p);
   const checks = attestItems(p);
   const confirming = !!(current && current.id === "checks" && current.state === "person" && checks.length && p.basis);
   if (confirming && !notice) sections.checks?.append(attestEvidence(checks[0], p, checks.length));
@@ -2035,9 +2067,10 @@ async function renderChange(main, { project, planId, notice, done, fresh }) {
   const options = current && current.id === "release" ? release || g.decision : g.decision || release;
   if (confirming) f.decide(t("Your options"), attestDecision({ p, project, planId, check: checks[0], signers: d.signers, onDone,
     onStale: () => { toast(t("This changed while you were reading. The change is shown again.")); renderChange(main, { project, planId, fresh: true }); } }),
-  agentClears(p, checks) ? todo(agentRow(prompt)) : null);
+  undo.length ? undoPart(p, prompt, null) : agentClears(p, checks) ? todo(agentRow(prompt)) : null);
   else if (options) f.decide(t("Your options"), options);
   else if (!current) f.decide(t("What to do"), todo([wideKey(t("Back to the project"), "chevron-right", () => go(`/projects/${project}`)), t("Nothing waits: the change is released.")]));
+  else if (undo.length) f.decide(t("What to do"), undoPart(p, prompt, () => renderChange(main, { project, planId, fresh: true })), manual ? humanReviewNote(p) : null);
   else if (manual) f.decide(t("What to do"), todo(agentRow(prompt), againRow(() => renderChange(main, { project, planId, fresh: true }))), humanReviewNote(p));
   else f.decide(t("What to do"), todo(agentRow(prompt), againRow(() => renderChange(main, { project, planId, fresh: true }))));
   const wanted = location.hash.startsWith("#step-") ? sections[location.hash.slice(6)] : null;
@@ -4355,8 +4388,9 @@ function connectedProjects() { return (S.projects || []).map((p) => (typeof p ==
 function rememberProject(root) { if (root && !connectedProjects().includes(root)) S.projects = [...(S.projects || []), root]; }
 function sessionListKey(sessions) { return JSON.stringify(sessions?.map((s) => [s.id, s.state, s.counts])); }
 
-// numbers in the reader's language ("2,4 s"), and the words of a [key, values] pair from activity.js
-function fmtNum(value) { return typeof value === "number" ? value.toLocaleString(LANG === "de" ? "de-DE" : "en-US", { maximumFractionDigits: 1 }) : value; }
+// numbers in the reader's language ("2,4 s", "0,05 s"), and the words of a [key, values] pair from activity.js (which
+// rounds its numbers itself: durations to tenths, the Mac watcher's gap up to hundredths)
+function fmtNum(value) { return typeof value === "number" ? value.toLocaleString(LANG === "de" ? "de-DE" : "en-US", { maximumFractionDigits: 2 }) : value; }
 function tv(key, vars) { return t(key, Object.fromEntries(Object.entries(vars || {}).map(([k, v]) => [k, fmtNum(v)]))); }
 function durationText(millis) { const words = durationWords(millis); return words ? tv(words[0], words[1]) : ""; }
 function clock(iso, millis) {
@@ -4700,7 +4734,8 @@ function observedScreen(s, o) {
       h("span", { text: o.until ? `${t(o.stamp)} · ${t("until {time}", { time: clock(o.until) })}` : t(o.stamp) }),
       h("span", { class: `led ${o.level === "full" ? "finished" : o.level === "partial" ? "warn" : "off"}` })),
     h("p", { class: "act-title", text: t(o.title) }),
-    o.what ? h("p", { class: "act-what-all", text: [tv(o.what, o.whatVars), o.whatFiles ? t(o.whatFiles) : null].filter(Boolean).join(" ") }) : null,
+    o.what ? h("p", { class: "act-what-all", text: [tv(o.what, o.whatVars), o.programsLine ? tv(o.programsLine[0], o.programsLine[1]) : null,
+      o.whatFiles ? t(o.whatFiles) : null].filter(Boolean).join(" ") }) : null,
     lamps.length ? h("ul", { class: "act-lamps", "aria-label": t("What AQT recorded") }, lamps) : null,
     limitsList(o),
     h("p", { class: "act-not-shown" }, rest.length ? [h("strong", { text: `${head}:` }), ` ${rest.join(": ")}`] : head),
@@ -4717,7 +4752,7 @@ function headed(cls, text) {
 function limitsList(o) {
   const lines = [...o.limits.map((x) => (Array.isArray(x) ? tv(x[0], x[1]) : t(x))),
     ...o.lateSockets.map((x) => t(AW.lateSocket, { path: x.path, time: x.since ? clock(x.since) : "–" })),
-    o.socketCheckOff ? t(AW.socketCheckOff) : null].filter(Boolean);
+    o.socketCheckOff ? t(AW.socketCheckOff) : null, o.membershipTree ? t(o.membershipTree) : null].filter(Boolean);
   return lines.length ? h("ul", { class: "act-limits" }, lines.map((x) => h("li", {}, icon("alert-triangle"), h("span", { text: x })))) : null;
 }
 // A grant in words: the names of what the box allowed (paths only under Details); a log before A2 has paths.
@@ -4759,7 +4794,7 @@ function watchedPart(s, o) {
 function detailsPart(s, o) {
   const lines = grantLines(s).filter((line) => line.items.some((item) => item.paths && item.paths.length));
   const notes = grantNotes(s).filter((note) => note.code !== "files_checked_every_n");
-  const how = [...o.how.map((x) => t(x)), o.filesChecked ? tv(o.filesChecked.words, o.filesChecked.vars) : null].filter(Boolean);
+  const how = [...o.how.map((x) => (Array.isArray(x) ? tv(x[0], x[1]) : t(x))), o.filesChecked ? tv(o.filesChecked.words, o.filesChecked.vars) : null].filter(Boolean);
   const body = h("div", { class: "case-details", id: "act-details", hidden: !ACT.details },
     h("section", { class: "detail-part" }, readings([
       [t("Session"), s.id, "mono"],
@@ -4964,7 +4999,7 @@ function toolNode(u) {
       h("ol", { class: "act-rows caused", "aria-label": t(AW.aqtSaw) }, u.caused.map(unitNode)))
       : w.saw ? h("p", { class: `act-saw-none ${w.saw.tone}` }, icon(w.saw.tone === "warn" ? "alert-triangle" : "eye-off"),
         h("span", { text: w.saw.words.map((x) => t(x)).join(" ") })) : null;
-    return h("li", { class: `act-row tool${u.unmatched ? " unmatched" : ""}${open ? " open" : ""}${saw ? "" : " alone"}` },
+    return h("li", { class: `act-row tool${w.flagged ? " unmatched" : ""}${open ? " open" : ""}${saw ? "" : " alone"}` },
       h("div", { class: "act-said-card" }, line, details), saw);
   });
 }
