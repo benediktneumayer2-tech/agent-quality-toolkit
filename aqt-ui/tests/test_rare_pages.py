@@ -131,6 +131,9 @@ def test_a_lost_observation_leaves_the_queue_once_marked_as_seen(trail, signer, 
     status, data, _ = client.post(f"/api/sessions/{ids['lost']}/seen", {})
     assert status == 200 and data["ok"], data
     record = next(r for r in trail_records(trail) if r["id"] == data["record_id"])
-    assert record["type"] == "ui.session.seen" and record["actor"]["id"] == SIGNER and record["subject"]["ref"] == ids["lost"]
+    assert record["type"] == "ui.session.seen" and record["actor"] == {"kind": "human", "id": SIGNER, "role": "quality-manager",
+                                                                         "display": "Quinn Test"} and record["time"]
+    assert record["subject"]["ref"] == ids["lost"] and record["data"]["state"] == "lost"
     assert f"activity:{ids['lost']}" not in queue()
-    assert ids["lost"] in {s["id"] for s in client.get("/api/sessions")[1]["sessions"]}     # still listed
+    listed = next(s for s in client.get("/api/sessions")[1]["sessions"] if s["id"] == ids["lost"])
+    assert listed["state"] == "lost" and listed["end_reason"] == "tracer_lost"         # still listed, still "interrupted"

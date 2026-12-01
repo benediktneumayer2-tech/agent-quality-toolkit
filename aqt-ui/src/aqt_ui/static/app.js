@@ -1547,7 +1547,9 @@ const CASES = {
     if (rest[0] === "overdue") {
       const overdue = data.deviations.filter((d) => d.overdue);
       const first = overdue[0];
-      const prompt = first ? t("Please help me investigate deviation {dev} ({title}). Find out why it happened: ask why until you reach the cause, and note what contributed. Then draft the entry for aqt capa investigate for me to check.", { dev: first.dev_id, title: first.title }) : "";
+      const prompt = first ? t("Please help me investigate deviation {dev} ({title}). Write, as plain text for me to check: the why chain (one to five whys, each answering the one before), the root cause in one sentence, its category (one of: {categories}), and what contributed (each as category: text, the categories being {factors}). Write no command; I record it myself.",
+        { dev: first.dev_id, title: first.title, categories: "instructions, missing-context, tool, model, task-specification, environment, security, unclassified",
+          factors: "method, machine, material, measurement, people, environment" }) : "";
       const f = caseAnatomy(main, item, { kind: t("Investigation overdue"), subject: String(overdue.length),
         sentence: tn(overdue.length, "The investigation of 1 deviation is overdue.", "The investigation of {n} deviations is overdue."),
         why: t("A deviation needs its investigation by the due date: why it happened, and what contributed."),
@@ -1555,7 +1557,8 @@ const CASES = {
         evidence: overdue.length ? readings(overdue.slice(0, 6).map((d) => [d.dev_id, `${d.title} · ${t("due")} ${fmtTime(d.due)}`])) : h("p", { text: t("No deviation is overdue.") }),
         details: [first ? promptPart(prompt) : null, commandsPart([[t("Record the investigation in a terminal:"), `aqt capa investigate ${(first && first.dev_id) || "DEV-…"} --why "…" --root-cause "…" --root-category …`]]),
           linksPart([[t("Open in {view}", { view: t("Deviations") }), first ? `/records/deviations?item=${encodeURIComponent(first.dev_id)}` : "/records/deviations?tab=deviations"]])] });
-      f.decide(t("What to do"), todo(first ? agentRow(prompt) : null, againRow(() => checkAgain())));
+      f.decide(t("What to do"), todo(first ? agentRow(prompt) : null, againRow(() => checkAgain())),
+        first ? h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Recording the investigation needs a terminal for now; the command is under Details.") })) : null);
       return;
     }
     const wanted = query().get("candidate");
@@ -1720,7 +1723,8 @@ const CASES = {
     const data = await api("/api/qualifications");
     const subject = rest.join(":");
     const q = data.qualifications.find((x) => x.subject_id === subject);
-    const prompt = t("Please run the validation of {subject} again under its locked protocol, so that I can qualify the new run. Show me the run's results first.", { subject });
+    const kind = q && q.kind === "reviewer" ? "reviewer" : "detector";
+    const prompt = t("Please run the validation of {subject} again under its locked protocol, and show me the new run's report: its conclusion, its results against the protocol's criteria, and the folder of the run. Write no command for me; I approve the run myself.", { subject });
     const f = caseAnatomy(main, item, { subject,
       sentence: q && q.state === "expired" ? t("The qualification of {subject} has expired.", { subject })
         : q && q.state === "triggered" ? t("Something changed that requires {subject} to be qualified again.", { subject }) : t("The qualification of {subject} expires soon.", { subject }),
@@ -1729,9 +1733,10 @@ const CASES = {
         [t("Triggers"), triggerWords(q.triggers) || t("none recorded")]]) : h("p", { text: t("Not found.") }),
       details: [q ? kv([[t("Decision"), t(q.decision)], [t("Conclusion"), codeWord("validate.conclusion.", q.conclusion)], [t("Record"), h("code", { text: q.record })]]) : null, promptPart(prompt),
         commandsPart([[t("Run the validation again under the locked protocol and qualify the new run, in your own terminal:"),
-          "aqt-validate detector run protocol.toml --out runs/<new>", 'aqt-validate qualify runs/<new> --approve --reason "…"']]),
+          `aqt-validate ${kind} run protocol.toml --out runs/<new>`, 'aqt-validate qualify runs/<new> --approve --reason "…"']]),
         linksPart([[t("Open in {view}", { view: t("Qualifications") }), `/records/qualifications?item=${encodeURIComponent(subject)}`]])] });
-    f.decide(t("What to do"), todo(agentRow(prompt), againRow(() => checkAgain())));
+    f.decide(t("What to do"), todo(agentRow(prompt), againRow(() => checkAgain())),
+      h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Approving the new run needs a terminal for now; the command is under Details.") })));
   },
 };
 
@@ -2534,7 +2539,8 @@ async function renderQualifications(main, part) {
       : h("div", { class: "screen au-screen" }, readings([[t("Version"), x.version || "–", "mono"], [t("Calibrated"), x.calibrated ? lampWord("finished", t("calibrated")) : lampWord("warn", t("not calibrated (defaults)"))]]))),
   pageDetails(x && !x.error ? kv([["SHA-256", hashButton(x.sha256, 20)], [t("File"), h("span", { class: "mono break", text: x.path })]]) : null,
     detailText(t("Requalification triggers are shown as recorded; aqt-validate check in a terminal evaluates and records new ones.")),
-    commandsPart([[t("Qualify a new run in your own terminal:"), "aqt-validate detector run protocol.toml --out runs/<new>", 'aqt-validate qualify runs/<new> --approve --reason "…"']])));
+    commandsPart([[t("Qualify a new run in your own terminal (a detector or an AI reviewer):"), "aqt-validate detector run protocol.toml --out runs/<new>",
+      "aqt-validate reviewer run protocol.toml --out runs/<new>", 'aqt-validate qualify runs/<new> --approve --reason "…"']])));
 }
 
 // ---- Records › Verify a signature ---------------------------------------------------------------------------------
@@ -3459,7 +3465,14 @@ async function renderProject(main) {
     detailText(t("Folder: {path}", { path: project.root })),
     h("section", { class: "detail-part" }, h("h3", { text: t("What the tools say") }), h("ul", { class: "checks compact" },
       items.map((row) => checkRow(row, { words: PROJECT_WORDS, fixes: {}, root: project.root })))),
-    commandsPart([[t("For developers: the same in a terminal."), `aqt project init ${sq(project.root)}`]])));
+    commandsPart([[t("For developers: the same in a terminal."), `aqt project init ${sq(project.root)}`]]),
+    h("section", { class: "detail-part" }, h("h3", { text: t("What stays in the folder after Disconnect") }),
+      h("ul", { class: "evidence-list" }, [
+        t("In .claude/settings.json (or settings.local.json): the hooks whose command runs aqt, and the deny rules AQT added."),
+        t("In CLAUDE.md and AGENTS.md: the part between <!-- aqt:begin --> and <!-- aqt:end -->."),
+        t("The file .aqt/change.toml (change control)."),
+        t("The Git commit-msg hook line that runs aqt change hook, if you added it.")].map((line) => h("li", { text: line }))),
+      detailText(t("Remove these to stop the agent there from reporting to AQT. AQT saved a backup of each file it changed when it connected the folder.")))));
 }
 // Disconnect: AQT stops listing the folder; nothing in it changes, and it can be connected again.
 function disconnectPart(project, can) {
@@ -3480,8 +3493,8 @@ function disconnectPart(project, can) {
         put(clear(out), h("p", { class: "result refused", text: `${t("Not done:")} ${refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}` }));
       }), h("button", { class: "tbtn", type: "button", text: t("Cancel"), onclick: () => draw(false) }))]
       : [wideKey(t("Disconnect this folder…"), "link-off", () => draw(true))],
-    h("p", { class: "conseq", text: t("AQT stops listing the folder: its changes and start keys leave AQT. The hooks and rules in the folder stay, so an agent there still reports to AQT.") }),
-    h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("Nothing is deleted. Connect it again at any time.") })), out);
+    h("p", { class: "conseq", text: t("AQT stops listing the folder, its changes and its start keys. The hooks and rules stay in the folder: an agent there is still recorded, and still stopped at held pages, at the gate and at the release, but those changes no longer show here.") }),
+    h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("Nothing is deleted. Connect it again at any time. To remove the hooks and rules as well, edit the files under Details.") })), out);
   };
   if (!can) return pageGroup(t("Disconnect"), readOnlyLine(t("Read-only: open AQT yourself to disconnect a folder.")));
   draw(false);
