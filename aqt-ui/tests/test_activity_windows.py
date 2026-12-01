@@ -205,7 +205,7 @@ def test_windows_session_restart_and_job_cleanup(trail, env, monkeypatch):
                 assert len(commands) == 200 and all(row["argv"][-1] == "exit 17" for row in commands)
                 breakaway = json.loads((project / "breakaway.json").read_bytes())
                 assert breakaway.get("denied") or any(row["pid"] == breakaway["pid"] and row["exit"] == 19 for row in programs)
-                assert all(row["exit"] is not None for row in programs)
+                assert [row for row in programs if row["exit"] is None] == []
                 assert any(row["pid"] == child and row["exit"] == 1 and row["ended_by"] == "job" for row in programs)
                 assert any("https://example.com" in row["argv"] and row["exit"] == 0 for row in program(rows, "curl.exe"))
                 requests = [row for row in rows if row["source"] == "connection"]

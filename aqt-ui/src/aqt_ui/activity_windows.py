@@ -207,7 +207,8 @@ class Observation:
                 self.connections.add(row)
                 self.log.emit("connection", host=host, port=port, proto="tcp", result="allowed", pid=pid,
                               via="direct")
-        return running
+        # A member can exit after the handle snapshot but before the accounting query reports zero.
+        return max(running, len(active))
 
     def file_source_failed(self, phase: str) -> None:
         state = "off" if phase == "start" else "sampled"
