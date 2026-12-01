@@ -86,7 +86,7 @@ def move_guard(paths) -> list[str]:
     return rule("deny", "file-write-unlink", "literal", folders)
 
 
-def base_rules(services=MACH_SERVICES) -> list[str]:
+def base_rules(services=MACH_SERVICES, *, minimal: bool = False) -> list[str]:
     lines = [
         "(version 1)",
         "(deny default)",
@@ -94,9 +94,14 @@ def base_rules(services=MACH_SERVICES) -> list[str]:
         "(allow process-fork)",
         "(allow process-info* (target same-sandbox))",
         "(allow signal (target same-sandbox))",
+        "(allow sysctl-read)",
+    ]
+    lines += rule("allow", "mach-lookup", "global-name", services)
+    if minimal:
+        return lines
+    lines += [
         "(allow mach-priv-task-port (target same-sandbox))",
         "(allow user-preference-read)",
-        "(allow sysctl-read)",
         '(allow sysctl-write (sysctl-name "kern.tcsm_enable") (sysctl-name "kern.grade_cputype"))',
         "(allow ipc-posix-shm)",
         "(allow ipc-posix-sem)",
@@ -110,7 +115,6 @@ def base_rules(services=MACH_SERVICES) -> list[str]:
         '  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom")',
         '  (literal "/dev/dtracehelper"))',
     ]
-    lines += rule("allow", "mach-lookup", "global-name", services)
     return lines
 
 

@@ -193,7 +193,7 @@ class Core:
 
     def session_info(self) -> dict:
         views = ("aqt_quarantine", "aqt_signoff", "aqt_change", "aqt_capa", "aqt_validate")
-        return {"mode": self.mode.as_dict(), "version": __version__,
+        return {"mode": self.mode.as_dict(), "version": __version__, "platform": platform.SYSTEM,
                 "installed": {name: installed(name) for name in views},
                 "install": {name.replace("_", "-"): install_command(name.replace("_", "-"))
                             for name in views if not installed(name)},
@@ -241,7 +241,7 @@ class Core:
             return Response(200, {**build(self), "project_count": sum(p.is_dir() for p in self.config.projects),
                                   "running_sessions": self.activity.running()})
         if route == ("GET", "sessions"):
-            if not platform.IS_LINUX:
+            if not (platform.IS_LINUX or platform.IS_MACOS):
                 raise ActivityProblem("activity_linux", 501)
             return Response(200, {"sessions": self.activity.list()})
         if req.method == "GET" and len(parts) in (2, 3) and parts[0] == "sessions":
@@ -480,7 +480,13 @@ class Core:
             return self._setup_step(req, self.trail.set_timestamp)
         if route in (("GET", "settings", "observe-every-start"), ("POST", "settings", "observe-every-start")):
             from .activity_wrappers import observe_status, set_observe
-            return Response(200, observe_status()) if req.method == "GET" else self._session_change(req, set_observe)
+
+            def linux_only(body=None):
+                if not platform.IS_LINUX:
+                    raise ActivityProblem("activity_observe_shell", 501)
+                return observe_status() if body is None else set_observe(body)
+
+            return Response(200, linux_only()) if req.method == "GET" else self._session_change(req, linux_only)
         if route == ("GET", "settings", "autostart"):
             return Response(200, {"on": False, "available": False})
         if route == ("POST", "settings", "autostart"):

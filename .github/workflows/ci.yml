@@ -42,15 +42,20 @@ jobs:
         run: scripts/test_all.sh
   test-macos:
     runs-on: macos-latest
+    env:
+      S6_MAC_EVIDENCE: ${{ runner.temp }}/s6-session-mac.jsonl
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.12"
-      - name: Measure Seatbelt isolation and process observation
-        run: AQT_PROBE_SEATBELT="$PWD/aqt-spec/src/aqt_evidence/seatbelt.py" python3 scripts/s6-seatbelt-probe.py
-      - name: All package suites and the integration demo (with real Seatbelt runs of the sensei sandbox and the egress box, and a real LaunchAgent under a test label)
+      - name: All package suites, including the observed-session acceptance in the real Seatbelt box
         run: scripts/test_all.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: macos-activity-session
+          path: ${{ env.S6_MAC_EVIDENCE }}
+          if-no-files-found: error
   test-windows:
     runs-on: windows-latest
     env:

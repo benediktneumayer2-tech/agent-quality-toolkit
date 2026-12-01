@@ -71,6 +71,19 @@ def bind_commands(mounts, directory: Path) -> Path | None:
     port.touch(mode=0o600)
     bind(port, PORT_FILE)
     shim = directory / "hook-command"
+    write_shim(shim, python, cli, env)
+    for name in (*NAMES, "aqt-trail", "aqt-quarantine", "aqt-change"):
+        bind(shim, HOOK_BIN / name)
+    if stable := bundled_hook_launcher():
+        # Existing project hooks can use an absolute launcher (including an
+        # AppImage symlink). Cover the link target without modifying ~/.local/bin.
+        bind(shim, stable.resolve())
+    return port
+
+
+def write_shim(shim: Path, python: list[str], cli: list[str], env=(), *, standalone: bool = False) -> None:
+    fallback = ('tool="$1"; shift; exec ' + shlex.join(python) + ' -m "aqt_${tool}.cli" "$@"\n'
+                if standalone else f'exec {shlex.join(["env", *env, *cli])} "$@"\n')
     shim.write_text(
         '#!/bin/sh\ncase "${0##*/}" in\n'
         '  aqt-trail) set -- trail "$@" ;;\n'
@@ -80,15 +93,8 @@ def bind_commands(mounts, directory: Path) -> Path | None:
         '  "trail hook claude-code"|"quarantine hook claude-code"|quarantine\\ released\\ *)\n'
         f'    exec {shlex.join([*python, "-m", "aqt_ui.activity_hooks"])} "$@" ;;\n'
         'esac\n'
-        f'exec {shlex.join(["env", *env, *cli])} "$@"\n', encoding="utf-8")
+        + fallback, encoding="utf-8")
     shim.chmod(0o700)
-    for name in (*NAMES, "aqt-trail", "aqt-quarantine", "aqt-change"):
-        bind(shim, HOOK_BIN / name)
-    if stable := bundled_hook_launcher():
-        # Existing project hooks can use an absolute launcher (including an
-        # AppImage symlink). Cover the link target without modifying ~/.local/bin.
-        bind(shim, stable.resolve())
-    return port
 
 
 def hook_input(request: dict, session: str) -> dict:
@@ -115,10 +121,12 @@ def record_hook(event: dict, session: str) -> None:
         open_sink().append(record)
 
 
-async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None) -> asyncio.Server:
+async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None, allow_peer=None) -> asyncio.Server:
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         result = {"exit": 2, "stdout": "", "stderr": UNAVAILABLE}
         try:
+            if allow_peer is not None and not allow_peer(writer.get_extra_info("socket")):
+                return
             request = json.loads(await asyncio.wait_for(reader.readline(), 5))
             if not isinstance(request, dict) or request.keys() != {"argv", "input"}:
                 raise ValueError("expected a hook request")
@@ -166,7 +174,8 @@ async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None)
                 writer.close()
                 await writer.wait_closed()
 
-    return await asyncio.start_server(handle, sock=listener, limit=MAX_REQUEST)
+    server = asyncio.start_unix_server if listener.family == socket.AF_UNIX else asyncio.start_server
+    return await server(handle, sock=listener, limit=MAX_REQUEST)
 
 
 def main() -> int:
@@ -176,7 +185,7 @@ def main() -> int:
         request = json.dumps({"argv": argv, "input": data}, ensure_ascii=False).encode()
         if len(request) >= MAX_REQUEST:
             raise ValueError("hook input is too large")
-        with socket.create_connection(("127.0.0.1", int(PORT_FILE.read_text())), timeout=25) as sock:
+        with connect_relay() as sock:
             sock.sendall(request + b"\n")
             with sock.makefile("rb") as reply:
                 result = json.loads(reply.readline(MAX_REQUEST))
@@ -186,6 +195,19 @@ def main() -> int:
     except (OSError, ValueError, KeyError):
         print(UNAVAILABLE, file=sys.stderr)
         return 2
+
+
+def connect_relay() -> socket.socket:
+    if hook_socket := os.environ.get("AQT_ACTIVITY_HOOK_SOCKET"):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(25)
+            sock.connect(hook_socket)
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+    return socket.create_connection(("127.0.0.1", int(PORT_FILE.read_text())), timeout=25)
 
 
 if __name__ == "__main__":

@@ -90,6 +90,9 @@ def _admin_status(reason_code: str, **details) -> dict:
 
 
 def box_status() -> dict:
+    if platform.IS_MACOS:
+        from .activity_macos import box_status as macos_status
+        return macos_status()
     if not platform.IS_LINUX:
         return {"available": False, "reason_code": "unsupported", "fix": "unsupported"}
     bwrap = box_path()

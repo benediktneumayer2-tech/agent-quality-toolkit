@@ -42,6 +42,7 @@ import signal
 import subprocess
 import sys
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 from aqt_evidence import platform as aqt_platform
@@ -294,11 +295,63 @@ def open_sockets() -> list[str]:
     return [seatbelt.real(runtime / "aqt")] if runtime else []
 
 
+@dataclass(frozen=True)
+class SeatbeltAccess:
+    """Explicit grants for an Activity session. The standalone recorder keeps its broader profile."""
+
+    readable: list[Path]
+    writable: list[Path]
+    read_only: list[Path]
+    hidden: list[Path]
+    temp: Path
+    hook_socket: Path
+    services: tuple[str, ...] = ()
+    terminal: Path | None = None
+
+
+_DESKTOP_TOOLS = ("/usr/bin/open", "/usr/bin/osascript", "/bin/launchctl", "/usr/bin/security")
+
+
+def _seatbelt_grants(access: SeatbeltAccess, port: int) -> list[str]:
+    real = seatbelt.real
+    readable = [real(path) for path in [*access.readable, *access.writable]]
+    writable = [real(path) for path in access.writable]
+    read_only = [real(path) for path in access.read_only]
+    hidden = [real(path) for path in access.hidden]
+    temp, hook = real(access.temp), real(access.hook_socket)
+    links = [os.path.join(real(path.parent), path.name)
+             for path in [*access.readable, *access.writable] if path.is_symlink()]
+    devices = ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/tty"]
+    if access.terminal:
+        devices.append(str(access.terminal))
+    lines = seatbelt.base_rules(access.services, minimal=True)
+    lines += seatbelt.rule("allow", "file-read* file-map-executable", "subpath", readable)
+    lines += seatbelt.rule("allow", "file-read*", "literal", ["/", *links])
+    lines += seatbelt.rule("allow", "file-read-metadata", "literal",
+                           ["/dev", *(parent for path in [*readable, *links, hook] for parent in seatbelt.ancestors(path))])
+    lines += seatbelt.rule("allow", "file-read* file-write* file-ioctl", "literal", devices)
+    lines += ['(allow file-read* (subpath "/dev/fd"))']
+    lines += seatbelt.rule("allow", "file-write*", "subpath", writable)
+    lines += seatbelt.rule("deny", "file-write*", "subpath", read_only)
+    lines += seatbelt.rule("deny", "file-read* file-write* file-map-executable", "subpath", hidden)
+    lines += seatbelt.move_guard([*read_only, *hidden, *writable])
+    lines += seatbelt.rule("deny", "process-exec", "literal", _DESKTOP_TOOLS)
+    lines += [f'(allow network-outbound (remote tcp "localhost:{int(port)}"))',
+              "(allow system-socket (socket-domain AF_UNIX))",
+              f"(allow network-bind (local unix-socket (subpath {seatbelt.quote(temp)})))",
+              f"(allow network-outbound (remote unix-socket (subpath {seatbelt.quote(temp)})))",
+              f"(allow network-outbound (remote unix-socket (path-literal {seatbelt.quote(hook)})))"]
+    return lines
+
+
 def seatbelt_profile(*, port: int, hidden: list[str], read_only: list[str], writable: list[str],
-                     readable: list[str], closed: tuple[list[str], list[str]], opened: list[str]) -> str:
+                     readable: list[str], closed: tuple[list[str], list[str]], opened: list[str],
+                     access: SeatbeltAccess | None = None) -> str:
     """The macOS box: files as they are, except ``hidden`` (no access), ``read_only`` (with ``writable`` and
     ``readable`` put back inside); TCP only to the proxy on ``localhost:port``; Unix sockets except ``closed``
     (``opened`` put back)."""
+    if access is not None:
+        return "\n".join(_seatbelt_grants(access, port)) + "\n"
     real = seatbelt.real
     hidden, read_only = [real(path) for path in hidden], [real(path) for path in read_only]
     lines = seatbelt.base_rules(seatbelt.MACH_SERVICES + seatbelt.KEYCHAIN_SERVICES)
@@ -319,28 +372,38 @@ def seatbelt_profile(*, port: int, hidden: list[str], read_only: list[str], writ
 
 
 def seatbelt_argv(command: list[str], *, port: int, public: dict[str, Path], profile_path: Path, block_fd: int,
-                  token: str = "go", private_tmp: bool = False) -> tuple[list[str], dict]:
+                  token: str = "go", private_tmp: bool = False,
+                  access: SeatbeltAccess | None = None) -> tuple[list[str], dict]:
     """The ``sandbox-exec`` command line and the facts about it (for the session record)."""
     if private_tmp:
         raise BoxUnavailable("--private-tmp is not available on macOS: Seatbelt cannot give the box its own /tmp")
-    hidden = [str(folder) for folder in (egress_state(), _quarantine_state())]
-    read_only = [str(folder) for folder in (config_home(), state_dir())] + installation()
-    spool = spool_file().parent
-    writable = [str(spool)] if spool.is_relative_to(state_dir()) else []
-    if writable:
-        spool.mkdir(parents=True, exist_ok=True)
-        os.chmod(spool, 0o700)
-    closed, opened = closed_sockets(), open_sockets()
+    hidden, read_only, writable, readable, closed, opened = [], [], [], [], ([], []), []
+    if access is None:
+        hidden = [str(folder) for folder in (egress_state(), _quarantine_state())]
+        read_only = [str(folder) for folder in (config_home(), state_dir())] + installation()
+        spool = spool_file().parent
+        writable = [str(spool)] if spool.is_relative_to(state_dir()) else []
+        if writable:
+            spool.mkdir(parents=True, exist_ok=True)
+            os.chmod(spool, 0o700)
+        readable = [str(public["ca"].parent)]
+        closed, opened = closed_sockets(), open_sockets()
     text = seatbelt_profile(port=port, hidden=hidden, read_only=read_only, writable=writable,
-                            readable=[str(public["ca"].parent)], closed=closed, opened=opened)
+                            readable=readable, closed=closed, opened=opened, access=access)
     seatbelt.write_profile(profile_path, text)
     argv = [seatbelt.SANDBOX_EXEC, "-f", str(profile_path), "/bin/sh", "-c", GATE.replace("/proc/self/fd/", "/dev/fd/"),
-            "aqt-egress-gate", str(block_fd), token, *command]
+            SEATBELT_GATE, str(block_fd), token, *command]
     facts = {"sandbox": "seatbelt", "version": box_version(), "tools": tool_facts(), "kernel": platform.release(),
              "profile_sha256": "sha256:" + hashlib.sha256(text.encode()).hexdigest(), "hidden": hidden,
              "read_only": read_only, "sockets_closed": closed[0] + closed[1], "network": f"localhost:{port} only",
              "tmp": "shared", "new_session": False, "limits": MACOS_LIMITS}
+    if access is not None:
+        facts.update(hidden=list(map(str, access.hidden)), read_only=list(map(str, access.read_only)),
+                     tmp=str(access.temp), services=list(access.services), limits="processes share the host process list")
     return argv, facts
+
+
+SEATBELT_GATE = "aqt-egress-gate"
 
 
 class BoxProcess:
@@ -349,10 +412,11 @@ class BoxProcess:
     written."""
 
     def __init__(self, command: list[str], *, project: Path, public: dict[str, Path], env: dict,
-                 private_tmp: bool = False, port: int | None = None, profile_path: Path | None = None):
+                 private_tmp: bool = False, port: int | None = None, profile_path: Path | None = None,
+                 seatbelt_access: SeatbeltAccess | None = None):
         if aqt_platform.IS_MACOS:
             self._start_seatbelt(command, project=project, public=public, env=env, private_tmp=private_tmp,
-                                 port=port, profile_path=profile_path)
+                                 port=port, profile_path=profile_path, access=seatbelt_access)
             return
         info_r, info_w = os.pipe()
         block_r, block_w = os.pipe()
@@ -371,13 +435,13 @@ class BoxProcess:
         self.info = self._read_info(info_r)
         self.init_pid: int = self.info["child-pid"]
 
-    def _start_seatbelt(self, command, *, project, public, env, private_tmp, port, profile_path) -> None:
+    def _start_seatbelt(self, command, *, project, public, env, private_tmp, port, profile_path, access) -> None:
         """sandbox-exec execs the start gate, which execs the command: the process started is the box's root."""
         block_r, block_w = os.pipe()
         self._token = os.urandom(16).hex()
         try:
             argv, self.facts = seatbelt_argv(command, port=port, public=public, profile_path=profile_path,
-                                             block_fd=block_r, token=self._token, private_tmp=private_tmp)
+                                             block_fd=block_r, token=self._token, private_tmp=private_tmp, access=access)
             self.process = subprocess.Popen(argv, pass_fds=(block_r,), env=env, cwd=project)
         except BaseException:
             os.close(block_r)

@@ -31,6 +31,11 @@ PRIVATE_HOME = {
                      ".cargo/credentials", ".cargo/credentials.toml"),
     "contains_secrets": (".config", ".gitconfig", ".claude", ".claude.json", ".codex", ".local/share/claude", *CACHE_PATHS),
 }
+MACOS_PRIVATE_HOME = {
+    "keyring": ("Library/Keychains",),
+    "browser_profile": ("Library/Safari", "Library/Application Support/Google/Chrome",
+                        "Library/Application Support/Firefox", "Library/Application Support/Chromium"),
+}
 # ss -Hxae: netid, state, queues, the socket's path, its number, the peer, then "ino:" (the inode of the
 # socket file) for sockets bound to a path. Paths may contain spaces.
 SS_LINE = re.compile(r"^\S+\s+\S+\s+\d+\s+\d+\s+(.+?)\s+\d+\s+\S+\s+\d+\s.*?\bino:(\d+)\b")
@@ -63,7 +68,7 @@ def _grant_refusal(path: Path, home: Path, *, harness: str | None = None) -> str
     if path == home or path in home.parents:
         return "home_folder"
     contains_private = False
-    for reason, names in PRIVATE_HOME.items():
+    for reason, names in (*PRIVATE_HOME.items(), *(MACOS_PRIVATE_HOME.items() if platform.IS_MACOS else ())):
         for name in names:
             if name == harness:
                 continue
@@ -77,6 +82,10 @@ def _grant_refusal(path: Path, home: Path, *, harness: str | None = None) -> str
     trail = load_config()
     protected = [*(Path(p) for p in (*SYSTEM_FOLDERS, *SYSTEM_LINKS, "/dev", "/proc", "/sys", "/run")),
                  state_dir(), platform.config_dir(), trail.state.absolute(), trail.socket_path.absolute()]
+    if platform.IS_MACOS:
+        if path == Path("/private/tmp"):
+            return "contains_secrets"
+        protected += [Path(name) for name in ("/System", "/Library/Keychains", "/private/etc", "/private/var/run")]
     sink, _, location = os.environ.get("AQT_SINK", "").partition(":")
     if location and sink in ("file", "unix"):
         protected.append(Path(location).expanduser().absolute())
