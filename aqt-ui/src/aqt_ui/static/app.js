@@ -1890,7 +1890,7 @@ function stepEvidence(id, d, p) {
     p.reasons.length ? h("ul", { class: "screen-list" }, p.reasons.slice(0, 8).map((r) => h("li", { text: reasonText(r) }))) : h("p", { class: "screen-note", text: t("No reasons: the gate is GO.") })];
   const tasks = p.open_tasks || [];
   const signatures = release.signatures || [];
-  return [readings([[t("Release"), stepLine({ id: "release" }, p)], p.finish ? [t("Finish record"), p.finish, "mono"] : null,
+  return [readings([[stepLabel("release"), stepLine({ id: "release" }, p)], p.finish ? [t("Finish record"), p.finish, "mono"] : null,
     signatures.length ? [t("Signed by"), signatures.map((x) => `${x.name} (${t(x.status)})`).join(", ")] : null,
     tasks.length ? [t("Open tasks"), tn(tasks.length, "1 open task in the plan", "{n} open tasks in the plan"), "hot"] : null]),
   tasks.length ? h("ul", { class: "screen-list" }, tasks.slice(0, 4).map((x) => h("li", { text: `${x.id || "–"} ${x.text}` }))) : null];
