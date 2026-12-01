@@ -182,6 +182,9 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, read_only_ma
     version = next((part for part in reversed(binary.parts) if re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", part)), None)
     command = [str(binary), "--strict-mcp-config", "--settings", '{"sandbox":{"enabled":false}}']
     mounts.notes.extend(["local_sockets_inside", "no_ssh_or_git_login",
+                         {"code": "macos_lan_same_port",
+                          "text": "The box can reach another program listening on one of this Mac's IPv4 network "
+                                  "addresses at the same port number as AQT's recorder."},
                          {"code": "files_checked_every_n", "args": {"n": int(RUNNING_RESCAN)}},
                          "cache_dependencies_checked_at_start_end"])
     return command, access, env, mounts, version

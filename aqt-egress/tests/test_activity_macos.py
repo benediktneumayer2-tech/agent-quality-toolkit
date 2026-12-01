@@ -256,6 +256,9 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             route = f"sessions/{sid}"
             info = until(ready, launcher=children[-1])
             running = api("GET", route)
+            [lan_note] = [note for note in running["notes"]
+                          if isinstance(note, dict) and note["code"] == "macos_lan_same_port"]
+            assert lan_note["text"]
             sample = running["programs_sample"]
             assert running["membership"] == "sandbox"
             assert sample["looks"] >= 2 and sample["max_gap_s"] > 0
@@ -295,6 +298,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             session = api("GET", route)
             assert session["state"] == "ended" and session["observed"] == "partial"
             assert {key: session[key] for key in expected} == expected
+            assert lan_note in session["notes"]
             final_sample = session["programs_sample"]
             assert final_sample["looks"] > sample["looks"]
             assert final_sample["max_gap_s"] >= sample["max_gap_s"]

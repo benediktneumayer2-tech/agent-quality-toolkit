@@ -336,7 +336,7 @@ def _seatbelt_grants(access: SeatbeltAccess, port: int) -> list[str]:
     lines += seatbelt.rule("deny", "file-read* file-write* file-map-executable", "subpath", hidden)
     lines += seatbelt.move_guard([*read_only, *hidden, *writable])
     lines += seatbelt.rule("deny", "process-exec", "literal", _DESKTOP_TOOLS)
-    # Seatbelt accepts localhost in this filter. Match the recorder's socket family too.
+    # Seatbelt's localhost includes the host's network addresses. Limit the grant to the recorder's IPv4 family.
     lines += [f'(allow network-outbound (require-all (remote tcp "localhost:{int(port)}") (socket-domain AF_INET)))',
               "(allow system-socket (socket-domain AF_UNIX))",
               f"(allow network-bind (local unix-socket (subpath {seatbelt.quote(temp)})))",
