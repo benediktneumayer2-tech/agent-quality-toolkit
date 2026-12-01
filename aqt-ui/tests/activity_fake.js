@@ -94,7 +94,7 @@
       case "GET /api/overview": return ok(overview());
       case "GET /api/setup": return ok({ needed: false, checks: [], service: true, command: {} });
       case "GET /api/setup/state": return ok({ step: "done", done: [], resume: false });
-      case "GET /api/projects": return ok({ projects: D.projects.map((root) => ({ root, missing: false, git: true,
+      case "GET /api/projects": return ok({ projects: D.projects.map((root, index) => ({ index, root, missing: false, git: true,
         checks: [{ id: "project", result: "ok" }, { id: "claude.hooks", result: "ok" }, { id: "ui.project", result: "ok" }] })), config: "~/.config/aqt/ui.toml" });
       case "GET /api/settings/timestamp": return ok({ url: null });
       case "GET /api/settings/autostart": return ok({ on: false });

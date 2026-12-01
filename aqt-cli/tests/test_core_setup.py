@@ -244,7 +244,7 @@ def test_project_preview_writes_nothing_and_connect_applies_only_the_chosen_item
     status, listed = get(core, "/api/projects")
     assert status == 200 and [p["root"] for p in listed["projects"]] == [str(repo.resolve())]
     assert core.config.projects and core.changes is not None                       # the core read ui.toml again
-    assert listed["can_disconnect"] is False
+    assert listed["can_disconnect"] is True                                      # Projects › Disconnect
 
 
 def test_guided_setup_resumes_each_step_with_no_service_manager(tmp_path):

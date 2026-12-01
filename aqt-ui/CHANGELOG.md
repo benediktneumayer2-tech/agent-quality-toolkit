@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- *More* holds Activity, Projects, Records, Settings and Help, each with one sentence saying when you go there; every
+  part of Records is one click from *More*. **Records** (`/records/<part>`) replaces Evidence and the Changes page:
+  audit trail (with its state, *Verify again* and the review), held pages and trusted sources, agent actions,
+  deviations, qualifications, *Verify a signature*, and past sessions with the **log check** (the session log against
+  the hash AQT wrote to the audit trail, `GET /api/sessions/<id>/check`). Record lists are tables in a Wide window and
+  stack into rows below 600 px; a record opens in a sheet. A link to one record selects it whatever list or state it
+  is in, and the evidence checks (ALCOA++) show in place. Addresses of 0.3 (`/evidence/...`, `/changes`) keep working.
+- **Projects** lists the connected folders with their light; a project's page (`/projects/<n>`) shows what the agents
+  get there, its changes, its observed sessions and folders, and **Disconnect** (`POST /api/projects/disconnect`:
+  AQT stops listing the folder; nothing in it changes). The **change page** reads like a case, with Plan, Checks,
+  Review, Gate and Release as a five-segment meter and the options of the step that waits.
+- **Settings**: You, Recording, Notifications, Appearance and language, Observation, Machines, App and updates, each
+  row with one sentence of what it does; the checks of `aqt status` sit under *Diagnostics*. Test mode can be switched
+  off (`POST /api/settings/test-mode`) and the log review's values returned to the built-in ones
+  (`POST /api/trail/review-params/reset`), both recorded under the person's ID, also from their cases. **Help** holds
+  the practice case, the keys, the words and the `aqt` command.
 - The header readout, the Overview's headline, the REC lamp, the status rows and the count now come from one state
   (`static/state.js`). "Quiet" and "Nothing needs you" appear only while recording works, setup is done, the log is
   not in doubt and no case waits; otherwise the Overview says what is true and offers one primary action. REC reads

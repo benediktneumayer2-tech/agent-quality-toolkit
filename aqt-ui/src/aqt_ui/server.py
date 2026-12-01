@@ -36,11 +36,14 @@ from .views import UsageProblem
 STATIC = Path(__file__).parent / "static"
 STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
                 ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8", ".woff2": "font/woff2"}
-# the areas (Needs you, Changes, Projects, Evidence, Settings), the first-run setup, and the views of 0.2 whose
-# addresses the page redirects to their new place (old bookmarks keep working)
-PAGES = {"/", "/changes", "/projects", "/evidence", "/settings", "/welcome", "/help", "/activity",
-         "/health", "/trail", "/quarantine", "/signatures", "/capa", "/qualifications"}
+# the Overview and the pages behind More (Activity, Projects, Records, Settings, Help), the first-run setup, and the
+# views of 0.2 and 0.3 whose addresses the page sends to their new place (old bookmarks keep working)
+PAGES = {"/", "/projects", "/records", "/settings", "/welcome", "/help", "/activity",
+         "/changes", "/evidence", "/health", "/trail", "/quarantine", "/signatures", "/capa", "/qualifications"}
+RECORDS_ROUTE = re.compile(r"/records/(trail|held|actions|deviations|qualifications|signatures|sessions)")
 EVIDENCE_ROUTE = re.compile(r"/evidence/(trail|signatures|quarantine|capa|qualifications|export)")
+# a connected project, by its position in ui.toml
+PROJECT_ROUTE = re.compile(r"/projects/[0-9]{1,4}")
 # a case page (/case/<case id>) and a change page (/change/<project>/<plan id>): the same page shell
 CASE_ROUTE = re.compile(r"/case/([A-Za-z0-9._~:%@+-]{1,300})")
 CHANGE_ROUTE = re.compile(r"/change/[0-9]{1,4}/(?!\.\.?$)[A-Za-z0-9._-]{1,200}")
@@ -51,11 +54,12 @@ UNSAFE_CASE_ID = re.compile(r"[?#\\\x00-\x1f\x7f]|(^|[:/])\.\.?([:/]|$)")
 
 
 def page_route(path: str) -> bool:
-    """A case, change, evidence or session page the shell is served for."""
+    """A case, change, project, records, evidence or session page the shell is served for."""
     found = CASE_ROUTE.fullmatch(path)
     if found:
         return not UNSAFE_CASE_ID.search(unquote(found.group(1)))
-    return bool(CHANGE_ROUTE.fullmatch(path) or EVIDENCE_ROUTE.fullmatch(path) or SESSION_ROUTE.fullmatch(path))
+    return bool(CHANGE_ROUTE.fullmatch(path) or RECORDS_ROUTE.fullmatch(path) or EVIDENCE_ROUTE.fullmatch(path)
+                or PROJECT_ROUTE.fullmatch(path) or SESSION_ROUTE.fullmatch(path))
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "
        "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 MAX_BODY = 64 * 1024

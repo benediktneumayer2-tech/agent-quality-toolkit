@@ -5,7 +5,7 @@
 // Every text goes into the page with textContent, as in app.js.
 
 export const MACHINE_DE = {
-  "Machine": "Rechner", "This computer": "Dieser Rechner", "Machines": "Rechner",
+  "Machine": "Rechner", "This computer": "Dieser Rechner", "Machines": "Rechner", "Details": "Details",
   "quality desk on {machine}": "Qualitätsarbeitsplatz auf {machine}",
   "The window shows the AQT of this computer or of another machine, which it opens over SSH with your own keys: no tunnel, no web page.":
     "Das Fenster zeigt das AQT dieses Rechners oder eines anderen, das es über SSH mit deinen eigenen Schlüsseln öffnet: ohne Tunnel, ohne Webseite.",
@@ -300,7 +300,8 @@ export function machinesPart() {
       h("label", { for: name.id, text: t("Name") }), name,
       h("label", { for: dest.id, text: t("SSH destination") }), dest, add),
     out,
-    h("p", { class: "small muted", text: t("The app runs ssh with your ssh config, keys and agent, and never asks for a password or passphrase: load a key that has a passphrase into your ssh-agent first (ssh-add). Signatures are made with the key on that machine; your passphrase goes there through the SSH connection.") }),
+    h("details", { class: "tech fr-added" }, h("summary", { text: t("Details") }),
+      h("p", { class: "small muted", text: t("The app runs ssh with your ssh config, keys and agent, and never asks for a password or passphrase: load a key that has a passphrase into your ssh-agent first (ssh-add). Signatures are made with the key on that machine; your passphrase goes there through the SSH connection.") })),
     current ? h("p", { class: "small muted", text: t("Downloads are saved on this computer. To connect a project there, type its path on that machine.") }) : null);
   return box;
 }

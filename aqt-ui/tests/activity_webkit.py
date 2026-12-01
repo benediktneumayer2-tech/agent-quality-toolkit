@@ -70,7 +70,7 @@ WEBKIT_CHECK = r"""
     go(sessionPath(scenario.observed));
     await until(() => $(".act-allow .tbtn"), "Allow a folder… in the header");
     $(".act-allow .tbtn").click();
-    await until(() => location.pathname === "/projects" && document.activeElement?.dataset.focus === "allow", "the project's folders, focused");
+    await until(() => location.pathname.startsWith("/projects/") && document.activeElement?.dataset.focus === "allow", "the project's folders, focused");
     const box = document.activeElement.closest(".act-folders");
     document.activeElement.click();
     ACT.folder = scenario.denied;
