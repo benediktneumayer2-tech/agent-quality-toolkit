@@ -75,13 +75,18 @@ def fixture_for(key, lane, state):
         }
     elif key in {"plan_approval", "release", "finish_unbound", "gate", "plan_error"}:
         route = {"plan_approval": "plan", "release": "release", "finish_unbound": "release"}.get(key, "gate")
-        decision = "MANUAL_VERIFY_REQUIRED" if state in ("manual_verify_required", "manual_attest") else \
+        decision = "MANUAL_VERIFY_REQUIRED" if state in ("manual_verify_required", "manual_attest", "settings_changed",
+                                                         "attest_and_settings") else \
             "GO" if route == "release" else "NO-GO"
         item.update(id=f"{route}:0:sample", args={"plan": "sample", "decision": decision})
         reason = {"plan_approval": "approval_unsigned"}.get(
             key, "waiver_present" if decision == "MANUAL_VERIFY_REQUIRED" else "receipt_missing")
+        # gate reasons that no record clears (anti_gaming_warning is NO-GO with warnings_block)
+        reason = {"settings_changed": "project_settings_changed", "weakened_test": "anti_gaming_warning"}.get(state, reason)
         plan = {"plan_id": "sample", "path": "plans/sample.md", "decision": decision, "receipts": [],
                 "reasons": [{"code": reason, "text": REASONS[reason], "item": "V01"}]}
+        if state == "weakened_test":
+            plan["reasons"][0].update(item=None, detail="skip_marker: tests/test_total.py")
         if key == "plan_approval":
             plan["approval"] = {"record": "rec_plan", "sha256": HASH, "state": "unsigned"}
         if route == "release":
@@ -91,11 +96,13 @@ def fixture_for(key, lane, state):
             plan.update(finish_problem=EVIDENCE, release={"state": "unbound"})
         if key == "plan_error":
             plan["error"] = EVIDENCE
-        if state == "manual_attest":            # a manual check the agent confirmed itself: a person confirms it here
+        if state in ("manual_attest", "attest_and_settings"):   # a manual check the agent confirmed itself: a person confirms it here
             plan.update(basis=HASH, reasons=[{"code": "manual_item_agent_attested", "text": REASONS["manual_item_agent_attested"],
                                               "item": "V02"}],
                         receipts=[{"item": "V02", "text": EVIDENCE, "state": "ok", "manual": True, "attested_by": "agent",
                                    "attest_reason": EVIDENCE, "commands": []}])
+        if state == "attest_and_settings":
+            plan["reasons"].append({"code": "project_settings_changed", "text": REASONS["project_settings_changed"]})
         responses["/api/change/0/sample"] = {"project": 0, "root": "/project", "plan": plan,
                                              "installed": {"aqt-signoff": True}, "signers": SIGNERS}
     elif key.startswith("capa_"):
@@ -164,6 +171,9 @@ CASES = [
     ("gate", "now", "manual_verify_required", "todo"),
     ("gate", "now", "manual_attest", "options"),
     ("gate", "status", "no_go", "todo"),
+    ("gate", "now", "settings_changed", "todo"),
+    ("gate", "status", "weakened_test", "todo"),
+    ("gate", "now", "attest_and_settings", "options"),
     ("finish_unbound", "now", "unbound:rec_done", "todo"),
     ("trail_broken", "now", "broken:3", "todo"),
     ("trail_changed", "now", "changed:records_modified", "todo"),
@@ -211,6 +221,22 @@ def test_case_frame(app_module, key, lane, state, options):
         assert rendered["autofocus"] == []
         assert bool(rendered["choices"]) == (options != "read_only")
         assert "[object Object]" not in rendered["words"]
+    if state in ("settings_changed", "weakened_test", "attest_and_settings"):    # no record clears it: undo the edit
+        undo = {"settings_changed": "The change edits the project settings. No record clears that: the way out is to undo the edit.",
+                "attest_and_settings": "The change edits the project settings. No record clears that: the way out is to undo the edit.",
+                "weakened_test": "The change weakens a test or check. No record clears that: the way out is to undo the edit."}[state]
+        en, de = cases["en"], cases["de"]
+        assert any(word.startswith(undo) for word in en["words"]), en["words"]
+        assert any(word.startswith("Kein Eintrag hebt") or "Kein Eintrag hebt das auf" in word for word in de["words"])
+        # block 4 offers the request to undo it, and Check again only after it (never alone)
+        expected = ["Copy for the agent"] if state == "attest_and_settings" else ["Copy for the agent", "Check again"]
+        assert en["choices"][-len(expected):] == expected, en["choices"]
+        assert de["choices"][-len(expected):] == [{"Copy for the agent": "Für den Agenten kopieren", "Check again": "Erneut prüfen"}[x] for x in expected]
+        prompt = next(word for word in en["words"] if word.startswith("Please undo these edits in the change sample (plans/sample.md)."))
+        assert ("(.aqt/change.toml)" in prompt) == (state != "weakened_test") and "Please bring the change sample" in prompt
+        if state == "weakened_test":
+            assert "Undo the weakened test or check (skip_marker: tests/test_total.py)." in prompt
+        assert not any("accept" in choice.lower() for choice in en["choices"])
     if state == "manual_attest":            # one manual check at a time: confirm it, or ask for changes; no "confirm all"
         assert cases["en"]["choices"][:2] == ["I checked it: confirm", "It does not hold: ask for changes"], cases["en"]["choices"]
         assert cases["de"]["choices"][:2] == ["Ich habe es geprüft: bestätigen", "Es stimmt nicht: Änderungen erbitten"]
@@ -224,7 +250,7 @@ def test_case_frame(app_module, key, lane, state, options):
     data = {EVIDENCE, "Q123456", "example.invalid", "FixtureTool", "WebFetch", "act_demo", "agent:fixture",
             "plans/sample.md", "sample", "profile-01 ·", "rec_plan", "rec_done", "CAND-1", "DEV-0001", "V01", "V02",
             "Demo Example human:demo",
-            "alcoa:attributable", "signoff.refused: rec_refusal", "refused", "GO", "NO-GO"}
+            "alcoa:attributable", "signoff.refused: rec_refusal", "refused", "GO", "NO-GO", "· skip_marker: tests/test_total.py"}
     unchanged = words("en") & words("de")
     unchanged = {word for word in unchanged if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} [\w+:-]+", word)}
     assert not unchanged - data - SHARED_UI_WORDS, sorted(unchanged - data - SHARED_UI_WORDS)

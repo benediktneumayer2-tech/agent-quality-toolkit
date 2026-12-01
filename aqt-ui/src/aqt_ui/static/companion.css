@@ -409,6 +409,7 @@ dialog.sign-sheet::backdrop { background: var(--scrim); }
 .rev .ic { width: var(--icon-s); height: var(--icon-s); margin-top: 1px; }
 .blocked-line { margin: 8px 0 0; font: 500 var(--fs-body-s)/1.4 var(--font-ui); color: var(--warn); }
 .decide > * + * { margin-top: 10px; }
+.undo-says > .conseq:first-child { margin-top: 0; }
 .after { display: flex; gap: 18px; padding: 12px 0 4px; }
 .after .tbtn { margin: 0 -8px; }
 .case-details { padding: 4px 0 20px; }
