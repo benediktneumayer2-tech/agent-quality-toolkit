@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run every package's offline test suite (each in its own .venv), then the integration demo test and
+# Run every package's test suite (each in its own .venv), then the integration demo test and
 # the tests of the release scripts (scripts/tests), and print a summary table. Missing virtual
 # environments are created with uv.
 # All runs see throw-away HOME and XDG directories, so nothing is
@@ -43,7 +43,10 @@ ensure_venv() {   # $1 = package directory name
         aqt-validate) extra=(-e ../aqt-spec -e ../aqt-quarantine) ;;   # detector plug-in tests
         aqt-egress) extra=(-e "../aqt-spec[schema]" -e ../aqt-trail) ;;   # records verified by a real writer
         aqt-ui) extra=(-e ../aqt-spec -e ../aqt-trail -e ../aqt-quarantine -e ../aqt-signoff -e ../aqt-change
-                       -e ../aqt-capa -e ../aqt-validate) ;;                  # every view
+                       -e ../aqt-capa -e ../aqt-validate)                    # every view
+                if [ "$WINDOWS" = 1 ] && python_ok aqt-egress; then
+                    extra+=(-e ../aqt-egress)                              # the Windows Activity acceptance uses the recorder
+                fi ;;
         aqt-cli) extra=(-e "../aqt-spec[schema]" -e ../aqt-trail -e ../aqt-signoff -e ../aqt-change -e ../aqt-sensei
                         -e ../aqt-quarantine -e ../aqt-validate -e ../aqt-capa -e ../aqt-ui) ;;   # the umbrella: all
         *) extra=(-e ../aqt-spec) ;;

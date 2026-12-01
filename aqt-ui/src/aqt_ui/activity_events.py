@@ -20,7 +20,8 @@ _HOOK = re.compile(r"(?:^|[ /])aqt(?:(?:-toolkit)? (?:trail|quarantine|change)|-
 
 
 def shell_command(exe: str, argv: list[str]) -> str | None:
-    if Path(exe).name in _SHELLS:
+    program = Path(exe).name
+    if (program.lower().removesuffix(".exe") if os.name == "nt" else program) in _SHELLS:
         for index, arg in enumerate(argv[1:-1], 1):
             if arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
                 return argv[index + 1]

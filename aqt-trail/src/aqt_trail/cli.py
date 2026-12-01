@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_context, load_public_key, load_signer,
-                          new_id, new_record, require_human, state_dir, subject)
+                          new_id, new_record, platform, require_human, state_dir, subject)
 
 from . import __version__, anchors, importers
 from .alcoa import alcoa_report, export_dry_run, render as render_alcoa
@@ -178,6 +178,13 @@ def cmd_event(args, config):
 def cmd_hook(args, config):
     """Never block the agent: always exit 0; problems go to stderr (and the spool)."""
     try:
+        if platform.IS_WINDOWS and (pipe := os.environ.get("AQT_ACTIVITY_HOOK_PIPE")):
+            from aqt_evidence.pipes import request
+            raw = sys.stdin.buffer.read(16 * 1024 * 1024)
+            line = json.dumps({"input": raw.decode("utf-8")}).encode() + b"\n"
+            if json.loads(request(pipe, line, timeout=5)).get("ok") is not True:
+                print("aqt-trail hook: the session launcher refused the report", file=sys.stderr)
+            return 0
         raw = sys.stdin.buffer.read()
         session = importers.claude_hook(raw, excerpt_chars=int(config.section("import")["excerpt_chars"]))
         records, _ = importers.to_records(session)

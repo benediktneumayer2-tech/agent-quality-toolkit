@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -32,6 +33,7 @@ ACTOR = actor("service", "service:aqt-activity")
 
 MESSAGES = {
     "activity_linux": ("Observed sessions need Linux.", "Beobachtete Sitzungen erfordern Linux."),
+    "activity_codex_linux": ("Observed Codex sessions need Linux.", "Beobachtete Codex-Sitzungen erfordern Linux."),
     "activity_egress": ("AQT’s network recorder is unavailable.", "Die Netzwerkaufzeichnung von AQT ist nicht verfügbar."),
     "activity_strace": ("Program tracing needs strace with --kill-on-exit.",
                         "Die Programmaufzeichnung benötigt strace mit --kill-on-exit."),
@@ -115,6 +117,14 @@ def _write_private(path: Path, data: bytes) -> None:
         handle.write(data)
 
 
+def _observation_fields(session: dict) -> dict:
+    fields = {key: session[key] for key in ("platform", "contained", "coverage", "watched", "services")
+              if key in session} if "platform" in session else {}
+    if "process_total" in session.get("counts", {}):
+        fields["counts"] = {"process_total": session["counts"]["process_total"]}
+    return fields
+
+
 class SessionLog:
     """One private JSONL journal. Updates preserve an event's original sequence."""
 
@@ -150,10 +160,10 @@ class SessionLog:
             os.close(fd)
 
     def read(self, *, sync: bool = False) -> tuple[dict[int, dict], str]:
+        if sync and self._journal_fd is not None:
+            os.fsync(self._journal_fd)
         try:
             with self.events.open("rb") as handle:
-                if sync:
-                    os.fsync(handle.fileno())
                 raw = handle.read()
         except FileNotFoundError:
             raw = b""
@@ -194,6 +204,14 @@ class SessionLog:
     def save(self, session: dict) -> None:
         temp = self.header.with_suffix(".tmp")
         _write_private(temp, _dump(session))
+        if platform.IS_WINDOWS:
+            # The CRT may briefly deny delete sharing while a concurrent reader reads the header.
+            for _ in range(10):
+                try:
+                    os.replace(temp, self.header)
+                    return
+                except PermissionError:
+                    time.sleep(.01)
         os.replace(temp, self.header)
 
     @staticmethod
@@ -216,7 +234,8 @@ class SessionLog:
         return counts
 
     def start(self, session: dict) -> str:
-        self.emit("session", t=session["started"], what="started", detail_code=None, detail_args={})
+        self.emit("session", t=session["started"], what="started", detail_code=None, detail_args={},
+                  **_observation_fields(session))
         _, digest = self.read(sync=True)
         session["log_hash"] = digest
         self.save(session)
@@ -227,11 +246,13 @@ class SessionLog:
         if session["state"] != "running":
             return
         what = ("tracer-lost" if state == "lost" else "stopped" if reason == "stopped" else "ended")
-        self.emit("session", t=ended, what=what, detail_code=reason, detail_args={})
+        session["coverage"] = coverage
+        self.emit("session", t=ended, what=what, detail_code=reason, detail_args={}, **_observation_fields(session))
         rows, digest = self.read(sync=True)
+        counts = {**session.get("counts", {}), **self.counts(rows)}
         observed = "none" if session.get("observed") == "none" else observation(coverage, session.get("late_sockets"))
         session.update(state=state, ended=ended, end_reason=reason, coverage=coverage,
-                       observed=observed, counts=self.counts(rows), log_hash=digest)
+                       observed=observed, counts=counts, log_hash=digest)
         self.save(session)
         self.anchor("ended", session, start_record=start_record)
 
@@ -266,12 +287,15 @@ class SessionLog:
             rows, _ = self.read()
             self.seq = max(rows, default=0)
             ended = stamp()
+            session = self.metadata()
             for seq, row in rows.items():
                 if row["source"] == "program" and row["ended"] is None:
-                    fields = {"ended_by": "box"} if row.get("background") or row.get("detached") else {}
+                    fields = {"exit_known": False} if session.get("platform") == "windows" else {}
+                    if row.get("background") or row.get("detached"):
+                        fields["ended_by"] = "job" if session.get("platform") == "windows" else "box"
                     self.update(seq, ended=ended, **fields)
             try:
-                state, reason = interrupted(self.metadata())
+                state, reason = interrupted(session)
                 self.finish(state, reason, ended, dict.fromkeys(COVERAGE, "off"))
             finally:
                 self.clear_runtime()
@@ -287,7 +311,11 @@ class SessionLog:
         session = self.metadata()
         if session["state"] == "running":
             rows, digest = self.read()
-            session.update(counts=self.counts(rows), log_hash=digest)
+            counts = {**session.get("counts", {}), **self.counts(rows)}
+            session.update(counts=counts, log_hash=digest)
+            if (session.get("platform") == "windows" and session["coverage"]["programs"] == "all"
+                    and counts.get("process_total") != counts["programs"]):
+                session["coverage"]["programs"] = "sampled"
             # A read-only core can show the loss without repairing the journal.
             if not self.launcher_alive():
                 current = self.metadata()
@@ -298,7 +326,7 @@ class SessionLog:
                     session.update(state=state, ended=stamp(self.events.stat().st_mtime), end_reason=reason,
                                    coverage=dict.fromkeys(COVERAGE, "off"), observed="none" if state == "ended" else "partial")
         if not all(key in session.get("counts", {}) for key in COUNT_KEYS):
-            session["counts"] = self.counts(self.read()[0])
+            session["counts"] = {**session.get("counts", {}), **self.counts(self.read()[0])}
         if session.get("observed") == "none":
             session["origin"] = "aqt"
         return session
@@ -380,6 +408,9 @@ def system_env() -> dict:
     GI paths into its mount; Ubuntu's gnome-terminal is a Python script and fails with them."""
     env = dict(os.environ)
     if getattr(sys, "frozen", False):
+        if platform.IS_WINDOWS:
+            from .activity_win32 import system_environment
+            return system_environment(env)
         original = env.pop("LD_LIBRARY_PATH_ORIG", None)
         env.pop("LD_LIBRARY_PATH", None)
         if original:
@@ -576,12 +607,17 @@ class Sessions:
         return states
 
     def start(self, project, harness, connected, *, observe: bool = True) -> str:
-        if not platform.IS_LINUX:
+        if not (platform.IS_LINUX or platform.IS_WINDOWS):
             raise ActivityProblem("activity_linux", 501)
         if harness not in ("claude", "codex"):
             raise ActivityProblem("activity_harness_choice", 400)
         from .activity_grants import connected_project
         selected = connected_project(project, connected)
+        if platform.IS_WINDOWS:
+            if harness != "claude":
+                raise ActivityProblem("activity_codex_linux", 501)
+            from .activity_windows import start
+            return start(selected, observe=observe)
         try:
             from .activity_box import check_tools
             if observe:
@@ -627,6 +663,10 @@ class Sessions:
         if isinstance(log, OutsideSession):
             raise ActivityProblem("activity_stop_outside", 409)
         if log.view()["state"] == "running":
+            if log.metadata().get("platform") == "windows":
+                from .activity_windows import stop
+                stop(log)
+                return {"ok": True}
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
                     conn.settimeout(2)
