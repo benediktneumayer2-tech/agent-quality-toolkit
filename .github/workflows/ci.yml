@@ -15,6 +15,8 @@ jobs:
           # restriction on unprivileged user namespaces, which AQT's admin step lifts for its own helper only.
           - os: ubuntu-24.04
             python: "3.12"
+          - os: ubuntu-24.04-arm
+            python: "3.12"
     steps:
       - uses: actions/checkout@v7.0.1
       # setup-uv publishes no major tags since v8; v10.3.3 is an immutable release tag
@@ -38,11 +40,41 @@ jobs:
           script=$(PYTHONPATH=aqt-ui/src:aqt-spec/src python3 -c 'from aqt_ui.box_setup import install_plan; print(install_plan()["command"][-1])')
           sudo /bin/sh -c "$script"
           ls -l /usr/local/libexec/aqt/bwrap /etc/apparmor.d/aqt-bwrap
+      - name: Allow user namespaces for the direct egress box on ARM64
+        if: matrix.os == 'ubuntu-24.04-arm'
+        # AQT's admin helper covers Activity. The direct egress launcher uses the distro bubblewrap.
+        run: |
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile aqt-ci-bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
       - name: Enable the legacy tty ioctl on the runner for the Linux seccomp test
         if: matrix.python != '3.11'
         run: sudo sysctl -w dev.tty.legacy_tiocsti=1
       - name: All package suites and the integration demo (aqt-egress on Python 3.12+ only; its observed sessions fail here instead of skipping)
+        if: matrix.os != 'ubuntu-24.04-arm'
         run: scripts/test_all.sh
+      - name: Egress and UI suites on native ARM64
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          test "$(uname -m)" = aarch64
+          PYTEST_ADDOPTS=--junitxml=ci-results.xml scripts/test_all.sh aqt-egress aqt-ui
+          python3 - <<'PY'
+          from xml.etree import ElementTree
+
+          results = list(ElementTree.parse("aqt-egress/ci-results.xml").iter("testcase"))
+          for name in ("test_linux_box_refuses_terminal_ioctls", "test_activity_linux_session"):
+              cases = [case for case in results if case.attrib["name"].split("[", 1)[0] == name]
+              if not cases:
+                  raise SystemExit(f"{name}: no cases ran")
+              for case in cases:
+                  if case.find("skipped") is not None:
+                      raise SystemExit(f"{case.attrib['name']}: skipped")
+                  print(f"{case.attrib['name']}: passed")
+          PY
   test-macos:
     runs-on: macos-15-intel
     steps:
