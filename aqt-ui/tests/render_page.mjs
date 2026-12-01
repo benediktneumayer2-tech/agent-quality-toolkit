@@ -1,10 +1,14 @@
 // Run the front end's router on one page with JSON responses and a small DOM: what the page shows outside Details,
 // which list row is selected, which settings rows say what they do.
-// stdin: { path, responses, overview, setup, sessions, lang, platform, projects } (platform: what the core runs on).
+// stdin: { path, responses, overview, setup, sessions, lang, platform, projects, steps } (platform: what the core runs on).
+// steps, done in order after the page is shown: {set: id prefix, value} types into a field (an input event that bubbles),
+// {key: "Enter", on: id prefix} presses a key there, {click: words} clicks the button with these words, {poll: true} runs the
+// periodic look at the queue, {route: true} draws the page again, {go: path} moves to another page; {read: id prefix} reads
+// a field's value into "reads", {options: id prefix} the values a list offers.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const { path, responses, overview, setup, sessions, lang, platform, projects } = JSON.parse(readFileSync(0, "utf8"));
+const { path, responses, overview, setup, sessions, lang, platform, projects, steps } = JSON.parse(readFileSync(0, "utf8"));
 const moduleUrl = pathToFileURL(process.argv[2]);
 const noOp = () => {};
 
@@ -24,7 +28,15 @@ class Element {
   set className(value) { this.attrs.class = String(value); }
   setAttribute(name, value) { this.attrs[name] = String(value); if (name === "hidden") this.hidden = true; }
   getAttribute(name) { return this.attrs[name] ?? null; }
+  removeAttribute(name) { delete this.attrs[name]; if (name === "hidden") this.hidden = false; }
   addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
+  // an event that bubbles to the ancestors, as input and keydown do; returns whether a handler prevented its default
+  dispatch(type, fields = {}) {
+    let prevented = false;
+    const event = { type, ...fields, target: this, preventDefault: () => { prevented = true; }, get defaultPrevented() { return prevented; } };
+    for (let node = this; node; node = node.parentNode) for (const handler of node.listeners[type] || []) handler({ ...event, currentTarget: node });
+    return prevented;
+  }
   click() { for (const handler of this.listeners.click || []) handler({ preventDefault: noOp, currentTarget: this, target: this }); }
   appendChild(child) { this.children.push(child); child.parentNode = this; return child; }
   append(...children) { children.forEach((child) => this.appendChild(child)); }
@@ -99,19 +111,38 @@ const requested = [];
 const unexpected = [];
 const defaults = { "/api/overview": overview, "/api/sessions": { sessions: sessions || [] }, "/api/setup/state": { step: "done", done: [], resume: false },
   "/api/setup": setup || { checks: [], service: true, command: {} } };
-globalThis.fetch = async (url) => {
+const posted = [];
+globalThis.fetch = async (url, options) => {
   requested.push(url);
+  if (options && options.method === "POST") posted.push(url);
   const answers = { ...defaults, ...responses };
   if (!Object.hasOwn(answers, url)) { unexpected.push(url); return { ok: false, status: 404, json: async () => ({ message: "not found" }) }; }
   return { ok: true, status: 200, json: async () => answers[url] };
 };
 
 moduleUrl.searchParams.set("lang", lang);
-const { S, route } = await import(moduleUrl.href);
+const app = await import(moduleUrl.href);
+const { S, route } = app;
 Object.assign(S, { overview, mode: { decisions: true }, setup, sessions: sessions ?? null, installed: { aqt_signoff: true, aqt_capa: true }, setupState: { step: "done", done: [], resume: false },
   platform: platform ?? null, ...(projects ? { projects } : {}) });
 await route();
 await new Promise((resolve) => setTimeout(resolve, 50));
+
+const byId = (prefix) => [...elements(main)].find((node) => String(node.attrs.id || "").startsWith(prefix));
+const reads = [];
+const prevented = [];
+for (const step of steps || []) {
+  if (step.set) { const field = byId(step.set); field.value = step.value; field.dispatch("input"); }
+  else if (step.key) prevented.push(byId(step.on).dispatch("keydown", { key: step.key }));
+  else if (step.click) [...elements(main)].find((node) => node.tag === "button" && node.textContent.trim() === step.click).click();
+  else if (step.poll) await app.refresh();
+  else if (step.route) await route(true);
+  else if (step.go) { history.pushState(null, "", step.go); await route(); }
+  else if (step.options) reads.push({ options: byId(step.options).children.map((option) => option.attrs.value) });
+  else if (step.read) { const field = byId(step.read); reads.push(field ? { value: field.value ?? "", hidden: !!field.parentNode && hiddenAbove(field) } : null); }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+function hiddenAbove(node) { for (let at = node; at; at = at.parentNode) if (at.hidden) return true; return false; }
 
 const all = [...elements(main)];
 console.log(JSON.stringify({
@@ -123,6 +154,6 @@ console.log(JSON.stringify({
     label: node.querySelector("span.setting-label")?.textContent || "",
     effect: node.querySelector("p.setting-effect")?.textContent || "" })),
   location: location.pathname + location.search,
-  requested, unexpected,
+  requested, unexpected, posted, reads, prevented, dialogs: document.body.children.filter((node) => node.tag === "dialog").length,
   error: all.some((node) => /\berror-box\b/.test(node.className)) ? main.textContent : null,
 }));

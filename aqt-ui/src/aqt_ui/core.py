@@ -218,6 +218,7 @@ class Core:
         except ViewProblem as error:
             response = problem(error.status, str(error),
                                **({"install": error.install} if isinstance(error, NotInstalled) else {}),
+                               **({"field": error.field} if getattr(error, "field", None) else {}),
                                **coded_fields("message", error))
         except Exception as error:  # noqa: BLE001 - never crash the core; never echo the request
             detail = traceback.format_exc()
@@ -379,11 +380,34 @@ class Core:
             return self._decide(req, lambda body, check: self.capa().approve_action(
                 route[3], expected_hash=str(body.get("expected_hash") or ""), reason=str(body.get("reason") or ""),
                 passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check))
+        if len(route) == 4 and route[:2] == ("POST", "capa") and route[3] == "actions":
+            return self._decide(req, lambda body, check: self.capa().plan_action(
+                route[2], body, passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check,
+                shown_version=str(body.get("version") or "")))
+        if len(route) == 5 and route[:3] == ("POST", "capa", "actions") and route[4] == "implement":
+            return self._decide(req, lambda body, check: self.capa().implement_action(
+                route[3], expected_sha256=str(body.get("expected_sha256") or ""), reason=str(body.get("reason") or ""),
+                passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check,
+                shown_version=str(body.get("version") or "")))
+        if len(route) == 5 and route[:3] == ("POST", "capa", "actions") and route[4] == "cancel":
+            return self._decide(req, lambda body, check: self.capa().cancel_action(
+                route[3], reason=str(body.get("reason") or ""), passphrase=req.secret or "",
+                signer_id=body.get("signer_id"), human_check=check, shown_version=str(body.get("version") or "")))
+        if len(route) == 4 and route[:2] == ("POST", "capa") and route[3] == "investigate":
+            return self._decide(req, lambda body, check: self.capa().investigate(
+                route[2], body, passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check,
+                shown_version=str(body.get("version") or "")))
         if len(route) == 4 and route[:2] == ("POST", "capa") and route[3] == "close":
             return self._decide(req, lambda body, check: self.capa().decide(
                 "close", route[2], reason=str(body.get("reason") or ""), passphrase=req.secret or "",
                 signer_id=body.get("signer_id"), human_check=check, shown_version=str(body.get("version") or ""),
                 no_action=bool(body.get("no_action"))))
+        if route == ("POST", "qualifications", "decide"):
+            from .views.qualifications import decide
+            return self._decide(req, lambda body, check: decide(
+                str(body.get("run") or ""), decision=str(body.get("decision") or ""),
+                report_sha256=str(body.get("report_sha256") or ""), reason=str(body.get("reason") or ""),
+                passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check))
         if route == ("GET", "qualifications"):
             from .views.qualifications import qualifications
             return Response(200, qualifications(self.config.qualification_warn_days))
@@ -645,6 +669,7 @@ NOTICE_DE = {
     "qualification_expired": "Qualifizierung von {subject} abgelaufen",
     "qualification_expiring": "Qualifizierung von {subject} läuft ab",
     "qualification_triggered": "Erneute Qualifizierung von {subject} nötig",
+    "qualification_waiting": "Ein Lauf von {subject} wartet auf deine Entscheidung",
 }
 
 

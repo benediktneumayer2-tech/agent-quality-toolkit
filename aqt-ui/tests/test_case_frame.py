@@ -39,6 +39,28 @@ def app_module(tmp_path_factory):
     return app
 
 
+CHOICES = {"root_categories": ["instructions", "missing-context", "tool", "model", "task-specification", "environment", "security",
+                               "unclassified"],
+           "factor_categories": ["method", "machine", "material", "measurement", "people", "environment"], "whys": {"min": 1, "max": 5},
+           "kinds": ["corrective", "preventive"], "window": {"sessions": 20}}
+
+
+def deviation_fixture(state="open", steps=("person", "open", "open", "open", "open"), **extra):
+    """GET /api/capa/<dev> of a deviation: its five steps, AQT's records of the event, the core's choices."""
+    names = ("investigation", "action", "approval", "effect", "closed")
+    current = next((name for name, st in zip(names, steps) if st in ("person", "other", "evidence")), None)
+    return {"deviation": {"dev_id": "DEV-0001", "title": EVIDENCE, "state": state, "severity": "minor", "category": "instructions",
+                          "opened_at": TIME, "opened_by": "human:demo", "due": TIME, "basis": None},
+            "event": {"rule": "refused", "title": "Refused attempt: approve by agent:fixture (agent_context)", "source_type": "signoff.refused",
+                      "source_record": "rec_refusal", "session": None, "time": TIME, "candidate": "CAND-1", "opened_record": "rec_d",
+                      "opened_by": "human:demo"},
+            "steps": [{"id": name, "state": st, "current": name == current} for name, st in zip(names, steps)],
+            "actions": [], "timeline": [{"time": TIME, "type": "capa.deviation", "action": "accepted", "id": "rec_d", "actor": "human:demo",
+                                         "reason": None}],
+            "links": [], "similar": [], "investigation": None, "investigation_status": None, "version": "rec_d",
+            "can_close_without_action": False, "choices": CHOICES, "signers": SIGNERS, "project_root": "/project", **extra}
+
+
 def fixture_for(key, lane, state):
     status = {"state": "intact", "records": 4, "writer": {"running": True, "spooled": 0},
               "check": {"checked_at": TIME}, "review_profile": {"name": "profile-01"}}
@@ -114,6 +136,7 @@ def fixture_for(key, lane, state):
                             "title": "Refused attempt: approve by agent:fixture (agent_context)"}],
             "deviations": [{"dev_id": "DEV-0001", "due": TIME, "overdue": True, "title": EVIDENCE}],
         }
+        responses["/api/capa/DEV-0001"] = deviation_fixture()
     elif key.startswith("qualification_"):
         subject = "sample-detector"
         item.update(id=f"qualification:{subject}", args={"subject": subject})
@@ -183,7 +206,7 @@ CASES = [
     ("writer_down", "now", "paused", "todo"),
     ("writer_down", "status", "waiting", "todo"),
     ("capa_candidates", "later", "pending", "options"),
-    ("capa_overdue", "later", "overdue", "todo"),
+    ("capa_overdue", "later", "overdue", "options"),
     ("qualification_expiring", "later", "expiring", "todo"),
     ("qualification_expired", "later", "expired", "todo"),
     ("qualification_triggered", "later", "triggered", "todo"),
@@ -237,6 +260,9 @@ def test_case_frame(app_module, key, lane, state, options):
         if state == "weakened_test":
             assert "Undo the weakened test or check (skip_marker: tests/test_total.py)." in prompt
         assert not any("accept" in choice.lower() for choice in en["choices"])
+    if key == "capa_overdue":               # one overdue deviation at a time: record its investigation here, or ask for a draft
+        assert cases["en"]["choices"][:2] == ["Record the investigation", "Copy for the agent"], cases["en"]["choices"]
+        assert cases["de"]["choices"][:2] == ["Untersuchung erfassen", "Für den Agenten kopieren"], cases["de"]["choices"]
     if state == "manual_attest":            # one manual check at a time: confirm it, or ask for changes; no "confirm all"
         assert cases["en"]["choices"][:2] == ["I checked it: confirm", "It does not hold: ask for changes"], cases["en"]["choices"]
         assert cases["de"]["choices"][:2] == ["Ich habe es geprüft: bestätigen", "Es stimmt nicht: Änderungen erbitten"]
@@ -249,7 +275,7 @@ def test_case_frame(app_module, key, lane, state, options):
     # paths, timestamps, and untrusted text come from the fixture.
     data = {EVIDENCE, "Q123456", "example.invalid", "FixtureTool", "WebFetch", "act_demo", "agent:fixture",
             "plans/sample.md", "sample", "profile-01 ·", "rec_plan", "rec_done", "CAND-1", "DEV-0001", "V01", "V02",
-            "Demo Example human:demo",
+            "Demo Example human:demo", "human:demo",
             "alcoa:attributable", "signoff.refused: rec_refusal", "refused", "GO", "NO-GO", "· skip_marker: tests/test_total.py"}
     unchanged = words("en") & words("de")
     unchanged = {word for word in unchanged if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} [\w+:-]+", word)}
