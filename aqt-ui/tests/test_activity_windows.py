@@ -120,7 +120,7 @@ def export_log(log: Path, root: Path, project: Path):
         if isinstance(value, str):
             for path, replacement in replacements:
                 value = re.sub(re.escape(path), replacement, value, flags=re.IGNORECASE)
-            assert not re.search(r"[A-Z]:[\\/]|\\\\[^\\]", value, re.IGNORECASE), value
+            assert not re.search(r"(?<!\w)[A-Z]:[\\/]|\\\\[^\\]", value, re.IGNORECASE), value
         elif isinstance(value, dict):
             value = {key: redact(item) for key, item in value.items()}
         elif isinstance(value, list):
