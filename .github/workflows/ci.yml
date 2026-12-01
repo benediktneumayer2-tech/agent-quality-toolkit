@@ -62,9 +62,16 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.12"
-      - name: All package suites and the integration demo in Git Bash (the sensei sandbox and the egress box say they are not available on Windows)
+      - name: All package suites and the integration demo in Git Bash, including Windows Activity
         shell: bash
+        env:
+          S6_WINDOWS_SESSION_ARTIFACT: ${{ runner.temp }}/s6-session-win.jsonl
         run: scripts/test_all.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: s6-session-win
+          path: ${{ runner.temp }}/s6-session-win.jsonl
+          if-no-files-found: error
   clean-install:
     runs-on: ubuntu-latest
     steps:

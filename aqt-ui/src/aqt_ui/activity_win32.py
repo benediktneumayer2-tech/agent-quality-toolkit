@@ -4,9 +4,11 @@ from __future__ import annotations
 import ctypes as C
 from ctypes import wintypes as W
 import os
+from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 import threading
 
 
@@ -99,6 +101,8 @@ split_command_line = _function(shell, "CommandLineToArgvW", C.POINTER(W.LPWSTR),
 free = _function(kernel, "LocalFree", W.LPVOID, W.LPVOID)
 wait_handle = _function(kernel, "WaitForSingleObject", W.DWORD, W.HANDLE, W.DWORD)
 exit_code = _function(kernel, "GetExitCodeProcess", W.BOOL, W.HANDLE, DWORD_PTR)
+process_times = _function(kernel, "GetProcessTimes", W.BOOL, W.HANDLE, *([C.POINTER(W.FILETIME)] * 4))
+set_dll_directory = _function(kernel, "SetDllDirectoryW", W.BOOL, W.LPCWSTR)
 tcp_table = _function(iphlpapi, "GetExtendedTcpTable", W.DWORD, W.LPVOID, DWORD_PTR, W.BOOL,
                       W.ULONG, C.c_int, W.ULONG)
 
@@ -107,6 +111,32 @@ def checked(result):
     if not result:
         raise C.WinError(C.get_last_error())
     return result
+
+
+def system_environment(env: dict) -> dict:
+    """Remove the frozen app's private paths before starting an external program."""
+    bundle = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    for key, value in list(env.items()):
+        if key.startswith("_PYI_") or key in ("_MEIPASS2", "PYINSTALLER_RESET_ENVIRONMENT"):
+            del env[key]
+            continue
+        parts = value.split(os.pathsep)
+        kept = [part for part in parts if not Path(os.path.normpath(part.strip('"'))).is_relative_to(bundle)]
+        if kept != parts:
+            if any(kept):
+                env[key] = os.pathsep.join(kept)
+            else:
+                del env[key]
+    return env
+
+
+def _time(handle: int, *, ended: bool = False) -> float | None:
+    times = [W.FILETIME() for _ in range(4)]
+    if process_times(handle, *(C.byref(value) for value in times)):
+        value = times[int(ended)]
+        ticks = value.dwHighDateTime << 32 | value.dwLowDateTime
+        if ticks:
+            return (ticks - 116444736000000000) / 10_000_000  # FILETIME uses 100 ns ticks since 1601.
 
 
 def _program(handle: int) -> dict | None:
@@ -135,7 +165,7 @@ def _program(handle: int) -> dict | None:
                     argv = args[:count.value]
                 finally:
                     free(args)
-    return {"exe": exe, "argv": argv, "ppid": parent}
+    return {"exe": exe, "argv": argv, "ppid": parent, "started_at": _time(handle)}
 
 
 class Job:
@@ -159,6 +189,7 @@ class Job:
             raise
         self.closed = threading.Event()
         self.lock = threading.Lock()
+        self.roots: dict[int, int] = {}
         self.active: dict[int, tuple[int, dict]] = {}
         self.rows: list[dict] = []
         self.error: OSError | None = None
@@ -175,11 +206,14 @@ class Job:
         close_handle(self.port)
         for handle, _ in self.active.values():
             close_handle(handle)
+        for handle in self.roots.values():
+            close_handle(handle)
 
-    def start(self, argv: list[str], cwd, env: dict | None = None, *, flags: int = 0) -> int:
+    def start(self, argv: list[str], cwd, env: dict | None = None, *, flags: int = 0,
+              command_line: str | None = None) -> int:
         startup = _StartupInfo(cb=C.sizeof(_StartupInfo))
         info = _ProcessInfo()
-        command = C.create_unicode_buffer(subprocess.list2cmdline(argv))
+        command = C.create_unicode_buffer(command_line or subprocess.list2cmdline(argv))
         block = None if env is None else C.create_unicode_buffer(
             "\0".join(f"{key}={value}" for key, value in sorted(env.items(), key=lambda item: item[0].upper())) + "\0"
         )
@@ -189,13 +223,32 @@ class Job:
             checked(assign_job(self.handle, info.process))
             if resume_thread(info.thread) == 0xFFFFFFFF:
                 raise C.WinError(C.get_last_error())
+            self.roots[info.pid] = info.process
+            info.process = None
             return info.pid
         except BaseException:
             stop_process(info.process, 1)
             raise
         finally:
             close_handle(info.thread)
-            close_handle(info.process)
+            if info.process:
+                close_handle(info.process)
+
+    def running(self, root_pid: int) -> bool:
+        return wait_handle(self.roots[root_pid], 0) == WAIT_TIMEOUT
+
+    def contains(self, pid: int) -> bool:
+        handle = open_process(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            return self._member(handle)
+        finally:
+            close_handle(handle)
+
+    def _member(self, handle: int) -> bool:
+        member = W.BOOL()
+        return bool(is_in_job(handle, self.handle, C.byref(member)) and member.value)
 
     def accounting(self) -> tuple[int, int]:
         info = _Accounting()
@@ -225,7 +278,7 @@ class Job:
                     return
                 continue
             pid = value.value
-            if code.value == JOB_OBJECT_MSG_NEW_PROCESS:
+            if pid and code.value == JOB_OBJECT_MSG_NEW_PROCESS:
                 self._new(pid)
             elif code.value in (JOB_OBJECT_MSG_EXIT_PROCESS, JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS):
                 with self.lock:
@@ -236,8 +289,7 @@ class Job:
         if not handle:
             return
         try:
-            member = W.BOOL()
-            if not is_in_job(handle, self.handle, C.byref(member)) or not member.value:
+            if not self._member(handle):
                 return
             row = _program(handle)
             if row is None:
@@ -245,7 +297,7 @@ class Job:
             with self.lock:
                 if pid in self.active:
                     return
-                row.update(pid=pid, exit=None)
+                row.update(pid=pid, exit=None, ended_at=None)
                 self.rows.append(row)
                 self.active[pid] = handle, row
                 handle = None
@@ -259,7 +311,7 @@ class Job:
         handle, row = self.active[pid]
         code = W.DWORD()
         if wait_handle(handle, 0) == 0 and exit_code(handle, C.byref(code)):
-            row["exit"] = code.value
+            row.update(exit=code.value, ended_at=_time(handle, ended=True))
             del self.active[pid]
             close_handle(handle)
 
@@ -269,9 +321,9 @@ _TCP4 = struct.Struct("=I4sH2x4sH2xI")
 _TCP6 = struct.Struct("=16sIH2x16sIH2xII")
 
 
-def tcp_connections(pids: set[int]):
+def tcp_connections(pids: set[int] | None = None):
     """Yield (pid, local address, local port, remote address, remote port) for current job processes."""
-    if not pids:
+    if pids == set():
         return
     for family, layout in ((socket.AF_INET, _TCP4), (socket.AF_INET6, _TCP6)):
         size = W.DWORD()
@@ -290,6 +342,6 @@ def tcp_connections(pids: set[int]):
                 _, local, local_port, remote, remote_port, pid = row
             else:
                 local, _, local_port, remote, _, remote_port, _, pid = row
-            if pid in pids and remote_port:
+            if remote_port and (pids is None or pid in pids):
                 yield pid, socket.inet_ntop(family, local), socket.ntohs(local_port), \
                     socket.inet_ntop(family, remote), socket.ntohs(remote_port)

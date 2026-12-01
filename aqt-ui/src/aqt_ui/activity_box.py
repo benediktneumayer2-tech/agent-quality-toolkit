@@ -470,8 +470,9 @@ def probe_box(bwrap: str, tracer: str) -> tuple[bool, str | None]:
 class Connections:
     """Use the existing egress recorder's opened and observed hooks as TCP rows."""
 
-    def __init__(self, log: SessionLog):
+    def __init__(self, log: SessionLog, *, via: str | None = None):
         self.log = log
+        self.fields = {"via": via} if via else {}
         self.opened: dict[str, tuple[int, int, int]] = {}
 
     @staticmethod
@@ -506,7 +507,8 @@ class Connections:
         seq = self.log.emit("connection", t=(data.get("timing", {}).get("start") or stamp()),
                             host=dest["host"], port=dest["port"], proto="tcp",
                             result="refused" if data.get("decision") == "refused" or data.get("error") else "allowed",
-                            pid=chain[0]["pid"] if chain else None, pid_hint=bool(chain), bytes_out=up, bytes_in=down)
+                            pid=chain[0]["pid"] if chain else None, pid_hint=bool(chain), bytes_out=up, bytes_in=down,
+                            **self.fields)
         if record["action"] == "opened":
             self.opened[record["id"]] = (seq, up, down)
         return True

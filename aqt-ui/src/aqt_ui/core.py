@@ -241,7 +241,7 @@ class Core:
             return Response(200, {**build(self), "project_count": sum(p.is_dir() for p in self.config.projects),
                                   "running_sessions": self.activity.running()})
         if route == ("GET", "sessions"):
-            if not platform.IS_LINUX:
+            if not (platform.IS_LINUX or platform.IS_WINDOWS):
                 raise ActivityProblem("activity_linux", 501)
             return Response(200, {"sessions": self.activity.list()})
         if req.method == "GET" and len(parts) in (2, 3) and parts[0] == "sessions":
@@ -479,6 +479,10 @@ class Core:
         if route == ("POST", "settings", "timestamp"):
             return self._setup_step(req, self.trail.set_timestamp)
         if route in (("GET", "settings", "observe-every-start"), ("POST", "settings", "observe-every-start")):
+            if platform.IS_WINDOWS:
+                def unavailable(_body):
+                    raise ActivityProblem("activity_observe_shell", 501)
+                return unavailable(None) if req.method == "GET" else self._session_change(req, unavailable)
             from .activity_wrappers import observe_status, set_observe
             return Response(200, observe_status()) if req.method == "GET" else self._session_change(req, set_observe)
         if route == ("GET", "settings", "autostart"):
@@ -703,7 +707,7 @@ def watch_queue(core: Core, write: Callable[[dict], None], stop: threading.Event
             body = None
         if body is not None:
             write({"event": "queue", "body": body})
-        if platform.IS_LINUX:
+        if platform.IS_LINUX or platform.IS_WINDOWS:
             try:
                 fresh = core.activity.states(repair=core.mode.decisions)
                 if fresh != sessions:
