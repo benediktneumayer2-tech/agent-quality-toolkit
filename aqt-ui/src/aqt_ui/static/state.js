@@ -27,7 +27,7 @@ const W = WORDS;
 
 // The lane of a queue entry. The core sends item.lane; the table is only for an older core that does not.
 const LATER_KEYS = new Set(["case_warned", "case_warned_tool", "capa_candidates", "capa_overdue", "qualification_expired",
-  "qualification_expiring", "qualification_triggered", "plan_error", "review_due", "review_params", "unanchored", "test_mode",
+  "qualification_expiring", "qualification_triggered", "qualification_waiting", "plan_error", "review_due", "review_params", "unanchored", "test_mode",
   "refusals", "alcoa_fail", "spooled"]);
 export function laneOf(item) {
   if (["now", "later", "status"].includes(item.lane)) return item.lane;

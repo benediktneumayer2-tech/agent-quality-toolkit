@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A person **approves or rejects a qualification run in the app**. The run's case (or a new *Qualification run waiting*
+  case for a subject that has none) shows AQT's records of the run (when, started by whom), the protocol and whether
+  it is the one locked for the subject now, the conclusion with each criterion's limit beside the measured value, the
+  thresholds and whether they are the ones in use, the triggers and the previous approval, and the report under
+  *Read the report* (the run's own text, hidden characters shown). *Approve this run* and *Reject this run* record
+  what `aqt-validate qualify` records (`POST /api/qualifications/decide`), bound to the report's hash; a run that does
+  not meet its protocol is only rejected, and one that cannot be decided shows aqt-validate's reason with *Copy for
+  the agent*, whose request aqt-ui builds for a detector or an AI reviewer. Records › Qualifications shows "run
+  waiting" and opens the case.
+- A deviation's approval by another person reads "Waits for another person" when a person implemented the action; the
+  only registered person who implemented it is shown the way out; a planned action has *Check again*.
 - A deviation's **corrective action in the app**, one next step per state: *Plan a corrective action* (kind from
   aqt-capa's list, target file, typed or chosen in the desktop app's file dialog, what changes, the effectiveness
   window; the pad says *You record: the plan of a corrective action for DEV-…*); for a planned action *Copy for the

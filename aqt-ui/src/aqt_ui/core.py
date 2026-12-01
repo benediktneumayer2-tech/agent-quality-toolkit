@@ -402,6 +402,12 @@ class Core:
                 "close", route[2], reason=str(body.get("reason") or ""), passphrase=req.secret or "",
                 signer_id=body.get("signer_id"), human_check=check, shown_version=str(body.get("version") or ""),
                 no_action=bool(body.get("no_action"))))
+        if route == ("POST", "qualifications", "decide"):
+            from .views.qualifications import decide
+            return self._decide(req, lambda body, check: decide(
+                str(body.get("run") or ""), decision=str(body.get("decision") or ""),
+                report_sha256=str(body.get("report_sha256") or ""), reason=str(body.get("reason") or ""),
+                passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check))
         if route == ("GET", "qualifications"):
             from .views.qualifications import qualifications
             return Response(200, qualifications(self.config.qualification_warn_days))
@@ -663,6 +669,7 @@ NOTICE_DE = {
     "qualification_expired": "Qualifizierung von {subject} abgelaufen",
     "qualification_expiring": "Qualifizierung von {subject} läuft ab",
     "qualification_triggered": "Erneute Qualifizierung von {subject} nötig",
+    "qualification_waiting": "Ein Lauf von {subject} wartet auf deine Entscheidung",
 }
 
 

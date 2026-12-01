@@ -1249,7 +1249,7 @@ const KIND_NAMES = { case_held: "Held page", case_held_tool: "Held tool result",
   trail_changed: "The log does not verify", trail_problems: "The log does not verify", writer_down: "Recording is paused",
   spooled: "Records waiting to be filed", alcoa_fail: "Evidence check failed", capa_candidates: "Possible deviations",
   capa_overdue: "Investigation overdue", qualification_expired: "Qualification expired", qualification_expiring: "Qualification expiring",
-  qualification_triggered: "Requalification triggered", review_due: "Log review due", review_params: "Review settings differ",
+  qualification_triggered: "Requalification triggered", qualification_waiting: "Qualification run waiting", review_due: "Log review due", review_params: "Review settings differ",
   unanchored: "Time stamp is old", test_mode: "Test mode is on", refusals: "Refused decision attempts" };
 function kindName(item) {
   if (!item) return "";
@@ -1745,26 +1745,109 @@ const CASES = {
     f.decide(t("What to do"), todo(againRow(() => checkAgain())));
   },
 
-  async qualification({ main, item, rest }) {
+  async qualification({ main, item, rest, notice, done }) {
     const data = await api("/api/qualifications");
     const subject = rest.join(":");
     const q = data.qualifications.find((x) => x.subject_id === subject);
-    const kind = q && q.kind === "reviewer" ? "reviewer" : "detector";
-    const prompt = t("Please run the validation of {subject} again under its locked protocol, and show me the new run's report: its conclusion, its results against the protocol's criteria, and the folder of the run. Write no command for me; I approve the run myself.", { subject });
-    const f = caseAnatomy(main, item, { subject,
-      sentence: q && q.state === "expired" ? t("The qualification of {subject} has expired.", { subject })
-        : q && q.state === "triggered" ? t("Something changed that requires {subject} to be qualified again.", { subject }) : t("The qualification of {subject} expires soon.", { subject }),
-      why: t("Its results count only while it is qualified. A new run under the locked protocol renews it."),
-      evidence: q ? readings([[t("Kind"), codeWord("validate.kind.", q.kind)], [t("Valid until"), fmtTime(q.valid_until)], [t("Approved by"), `${q.approver_name || ""} ${q.approver || ""}`.trim() || "–"],
-        [t("Triggers"), triggerWords(q.triggers) || t("none recorded")]]) : h("p", { text: t("Not found.") }),
-      details: [q ? kv([[t("Decision"), t(q.decision)], [t("Conclusion"), codeWord("validate.conclusion.", q.conclusion)], [t("Record"), h("code", { text: q.record })]]) : null, promptPart(prompt),
-        commandsPart([[t("Run the validation again under the locked protocol and qualify the new run, in your own terminal:"),
-          `aqt-validate ${kind} run protocol.toml --out runs/<new>`, 'aqt-validate qualify runs/<new> --approve --reason "…"']]),
-        linksPart([[t("Open in {view}", { view: t("Qualifications") }), `/records/qualifications?item=${encodeURIComponent(subject)}`]])] });
-    f.decide(t("What to do"), todo(agentRow(prompt), againRow(() => checkAgain())),
-      h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Approving the new run needs a terminal for now; the command is under Details.") })));
+    const w = (data.waiting || []).find((x) => x.subject_id === subject);
+    const kind = (w && w.kind) || (q && q.kind) || "detector";
+    const prompt = q ? msgOf(q, "prompt") : "";
+    const links = linksPart([[t("Open in {view}", { view: t("Qualifications") }), `/records/qualifications?item=${encodeURIComponent(subject)}`]]);
+    const commands = commandsPart([[t("Run the validation again under the locked protocol, into AQT's runs folder (agent or you):"), `aqt-validate ${kind === "reviewer" ? "reviewer" : "detector"} run protocol.toml`],
+      w ? [t("The same decision in a terminal; it asks for your passphrase there."), `aqt-validate qualify ${sq(w.folder)} --approve --reason "…"`] : null]);
+    if (notice) {
+      const approved = notice.data && notice.data.decision === "approve";
+      caseAnatomy(main, item, { subject, kind: t("Qualification"), notice,
+        sentence: approved ? t("The qualification of {subject} is approved until {date}.", { subject, date: String(notice.data.valid_until || "").slice(0, 10) })
+          : t("The run of {subject} is rejected.", { subject }),
+        why: t("A qualification says that the {kind} works as its locked protocol requires. Its results count only while it is valid.", { kind: codeWord("validate.kind.", kind) }),
+        evidence: q ? qualificationReadings(q) : h("p", { text: t("Not found.") }), details: [links] });
+      return;
+    }
+    const decidable = w && (w.can_approve || w.can_reject);
+    const f = caseAnatomy(main, item, { subject, kind: w ? t("Qualification run waiting") : null,
+      sentence: decidable ? t("A new run of {subject} waits for your decision.", { subject })
+        : w ? t("A new run of {subject} cannot be decided here.", { subject })
+          : q && q.state === "expired" ? t("The qualification of {subject} has expired.", { subject })
+            : q && q.state === "triggered" ? t("Something changed that requires {subject} to be qualified again.", { subject }) : t("The qualification of {subject} expires soon.", { subject }),
+      why: w ? t("A qualification says that the {kind} works as its locked protocol requires. Read the run's report before you decide.", { kind: codeWord("validate.kind.", kind) })
+        : t("Its results count only while it is qualified. A new run under the locked protocol renews it."),
+      evidence: w ? runEvidence(w, q, data.thresholds) : q ? qualificationReadings(q) : h("p", { text: t("Not found.") }),
+      details: [q && q.record ? kv([[t("Decision"), t(q.decision)], [t("Conclusion"), codeWord("validate.conclusion.", q.conclusion)], [t("Record"), h("code", { text: q.record })]]) : null,
+        w ? kv([[t("Run"), h("code", { text: w.run_id })], [t("Folder"), h("code", { text: w.folder })], [t("Report"), hashButton(w.report_sha256, 20)]]) : null,
+        prompt ? promptPart(prompt) : null, commands, links] });
+    if (decidable) {
+      f.decide(t("Your options"), runDecision(w, data.signers, { onDone: done,
+        onStale: () => { toast(t("This changed while you were reading. The case is shown again.")); checkAgain(); } }),
+      w.can_approve ? null : h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("This run does not meet its protocol, so it can only be rejected here.") })));
+      return;
+    }
+    f.decide(t("What to do"), w ? h("p", { class: "result refused", text: msgOf(w, "problem") }) : null,
+      todo(prompt ? agentRow(prompt) : null, againRow(() => checkAgain())));
   },
 };
+
+// ---- a qualification run that waits for a person: AQT's records of the run, the protocol, the conclusion with the
+// protocol's limits beside the measured numbers, the thresholds, the triggers and the previous approval; the report
+// itself (written by the agent's command: data, hidden characters shown) under "Read the report".
+const BOUND_WORDS = { lower: "lower bound", upper: "upper bound", point: "measured rate" };
+function pct(ppm) { return ppm == null ? "–" : `${num(Math.round(ppm / 100) / 100)} %`; }
+const OP_SIGNS = { ">=": "≥", "<=": "≤", ">": ">", "<": "<", "==": "=" };
+function criterionRow(c) {
+  const op = OP_SIGNS[c.op] || c.op;
+  const limit = c.target_ppm != null ? `${op} ${pct(c.target_ppm)}` : `${op} ${c.target ?? "–"}`;
+  let measured = "–";
+  if (c.observed && typeof c.observed === "object") {
+    const key = { lower: "lower1_ppm", upper: "upper1_ppm", point: "rate_ppm" }[c.bound] || "rate_ppm";
+    measured = `${pct(c.observed[key])} (${t(BOUND_WORDS[c.bound] || "measured rate")}, ${c.observed.k ?? "–"}/${c.observed.n ?? "–"})`;
+  } else if (c.observed_ppm != null) measured = pct(c.observed_ppm);
+  else if (c.observed != null) measured = String(c.observed);
+  const status = { pass: ["pass", t("met")], fail: ["fail", t("not met")], inconclusive: ["warn", t("inconclusive")] }[c.status] || ["neutral", c.status || "–"];
+  return [`${c.id} · ${c.metric}${c.band ? ` · ${c.band}` : ""}`, h("span", {}, st(status[0], status[1]), ` ${t("limit {limit}, measured {measured}", { limit, measured })}`)];
+}
+function qualificationReadings(q) {
+  return readings([[t("Kind"), codeWord("validate.kind.", q.kind)], q.valid_until ? [t("Valid until"), fmtTime(q.valid_until)] : null,
+    [t("Approved by"), `${q.approver_name || ""} ${q.approver || ""}`.trim() || "–"], [t("Triggers"), triggerWords(q.triggers) || t("none recorded")]]);
+}
+function runEvidence(w, q, thresholds) {
+  const protocol = w.protocol || {};
+  const locked = w.locked || null;
+  const matches = locked && locked.sha256 === protocol.sha256;
+  const inUse = thresholds && !thresholds.error && thresholds.sha256 && w.thresholds_sha256 ? thresholds.sha256 === w.thresholds_sha256 : null;
+  const who = w.started_by || {};
+  return [readings([[t("Subject"), w.subject_id], [t("Kind"), codeWord("validate.kind.", w.kind)],
+    [t("Run"), fmtTime(w.run_time)], [t("Started by"), h("span", { class: "mono", text: who.id || "–" })],
+    [t("Validation protocol"), h("span", {}, h("span", { class: "mono", text: `${protocol.id || "–"} · ${short(protocol.sha256, 12)}` }), " ",
+      locked ? (matches ? st("pass", t("the locked one")) : st("fail", t("not the locked one ({id})", { id: locked.id }))) : st("warn", t("no lock found for this subject")))],
+    [t("Conclusion"), stWord(w.conclusion === "meets" ? "pass" : "warn", codeWord("validate.conclusion.", w.conclusion))]]),
+  w.criteria.length ? h("section", { class: "step-part" }, h("h3", { class: "screen-legend" }, h("span", { text: t("The protocol's criteria") })), readings(w.criteria.map(criterionRow))) : null,
+  readings([w.kind === "detector" ? [t("Thresholds"), h("span", {}, h("span", { class: "mono", text: short(w.thresholds_sha256, 12) }), " ",
+      inUse === null ? "" : inUse ? st("pass", t("the file in use")) : st("warn", t("not the file in use"))), ] : null,
+    [t("Triggers"), q && (q.triggers || []).length ? triggerWords(q.triggers) : t("none recorded")],
+    [t("Previous approval"), q && q.record ? `${t(q.decision || "–")} · ${fmtTime(q.time)} · ${q.approver || "–"}` : t("none")]]),
+  w.report ? h("details", { class: "read-report" }, h("summary", { class: "tbtn" }, icon("file-text", "s"), h("span", { text: t("Read the report") })),
+    h("p", { class: "screen-note", text: t("The report is the run's own text, written by the agent's command; hidden characters show as <U+XXXX>.") }),
+    textBlock("text plain report", t("The run's report"), w.report),
+    w.report_cut ? h("p", { class: "screen-note", text: t("The report is longer; the rest is in the run's folder (see Details).") }) : null) : null];
+}
+function runDecision(w, signers, { onDone, onStale }) {
+  const date = fmtTime(w.run_time);
+  const until = String(w.valid_until || "").slice(0, 10);
+  const kindWords = codeWord("validate.kind.", w.kind);
+  return decisionPanel({ bare: true, signers, onDone, note: t(CAPA_NOTE),
+    actions: [w.can_approve ? { id: "approve", label: t("Approve this run"), icon: "check", meaning: "approved", unsigned: true, legend: t("You approve"), onStale,
+      signs: t("the qualification of {subject} from the run of {date}. Valid until {until}.", { subject: w.subject_id, date, until }),
+      button: t("APPROVE QUALIFICATION"),
+      consequence: t("The {kind} counts as qualified until {until}. From then on AQT watches the triggers of its protocol.", { kind: kindWords, until }),
+      reversible: ["lock", t("Stays on record; a later run is decided anew.")] } : null,
+    { id: "reject", label: t("Reject this run"), icon: "x", danger: true, meaning: "rejected", unsigned: true, legend: t("You reject"), onStale,
+      signs: t("the qualification of {subject} from the run of {date}.", { subject: w.subject_id, date }),
+      button: t("REJECT QUALIFICATION"),
+      consequence: t("The run does not qualify the {kind}. Your reason is recorded with the decision.", { kind: kindWords }),
+      reversible: ["lock", t("Stays on record; a new run can be decided later.")] }].filter(Boolean),
+    subject: { label: t("run {run} of {subject}", { run: w.run_id, subject: w.subject_id }), summary: codeWord("validate.conclusion.", w.conclusion) },
+    submit: (a, values) => post("/api/qualifications/decide", { ...values, run: w.run_id, decision: a.id, report_sha256: w.report_sha256 }) });
+}
 
 // The gate's decision in words (GO and NO-GO stay as they are).
 function gateWord(decision) { return decision === "MANUAL_VERIFY_REQUIRED" ? t("manual check needed") : decision || "–"; }
@@ -2575,15 +2658,20 @@ async function renderQualifications(main, part) {
   const data = await api("/api/qualifications");
   const col = recordsCol(part);
   put(clear(main), col);
-  const words = (q) => ({ valid: t("valid until {date}", { date: String(q.valid_until).slice(0, 10) }), expiring: tn(q.days_left, "expires in 1 day", "expires in {n} days"),
-    expired: t("expired"), triggered: t("triggered: {list}", { list: triggerWords(q.triggers) }), rejected: t("rejected") })[q.state];
+  const words = (q) => (q.waiting ? t("run waiting") : { valid: t("valid until {date}", { date: String(q.valid_until).slice(0, 10) }), expiring: tn(q.days_left, "expires in 1 day", "expires in {n} days"),
+    expired: t("expired"), triggered: t("triggered: {list}", { list: triggerWords(q.triggers) }), rejected: t("rejected") }[q.state]);
+  const tone = (q) => (q.waiting ? "warn" : q.state);
+  const caseKey = (q) => (q.waiting || ["expired", "expiring", "triggered"].includes(q.state)
+    ? inspSection(null, wideKey(t("Open the case"), "hand-stop", () => { closeSheet(); go(casePath({ id: `qualification:${q.subject_id}` })); })) : null);
   if (!data.qualifications.length) put(col, h("p", { class: "act-empty", text: data.installed ? t("No qualification recorded yet. A person qualifies a detector after a validation run.") : t("The validation tool is not installed here.") }));
   else {
     const list = recordList({ label: t("Qualifications"), cols: [[t("Subject"), "title"], [t("Status"), "end"], [t("Kind"), "sub"], [t("Days left"), "sub"], [t("Approver"), "wide"], [t("Thresholds"), "wide"]],
-      rows: data.qualifications.map((q) => ({ id: q.subject_id, cells: [h("span", { class: "break", text: q.subject_id }), stWord(q.state, words(q)), codeWord("validate.kind.", q.kind),
+      rows: data.qualifications.map((q) => ({ id: q.subject_id, cells: [h("span", { class: "break", text: q.subject_id }), stWord(tone(q), words(q)), codeWord("validate.kind.", q.kind),
         q.days_left ?? "–", h("span", { class: "mono", text: q.approver || "" }), q.same_thresholds === null ? "–" : q.same_thresholds ? stWord("pass", t("same as qualified")) : stWord("warn", t("different file in use"))],
       open: () => setInspector(
-        inspSection(t("Qualification"), h("p", { class: "insp-title", text: q.subject_id }), stWord(q.state, words(q)),
+        inspSection(t("Qualification"), h("p", { class: "insp-title", text: q.subject_id }), stWord(tone(q), words(q))),
+        caseKey(q),
+        inspSection(null,
           kv([[t("Kind"), codeWord("validate.kind.", q.kind)], [t("Decision"), t(q.decision)], [t("Conclusion"), codeWord("validate.conclusion.", q.conclusion)], [t("Valid until"), fmtTime(q.valid_until)], [t("Approved by"), `${q.approver_name || ""} ${q.approver || ""}`],
             [t("Reason"), q.reason], [t("Band"), q.band ? t(q.band) : "–"], [t("Expected FPR ≤"), q.expected_fpr_upper_ppm != null ? `${num(q.expected_fpr_upper_ppm)} ppm` : "–"], [t("Record"), h("code", { text: q.record })],
             [t("Triggers"), triggerWords(q.triggers) || t("none recorded")]])),
@@ -2598,8 +2686,8 @@ async function renderQualifications(main, part) {
       : h("div", { class: "screen au-screen" }, readings([[t("Version"), x.version || "–", "mono"], [t("Calibrated"), x.calibrated ? lampWord("finished", t("calibrated")) : lampWord("warn", t("not calibrated (defaults)"))]]))),
   pageDetails(x && !x.error ? kv([["SHA-256", hashButton(x.sha256, 20)], [t("File"), h("span", { class: "mono break", text: x.path })]]) : null,
     detailText(t("Requalification triggers are shown as recorded; aqt-validate check in a terminal evaluates and records new ones.")),
-    commandsPart([[t("Qualify a new run in your own terminal (a detector or an AI reviewer):"), "aqt-validate detector run protocol.toml --out runs/<new>",
-      "aqt-validate reviewer run protocol.toml --out runs/<new>", 'aqt-validate qualify runs/<new> --approve --reason "…"']])));
+    commandsPart([[t("A new run under the locked protocol goes into AQT's runs folder; it is then decided on its case page:"), "aqt-validate detector run protocol.toml",
+      "aqt-validate reviewer run protocol.toml"]])));
 }
 
 // ---- Records › Verify a signature ---------------------------------------------------------------------------------
@@ -5920,7 +6008,7 @@ async function renderHelp(main) {
       h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Enter never decides. A decision needs your passphrase and the Sign key: a click, or Space after you moved to it with Tab.") }))),
     pageGroup(t("Words used here"), glossaryList()),
     pageGroup(t("In a terminal"), h("p", { class: "conseq", text: t("Everything the app does, the aqt command does too, for agents, scripts and anyone who likes the terminal. Both write to the same audit trail.") }),
-      h("p", { class: "conseq", text: t("A few rare tasks of a person still need the terminal: another signer or a new key, test mode and your own review settings, fully disconnecting a project, signing a file, Sensei and the outbound checkpoint, a review of a change by a person, opening or reclassifying a deviation by hand, extending an effectiveness check, and qualifying a detector or an AI reviewer. A deviation's investigation and its corrective action are recorded here in the app.") }),
+      h("p", { class: "conseq", text: t("A few rare tasks of a person still need the terminal: another signer or a new key, test mode and your own review settings, fully disconnecting a project, signing a file, Sensei and the outbound checkpoint, a review of a change by a person, opening or reclassifying a deviation by hand, extending an effectiveness check, and writing or locking a validation protocol. A deviation's investigation and corrective action, and the decision on a qualification run, are recorded here in the app.") }),
       pageDetails(commandSection(S.setup)))));
 }
 

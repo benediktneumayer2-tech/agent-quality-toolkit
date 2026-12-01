@@ -322,6 +322,8 @@ DECISIONS = {
     "capa-implement": ("/api/capa/actions/CAPA-0001-1/implement", {"version": "rec_x", "expected_sha256": "sha256:x"},
                        "capa.refused"),
     "capa-cancel": ("/api/capa/actions/CAPA-0001-1/cancel", {"version": "rec_x"}, "capa.refused"),
+    "qualify": ("/api/qualifications/decide", {"run": "20261130T090000Z-abc123", "decision": "approve", "report_sha256": "sha256:x"},
+                "validate.refused"),
     "capa-approve": ("/api/capa/actions/DEV-0001-A1/approve", {"expected_hash": "sha256:x"}, "signoff.refused"),
     "review": ("/api/trail/review/rv_000000000000/sign", {"head": "sha256:x", "dispositions": {"all": "ok"}},
                "trail.refused"),

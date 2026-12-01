@@ -247,3 +247,9 @@ details.diagnostics > .conseq { margin: 8px 0; }
 .window-pair .pair { display: inline-flex; align-items: center; gap: 8px; }
 .window-pair .well { width: 6.5rem; }
 .window-pair .unit { font: var(--type-body-m); color: var(--text-1); }
+
+/* ---- a qualification run: its report under "Read the report" (the run's own text) ---------------------------- */
+.read-report { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--screen-line); }
+.read-report > summary { list-style: none; display: inline-flex; margin: 0 -8px; }
+.read-report > summary::-webkit-details-marker { display: none; }
+.read-report pre.report { margin: 8px 0 0; max-height: 420px; overflow: auto; white-space: pre-wrap; }
