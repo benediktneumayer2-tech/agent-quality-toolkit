@@ -1,4 +1,4 @@
-"""Terminal entry point for a Linux session, independent of the core."""
+"""Terminal entry point for a POSIX Activity session, independent of the core."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from types import SimpleNamespace
 import uuid
 from pathlib import Path
@@ -257,13 +258,52 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
     return [*args, *mounts.arguments(), *settings], command + list(extra), mounts, version, hook_port
 
 
+def _keep_running(_signum, _frame) -> None:
+    # A caught disposition resets to default when the harness execs.
+    pass
+
+
+class LauncherTerminal:
+    def __init__(self):
+        self.interrupted: tuple[int, float] | None = None
+        for number in (signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU):
+            signal.signal(number, _keep_running)
+        for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, self._interrupt)
+
+    def _interrupt(self, number, _frame) -> None:
+        # The supervisor handles the request at a safe point, including during startup.
+        if self.interrupted is None:
+            self.interrupted = number, time.time()
+
+    def flush(self) -> None:
+        if os.isatty(0):
+            import termios
+
+            # The harness may have changed the foreground process group.
+            previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
+            try:
+                termios.tcflush(0, termios.TCIFLUSH)
+            except termios.error:
+                pass  # The terminal may already have hung up.
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
 class Control:
-    def __init__(self, listener: socket.socket, startup: socket.socket):
+    def __init__(self, listener: socket.socket, startup: socket.socket, terminal: LauncherTerminal | None = None):
         self.startup = startup
-        self.stopped_at: float | None = None
+        self.terminal = terminal
+        self._stop_requested: float | None = None
         self.process: subprocess.Popen | None = None
         listener.listen(4)
         threading.Thread(target=self._listen, args=(listener,), daemon=True, name="aqt-activity-stop").start()
+
+    @property
+    def stopped_at(self) -> float | None:
+        if self.terminal is not None and self.terminal.interrupted is not None:
+            return self.terminal.interrupted[1]
+        return self._stop_requested
 
     def _listen(self, listener):
         try:
@@ -276,7 +316,7 @@ class Control:
                             continue
                     except OSError:
                         continue
-                    self.stopped_at = time.time()
+                    self._stop_requested = time.time()
                     if self.process is not None:
                         self.process.kill()
                     return
@@ -288,6 +328,22 @@ class Control:
             self.startup.sendall(_dump(result))
         except OSError:
             pass  # The viewer may have closed while the launcher was starting.
+
+    def poll_box(self, process: subprocess.Popen) -> int | None:
+        # Only the supervisor waits on or signals this child. Popen.poll() omits stop notifications.
+        if process.returncode is not None:
+            return process.returncode
+        if self.stopped_at is not None:
+            process.kill()
+            return process.poll()
+        pid, status = os.waitpid(process.pid, os.WNOHANG | os.WUNTRACED)
+        if pid:
+            if os.WIFSTOPPED(status):
+                with suppress(ProcessLookupError):
+                    os.killpg(os.getpgid(pid), signal.SIGCONT)
+            else:
+                process.returncode = os.waitstatus_to_exitcode(status)
+        return process.returncode
 
 
 def _box_pid(fd: int) -> int:
@@ -311,6 +367,7 @@ class TracedBox:
         self.log = log
         self.token = uuid.uuid4().hex
         self.block = None
+        self.process = None
         outer_r, outer_w = os.pipe()
         inner_r, inner_w = os.pipe()
         gate_r, gate_w = os.pipe()
@@ -331,9 +388,8 @@ class TracedBox:
                 self.process = subprocess.Popen([*outer, "--", *trace, "--", *inner],
                                                 pass_fds=(outer_w, inner_w, gate_r, seccomp), stderr=stderr,
                                                 env={"PATH": os.defpath, "LC_ALL": "C"})
-                control.process = self.process
             if control.stopped_at is not None:
-                self.process.kill()
+                raise ActivityProblem("activity_start")
             for fd in (outer_w, inner_w, gate_r):
                 os.close(fd)
                 fds.remove(fd)
@@ -343,9 +399,8 @@ class TracedBox:
             self.block = gate_w
             fds.remove(gate_w)
         except BaseException:
-            if control.process is not None:
-                control.process.kill()
-                control.process.wait()
+            if self.process is not None:
+                self.close()
             raise
         finally:
             for fd in fds:
@@ -371,7 +426,7 @@ def probe_box(bwrap: str, tracer: str) -> tuple[bool, str | None]:
 
     with tempfile.TemporaryDirectory(prefix="aqt-box-") as directory, tempfile.TemporaryFile() as diagnostic:
         log = SessionLog(Path(directory))
-        control = SimpleNamespace(process=None, stopped_at=None)
+        control = SimpleNamespace(stopped_at=None)
         args = ["--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
                 "--unshare-cgroup-try", "--disable-userns", "--die-with-parent", "--clearenv",
                 "--dev", "/dev", "--proc", "/proc", "--ro-bind", "/usr", "/usr", "--chdir", "/"]
@@ -616,16 +671,17 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
             source_off("file_snapshot_failed", phase="start")
         programs = Programs(str(cwd or session["project"]), log.emit, log.update, init_pid=box.init_pid)
         scan_task = asyncio.create_task(rescan())
+        if control.stopped_at is not None:
+            raise ActivityProblem("activity_start")
         box.release()
         control.reply(ready=True)
         with log.raw_trace.open("rb") as trace:
-            waiting = asyncio.create_task(asyncio.to_thread(box.process.wait))
-            while not waiting.done():
+            while control.poll_box(box.process) is None:
                 read_trace(trace)
                 if proxy_task.done() and coverage["connections"] != "off":
                     coverage["connections"] = "off"
                     source_off("network_recorder_lost")
-                await asyncio.wait((waiting,), timeout=0.10)
+                await asyncio.sleep(0.10)
             ended = stamp()
             read_trace(trace)
             if not programs.finish(ended, stopped_at=control.stopped_at):
@@ -673,21 +729,21 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
     return box.process.returncode if reason == "harness_exited" else int(reason != "stopped")
 
 
-def run(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, extra: tuple[str, ...] = (),
-        cwd: Path | None = None) -> int:
+def run(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, terminal: LauncherTerminal,
+        extra: tuple[str, ...] = (), cwd: Path | None = None) -> int:
     with log.claim() as claimed:
         if not claimed or log.header.exists():
             raise ActivityProblem("activity_start")
         if platform.IS_MACOS:
             from .activity_macos import run as run_macos
-            return run_macos(log, project, harness, sock)
-        return run_linux(log, project, harness, sock, extra=extra, cwd=cwd)
+            return run_macos(log, project, harness, sock, terminal)
+        return run_linux(log, project, harness, sock, terminal, extra=extra, cwd=cwd)
 
 
-def run_linux(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, extra: tuple[str, ...],
-              cwd: Path | None) -> int:
+def run_linux(log: SessionLog, project: Path, harness: str, sock: socket.socket, terminal: LauncherTerminal, *,
+              extra: tuple[str, ...], cwd: Path | None) -> int:
     with control_listener(log.directory.name) as listener:
-        control = Control(listener, sock)
+        control = Control(listener, sock, terminal)
         try:
             tools = check_tools()
             box_args, command, mounts, version, hook_port = prepare(log, project, harness, extra, bwrap=tools[0], cwd=cwd)
@@ -782,6 +838,7 @@ def _wrapper_args(harness: str, extra: list[str]) -> list[str]:
 
 def main() -> int:
     args = sys.argv[1:]
+    terminal = None
     try:
         if args[:1] == ["--wrapped"] and len(args) >= 2:
             if not platform.IS_LINUX:
@@ -797,31 +854,46 @@ def main() -> int:
         wrapped = options[:1] == ["--in-place"] and len(options) >= 2
         if not wrapped and options not in ([], ["--unobserved"]):
             return 2
+        if options == ["--unobserved"]:
+            signal.signal(signal.SIGINT, _keep_running)
+        else:
+            terminal = LauncherTerminal()
         log = SessionLog(folder() / session)
         detach_appimage_runtime(log.directory, args)
-        signal.signal(signal.SIGINT, lambda *_: None)  # leave Ctrl-C for the command in the terminal
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             if wrapped:
-                return run(log, Path(project), harness, sock, extra=tuple(options[2:]), cwd=Path(options[1]))
-            sock.connect(control_address(session, startup=True))
-            if not local_peer(sock):
-                return 2
-            os.environ["PATH"] = terminal_path()
-            launch = run_unobserved if options else run
-            try:
-                return launch(log, Path(project).resolve(), harness, sock)
-            except Exception as error:
-                code = error.code if isinstance(error, ActivityProblem) else "activity_start"
+                result = run(log, Path(project), harness, sock, terminal=terminal,
+                             extra=tuple(options[2:]), cwd=Path(options[1]))
+            else:
+                sock.connect(control_address(session, startup=True))
+                if not local_peer(sock):
+                    return 2
+                os.environ["PATH"] = terminal_path()
                 try:
-                    sock.sendall(_dump({"code": code}))
-                except OSError:
-                    pass
-                raise
+                    selected = Path(project).resolve()
+                    result = (run_unobserved(log, selected, harness, sock) if terminal is None
+                              else run(log, selected, harness, sock, terminal=terminal))
+                except Exception as error:
+                    code = error.code if isinstance(error, ActivityProblem) else "activity_start"
+                    with suppress(OSError):
+                        sock.sendall(_dump({"code": code}))
+                    raise
+    except KeyboardInterrupt:
+        result = 128 + signal.SIGINT
     except Exception as error:
         code = error.code if isinstance(error, ActivityProblem) else "activity_start"
         problem = words(code)
         print(problem["message"], problem["message_de"], sep="\n", file=sys.stderr)
-        return 1
+        result = 1
+    finally:
+        if terminal is not None:
+            terminal.flush()
+    if terminal is not None:
+        if terminal.interrupted is not None:
+            return 128 + terminal.interrupted[0]
+        if result < 0:
+            return 128 - result
+    return result
 
 
 if __name__ == "__main__":

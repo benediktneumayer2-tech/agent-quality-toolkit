@@ -16,6 +16,7 @@ import pytest
 from aqt_evidence import platform, read_jsonl
 
 from aqt_egress import box
+from terminal_session import terminal, wait_for_output
 
 MACOS = pytest.mark.skipif(not platform.IS_MACOS, reason="Seatbelt (sandbox-exec) exists only on macOS")
 
@@ -162,6 +163,49 @@ def test_macos_box_local_endpoint_through_the_proxy_and_no_private_tmp(env, upst
     assert results["local"] == "200" and results["other"] == "502"     # the proxy refuses the host's loopback
     done, _ = run_box(env, upstream, "true", "--private-tmp")
     assert done.returncode != 0 and "--private-tmp is not available on macOS" in done.stderr
+
+
+@MACOS
+def test_macos_box_keeps_terminal_io_in_a_separate_session(env):
+    import termios
+
+    program = """\
+import errno
+import os
+import signal
+import termios
+
+assert os.getsid(0) == os.getpid()
+assert os.isatty(0)
+termios.tcgetwinsize(0)
+try:
+    os.tcgetpgrp(0)
+except OSError as error:
+    assert error.errno == errno.ENOTTY
+else:
+    raise AssertionError("the box kept a controlling terminal")
+
+
+def exit_on_interrupt(_number, _frame):
+    raise SystemExit(7)
+
+
+signal.signal(signal.SIGINT, exit_on_interrupt)
+print("terminal ready", flush=True)
+assert os.read(0, 100) == b"line of input\\n"
+print("read the terminal", flush=True)
+while True:
+    signal.pause()
+"""
+    command = [sys.executable, "-m", "aqt_egress.cli", "run", "--project", str(env), "--",
+               sys.executable, "-c", program]
+    output = env / "terminal.log"
+    with terminal(command, env, output) as (process, master, slave):
+        wait_for_output(process, output, "terminal ready")
+        os.write(master, b"line of input\n")
+        wait_for_output(process, output, "read the terminal")
+        os.write(master, termios.tcgetattr(slave)[6][termios.VINTR])
+        assert process.wait(15) == 7, output.read_text(errors="replace")
 
 
 @MACOS

@@ -469,7 +469,7 @@ def seatbelt_argv(command: list[str], *, port: int, public: dict[str, Path], pro
     facts = {"sandbox": "seatbelt", "version": box_version(), "tools": tool_facts(), "kernel": platform.release(),
              "profile_sha256": "sha256:" + hashlib.sha256(text.encode()).hexdigest(), "hidden": hidden,
              "read_only": read_only, "sockets_closed": closed[0] + closed[1], "network": f"localhost:{port} only",
-             "tmp": "shared", "new_session": False, "limits": MACOS_LIMITS}
+             "tmp": "shared", "new_session": access is None, "limits": MACOS_LIMITS}
     if access is not None:
         facts.update(hidden=list(map(str, access.hidden)), read_only=list(map(str, access.read_only)),
                      tmp=str(access.temp), services=list(access.services), limits="processes share the host process list")
@@ -519,7 +519,9 @@ class BoxProcess:
         try:
             argv, self.facts = seatbelt_argv(command, port=port, public=public, profile_path=profile_path,
                                              block_fd=block_r, token=self._token, private_tmp=private_tmp, access=access)
-            self.process = subprocess.Popen(argv, pass_fds=(block_r,), env=env, cwd=project)
+            # Standalone commands keep the terminal descriptors for I/O in their own session.
+            self.process = subprocess.Popen(argv, pass_fds=(block_r,), env=env, cwd=project,
+                                            start_new_session=self.facts["new_session"])
         except BaseException:
             os.close(block_r)
             os.close(block_w)

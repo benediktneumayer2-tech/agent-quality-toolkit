@@ -263,9 +263,10 @@ async def observe(log, project, harness, control, markers, root, proxy_listener,
             addon.refresh_addresses(await asyncio.to_thread(host_addresses))
 
     try:
+        if control.stopped_at is not None:
+            raise ActivityProblem("activity_start")
         box = BoxProcess(command, project=project, public={}, env=env, port=port,
                          profile_path=log.directory / "box.sb", seatbelt_access=access)
-        control.process = box.process
         deadline = time.monotonic() + 4
         while True:
             argv = platform.process_cmdline(box.init_pid) or []
@@ -298,11 +299,14 @@ async def observe(log, project, harness, control, markers, root, proxy_listener,
         })
         if coverage["files"] == "off":
             files.failed("start")
+        # Include the time from release through the first running sample in the measured gap.
         programs.sample()
+        if control.stopped_at is not None:
+            raise ActivityProblem("activity_start")
         box.release()
         control.reply(ready=True)
         scan_task = asyncio.create_task(rescan())
-        while box.process.poll() is None:
+        while control.poll_box(box.process) is None:
             if guard.poll() is not None:
                 break
             if proxy_task.done():
@@ -348,7 +352,7 @@ async def observe(log, project, harness, control, markers, root, proxy_listener,
     return result if reason == "harness_exited" else int(reason != "stopped")
 
 
-def run(log: SessionLog, project: Path, harness: str, startup: socket.socket) -> int:
+def run(log: SessionLog, project: Path, harness: str, startup: socket.socket, terminal) -> int:
     from aqt_egress.run import host_listener
     from .activity_box import Control
 
@@ -363,7 +367,7 @@ def run(log: SessionLog, project: Path, harness: str, startup: socket.socket) ->
             marker.touch(mode=0o600)
         hook.bind(str(root / "hook.sock"))
         hook.listen()
-        control = Control(listener, startup)
+        control = Control(listener, startup, terminal)
         _, sockets = host_listener()
         with sockets["proxy"] as proxy, ExitStack() as cleanup:
             try:
