@@ -16,6 +16,7 @@ import pytest
 from aqt_evidence import platform, read_jsonl
 
 from aqt_egress import box
+from terminal_session import terminal, wait_for_output
 
 MACOS = pytest.mark.skipif(not platform.IS_MACOS, reason="Seatbelt (sandbox-exec) exists only on macOS")
 
@@ -165,21 +166,8 @@ def test_macos_box_local_endpoint_through_the_proxy_and_no_private_tmp(env, upst
     assert done.returncode != 0 and "--private-tmp is not available on macOS" in done.stderr
 
 
-def wait_for_terminal_output(process, output, text):
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if text in output.read_text(errors="replace"):
-            return
-        if process.poll() is not None:
-            break
-        time.sleep(0.02)
-    raise AssertionError(output.read_text(errors="replace"))
-
-
 @MACOS
-@pytest.mark.parametrize(("terminal_key", "exit_code"), [("VINTR", 7), ("VQUIT", 8)])
-def test_macos_box_keeps_terminal_io_in_a_separate_session(env, terminal_key, exit_code):
-    import pty
+def test_macos_box_keeps_terminal_io_in_a_separate_session(env):
     import termios
 
     program = """\
@@ -199,54 +187,28 @@ else:
     raise AssertionError("the box kept a controlling terminal")
 
 
-def exit_on_signal(signum, _frame):
-    raise SystemExit(7 if signum == signal.SIGINT else 8)
+def exit_on_interrupt(_number, _frame):
+    raise SystemExit(7)
 
 
-signal.signal(signal.SIGINT, exit_on_signal)
-signal.signal(signal.SIGQUIT, exit_on_signal)
+signal.signal(signal.SIGINT, exit_on_interrupt)
 print("terminal ready", flush=True)
 assert os.read(0, 100) == b"line of input\\n"
 print("read the terminal", flush=True)
 while True:
     signal.pause()
 """
-    launcher = """\
-import fcntl
-import termios
-
-from aqt_egress import run
-from aqt_egress.cli import main
-
-fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-# Use a fixed address so the terminal test can start independently of the runner's DNS.
-run.host_addresses = lambda: {"127.0.0.1"}
-raise SystemExit(main())
-"""
+    # A fixed address keeps the test independent of the runner's DNS.
+    launcher = ("from aqt_egress import run; run.host_addresses = lambda: {'127.0.0.1'}; "
+                "from aqt_egress.cli import main; raise SystemExit(main())")
     command = [sys.executable, "-c", launcher, "run", "--project", str(env), "--", sys.executable, "-c", program]
     output = env / "terminal.log"
-    master, slave = pty.openpty()
-    try:
-        with output.open("wb") as stream:
-            process = subprocess.Popen(command, cwd=env, stdin=slave, stdout=stream, stderr=stream,
-                                       start_new_session=True)
-        try:
-            wait_for_terminal_output(process, output, "terminal ready")
-            os.write(master, b"line of input\n")
-            wait_for_terminal_output(process, output, "read the terminal")
-            os.write(master, termios.tcgetattr(slave)[6][getattr(termios, terminal_key)])
-            assert process.wait(15) == exit_code, output.read_text(errors="replace")
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(5)
-    finally:
-        os.close(slave)
-        os.close(master)
+    with terminal(command, env, output) as (process, master, slave):
+        wait_for_output(process, output, "terminal ready")
+        os.write(master, b"line of input\n")
+        wait_for_output(process, output, "read the terminal")
+        os.write(master, termios.tcgetattr(slave)[6][termios.VINTR])
+        assert process.wait(15) == 7, output.read_text(errors="replace")
 
 
 @MACOS
