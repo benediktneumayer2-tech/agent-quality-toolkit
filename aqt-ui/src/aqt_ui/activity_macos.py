@@ -143,11 +143,11 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, members: Mem
             if name != "Homebrew":
                 safe_grant(path.resolve(), home)
             mounts.add(path, path, "read", "dev_tools", name=name)
-    mounts.add(harness_state, harness_state, "write", "harness_state")
+    mounts.add(harness_state, harness_state, "write", "harness_state_mac")
     for part in CLAUDE_RO:
         path = harness_state / part
         if path.exists() and path.resolve().is_relative_to(harness_state):
-            mounts.add(path, path, "read", "harness_state")
+            mounts.add(path, path, "read", "harness_state_mac")
     for path in (command_path, binary):
         mounts.add(path, path, "read", "harness_program")
     mounts.add(cache, cache, "write", "aqt_cache")

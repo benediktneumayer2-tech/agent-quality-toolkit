@@ -233,6 +233,8 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             session = api("GET", route)
             assert session["state"] == "ended" and session["observed"] == "partial"
             assert {key: session[key] for key in expected} == expected
+            [harness_grant] = [row for row in session["grants"] if row["path"] == str(home / ".claude")]
+            assert harness_grant["code"] == "harness_state_mac" and harness_grant["mode"] == "write"
             rows = programs(route)
             assert any(row["harness"] and row["exit_known"] and row["exit"] == 7 for row in rows)
             assert all(not row["exit_known"] and row["exit"] is None for row in rows if not row["harness"])

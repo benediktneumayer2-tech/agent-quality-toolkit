@@ -42,7 +42,7 @@ SS_LINE = re.compile(r"^\S+\s+\S+\s+\d+\s+\d+\s+(.+?)\s+\d+\s+\S+\s+\d+\s.*?\bin
 # read-only system and program folders: sockets there are masked from the host's socket list, not by a walk
 LISTED_ONLY = ("system", "dev_tools", "harness_program")
 WRITABLE_PLACES = {
-    "project": "project", "worktree_git": "worktree_git", "harness_state": "harness",
+    "project": "project", "worktree_git": "worktree_git", "harness_state": "harness", "harness_state_mac": "harness",
     "aqt_cache": "cache", "box_home_tmp": "temp", "allowed_folder": "allowed",
 }
 
