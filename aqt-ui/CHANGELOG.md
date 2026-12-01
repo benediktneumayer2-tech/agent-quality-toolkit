@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A deviation's **corrective action in the app**, one next step per state: *Plan a corrective action* (kind from
+  aqt-capa's list, target file, typed or chosen in the desktop app's file dialog, what changes, the effectiveness
+  window; the pad says *You record: the plan of a corrective action for DEV-…*); for a planned action *Copy for the
+  agent*, *I did it myself: record* (the file's content hash as aqt-capa computes it now, bound to it: 409 when the
+  file changed; "You are recorded as the one who implemented it. Another person must approve it.") and *Cancel this
+  action* (with a reason); approval as before, never by the implementer; a status while the effect is checked; close
+  on an effective action; *Plan a further action* when it was not effective; recording the implementation again when
+  the file changed after it. `POST /api/capa/<dev>/actions`, `/api/capa/actions/<id>/implement` and `.../cancel` write
+  aqt-capa's own `capa.action` records. Every decision about a deviation is bound to its version, which now also moves
+  with an approval's signature; approving stays bound to the action's state and implementation record (409).
 - A person **records a deviation's investigation in the app**: Records › Deviations › one deviation is a page with
   the five steps as a meter (Investigation · Action · Approval · Effect · Closed; a step a deviation skips reads "not
   needed"), AQT's own records of the event (rule, source record, session, time) and one next-step block. *Record the

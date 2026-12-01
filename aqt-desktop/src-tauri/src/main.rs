@@ -133,6 +133,29 @@ async fn pick_folder(app: AppHandle, machines: State<'_, Machines>) -> Result<Op
     Ok(Some(path.display().to_string()))
 }
 
+/// The system's file dialog (the target file of a corrective action), opened in `start` when that is a folder here.
+/// The chosen file's path, or None when the person cancelled. Choosing changes nothing; the page puts the path into
+/// the form. Like the folder dialog, it shows this computer's files only.
+#[tauri::command]
+async fn pick_file(app: AppHandle, machines: State<'_, Machines>, start: Option<String>) -> Result<Option<String>, String> {
+    if let Some(machine) = machines.machine() {
+        return Err(format!("the file dialog shows this computer's files: type a path on {}", machine.name));
+    }
+    let start = start.map(std::path::PathBuf::from).filter(|dir| dir.is_dir());
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let dialog = app.dialog().file();
+        match start {
+            Some(dir) => dialog.set_directory(dir).blocking_pick_file(),
+            None => dialog.blocking_pick_file(),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(picked) = picked else { return Ok(None) };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    Ok(Some(path.display().to_string()))
+}
+
 /// --smoke: wait for the core, one request, the page's first answer; one JSON line; exit 0 or 1.
 async fn smoke(app: AppHandle) {
     let core = app.state::<Machines>().core();
@@ -247,6 +270,7 @@ fn main() {
             window::set_keep_on_top,
             window::hide_window,
             pick_folder,
+            pick_file,
             machines::machines,
             updates::updates
         ])

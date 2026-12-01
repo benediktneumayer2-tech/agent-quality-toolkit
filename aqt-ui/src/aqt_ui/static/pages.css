@@ -241,3 +241,9 @@ details.diagnostics > .conseq { margin: 8px 0; }
   .factor-row { grid-template-columns: minmax(0, 1fr) auto; }
   .factor-row > input { grid-column: 1 / -1; grid-row: 2; }
 }
+.inv-form .field-key { margin: -10px 0 14px; }
+.inv-form .field-key .tbtn { margin: 0 -8px; }
+.window-pair { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.window-pair .pair { display: inline-flex; align-items: center; gap: 8px; }
+.window-pair .well { width: 6.5rem; }
+.window-pair .unit { font: var(--type-body-m); color: var(--text-1); }

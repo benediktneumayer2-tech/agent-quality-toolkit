@@ -19,7 +19,8 @@ FAKE = r"""
   const candidate = { candidate_id: "CAND-1", rule: "refused", source_type: "signoff.refused", source_ref: "rec_refusal", severity: "minor",
     time: "2026-11-30T09:00:00Z", session: null, title: "Refused attempt: release by agent:test:worker-1 (agent_context)" };
   const choices = { root_categories: ["instructions", "missing-context", "tool", "model", "task-specification", "environment", "security", "unclassified"],
-    factor_categories: ["method", "machine", "material", "measurement", "people", "environment"], whys: { min: 1, max: 5 } };
+    factor_categories: ["method", "machine", "material", "measurement", "people", "environment"], whys: { min: 1, max: 5 },
+    kinds: ["corrective", "preventive"], window: { sessions: 20 } };
   const names = ["investigation", "action", "approval", "effect", "closed"];
   const steps = () => {
     const at = { open: ["person", "open", "open", "open", "open"], investigated: ["done", "person", "open", "open", "open"],
@@ -34,7 +35,7 @@ FAKE = r"""
       candidate: "CAND-1", opened_record: "rec_1", opened_by: "human:demo" },
     steps: steps(), actions: [], links: [], similar: [], timeline: [{ time: now(), type: "capa.deviation", action: "accepted", id: "rec_1", actor: "human:demo", reason: "A real one" }],
     investigation: C.inv, investigation_status: C.inv ? "recorded" : null, version: "rec_" + C.version,
-    can_close_without_action: C.state === "investigated", choices, signers });
+    can_close_without_action: C.state === "investigated", choices, signers, project_root: "/home/you/agents" });
   const needs = () => C.accepted ? [] : [{ id: "capa:candidates", key: "capa_candidates", lane: "later", state: "pending", severity: "medium", view: "capa",
     since: now(), title: "1 CAPA candidate to accept or dismiss", detail: "", args: { n: 1 } }];
   const session = { mode: { decisions: true }, version: "0.4.0", installed: { aqt_signoff: true, aqt_capa: true }, install: {}, projects: [] };

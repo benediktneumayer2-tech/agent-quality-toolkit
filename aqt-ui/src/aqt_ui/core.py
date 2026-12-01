@@ -380,6 +380,19 @@ class Core:
             return self._decide(req, lambda body, check: self.capa().approve_action(
                 route[3], expected_hash=str(body.get("expected_hash") or ""), reason=str(body.get("reason") or ""),
                 passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check))
+        if len(route) == 4 and route[:2] == ("POST", "capa") and route[3] == "actions":
+            return self._decide(req, lambda body, check: self.capa().plan_action(
+                route[2], body, passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check,
+                shown_version=str(body.get("version") or "")))
+        if len(route) == 5 and route[:3] == ("POST", "capa", "actions") and route[4] == "implement":
+            return self._decide(req, lambda body, check: self.capa().implement_action(
+                route[3], expected_sha256=str(body.get("expected_sha256") or ""), reason=str(body.get("reason") or ""),
+                passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check,
+                shown_version=str(body.get("version") or "")))
+        if len(route) == 5 and route[:3] == ("POST", "capa", "actions") and route[4] == "cancel":
+            return self._decide(req, lambda body, check: self.capa().cancel_action(
+                route[3], reason=str(body.get("reason") or ""), passphrase=req.secret or "",
+                signer_id=body.get("signer_id"), human_check=check, shown_version=str(body.get("version") or "")))
         if len(route) == 4 and route[:2] == ("POST", "capa") and route[3] == "investigate":
             return self._decide(req, lambda body, check: self.capa().investigate(
                 route[2], body, passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check,

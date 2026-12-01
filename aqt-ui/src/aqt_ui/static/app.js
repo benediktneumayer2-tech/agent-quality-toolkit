@@ -729,6 +729,7 @@ function signSheet({ action, subject, signers, submit, note }) {
     const select = signers.length > 1 ? h("select", { id: `ss-signer-${n}` }, signers.map((x) => h("option", { value: x.id, text: `${x.name || x.id} (${roleWord(x.role)})` }))) : null;
     const who = () => signers.find((x) => x.id === (select ? select.value : "")) || signers[0];
     const optional = action.reason === "optional";       // the command's --reason is optional (the investigation)
+    const none = action.reason === "none";               // the command has no reason (an action's plan)
     const reason = h("textarea", { id: `ss-reason-${n}`, class: "well", required: !optional, "aria-required": optional ? null : "true", maxlength: "2000", rows: "2" });
     const pass = h("input", { id: `ss-pass-${n}`, class: "well", type: "password", autocomplete: "off", spellcheck: "false", "aria-required": "true", "aria-describedby": `ss-pass-hint-${n} ss-pass-msg-${n}` });
     const eye = h("button", { class: "eye", type: "button", "aria-pressed": "false", "aria-controls": pass.id, "aria-label": t("Show the passphrase") }, icon("eye"));
@@ -766,7 +767,7 @@ function signSheet({ action, subject, signers, submit, note }) {
         action.facts ? readings(action.facts) : null),
       select ? h("div", { class: "field" }, h("label", { class: "legend", for: select.id, text: t("Who signs") }), select)
         : h("div", { class: "signer" }, icon("key"), whoLine),
-      h("div", { class: "field" }, h("label", { class: "legend", for: reason.id, text: t("Reason") }), reason,
+      none ? null : h("div", { class: "field" }, h("label", { class: "legend", for: reason.id, text: t("Reason") }), reason,
         h("span", { class: "hint", text: optional ? t("Optional. Recorded with it.") : signed ? t("Recorded with your signature.") : t("Required. Recorded with your confirmation.") })),
       h("div", { class: "field" }, h("label", { class: "legend", for: pass.id, text: t("Passphrase") }), h("span", { class: "pass" }, pass, eye),
         h("span", { class: "hint", id: `ss-pass-hint-${n}`, text: t("Used once, never stored.") }), passMessage),
@@ -777,7 +778,7 @@ function signSheet({ action, subject, signers, submit, note }) {
             : [h("dt", { text: t("Record") }), h("dd", {}, h("code", { text: action.record }))],
           h("dt", { text: t("Subject") }), h("dd", { text: label }),
           signed ? [h("dt", { text: t("Content hash") }), h("dd", {}, subject.hash ? h("code", { class: "full-hash", text: subject.hash }) : t("none: the record itself is signed"))] : null,
-          h("dt", { text: t("Reason") }), reasonCell,
+          none ? null : [h("dt", { text: t("Reason") }), reasonCell],
           h("dt", { text: t("Time") }), h("dd", { text: t("when you press the button, in your time zone") })),
         note ? h("p", { class: "small muted", text: note }) : null),
       message,
@@ -801,13 +802,13 @@ function signSheet({ action, subject, signers, submit, note }) {
     };
     pass.addEventListener("input", () => { pass.classList.remove("invalid"); pass.removeAttribute("aria-invalid"); clear(passMessage); });
     sign.addEventListener("click", async () => {
-      if (!optional && !reason.value.trim()) { say("stale", t("A reason is required.")); reason.focus(); return; }
+      if (!optional && !none && !reason.value.trim()) { say("stale", t("A reason is required.")); reason.focus(); return; }
       if (!pass.value) { wrongPass(t("Enter your passphrase.")); return; }
       sign.disabled = true;
       const passphrase = pass.value;
       pass.value = "";
       try {
-        const { status, data } = await submit(action, { reason: reason.value.trim(), passphrase, signer_id: who().id });
+        const { status, data } = await submit(action, { ...(none ? {} : { reason: reason.value.trim() }), passphrase, signer_id: who().id });
         if (data.ok) { finish({ status, data }); return; }
         const said = msgOf(data, "message");
         if (data.reason_code === "auth_failed") { clear(message); wrongPass(t("Wrong passphrase: your key did not unlock. Type it again. This attempt is recorded.")); return; }
@@ -831,7 +832,7 @@ function signSheet({ action, subject, signers, submit, note }) {
     dlg.addEventListener("cancel", (event) => { event.preventDefault(); finish(null); });
     document.body.appendChild(dlg);
     dlg.showModal();
-    reason.focus();
+    (none ? pass : reason).focus();                       // a field to type into; never the key that records
   });
 }
 
@@ -2003,7 +2004,7 @@ function stepMeter(steps, onPick, name = stepLabel, label = t("Steps of the chan
     h("li", { class: `seg ${STEP_TONE[s.state] || "off"}${s.state === "skipped" ? " skipped" : ""}${s.current ? " current" : ""}`, "aria-current": s.current ? "step" : null },
       h("button", { type: "button", onclick: () => onPick(s.id) },
         h("span", { class: "seg-bar", "aria-hidden": "true" }),
-        h("span", { class: "seg-name", text: name(s.id) }),
+        h("span", { class: "seg-name" }, name(s.id)),
         h("span", { class: "seg-state" }, h("span", { class: `led ${ledOf(STEP_TONE[s.state])}`, "aria-hidden": "true" }),
           h("span", { text: s.current && s.state === "person" ? t("Waits for you") : t(STEP_STATES[s.state]) }))))));
 }
@@ -3045,6 +3046,13 @@ function devStepLabel(id) { return t(DEV_STEP_LABELS[id] || id); }
 const ROOT_WORDS = { instructions: "Agent instructions", "missing-context": "Missing context", tool: "Tool", model: "Model", "task-specification": "Task specification",
   environment: "Environment", security: "Security", unclassified: "Unclassified" };
 const FACTOR_WORDS = { method: "Method", machine: "Machine", material: "Material", measurement: "Measurement", people: "People", environment: "Surroundings" };
+const KIND_WORDS = { corrective: "Corrective", preventive: "Preventive" };
+function kindWord(k) { return k ? (KIND_WORDS[k] ? t(KIND_WORDS[k]) : k) : "–"; }
+// A step's name on the meter, with soft hyphens where a long word may break in a narrow window (our own words, so
+// the text node is made here and not through vis(), which would show the soft hyphen as <U+00AD>).
+const BREAKS = { Investigation: "Investi|gation", Untersuchung: "Unter|suchung", Genehmigung: "Geneh|migung", Wirksamkeit: "Wirksam|keit",
+  Abgeschlossen: "Abge|schlossen", "Maßnahme": "Maß|nahme" };
+function devStepName(id) { const word = devStepLabel(id); return document.createTextNode((BREAKS[word] || word).replace(/\|/g, "\u00AD")); }
 function rootWord(c) { return c ? (ROOT_WORDS[c] ? t(ROOT_WORDS[c]) : c) : "–"; }
 function factorWord(c) { return c ? (FACTOR_WORDS[c] ? t(FACTOR_WORDS[c]) : c) : "–"; }
 function liveActions(d) { return (d.actions || []).filter((a) => a.state !== "cancelled"); }
@@ -3076,13 +3084,25 @@ function recordedInvestigation(inv) {
       (inv.factors || []).length ? [t("Factors"), h("ul", { class: "screen-list" }, inv.factors.map((f) => h("li", { text: `${factorWord(f.category)}: ${f.text}` })))] : null,
       inv.impact ? [t("Impact"), inv.impact] : null]));
 }
+// An action's approval in words (aqt-capa's status codes).
+const APPROVAL_STATUS = { "not-implemented": "not implemented yet", "awaiting-approval": "waits for approval", "recorded-unsigned": "approved (recorded, unsigned)",
+  "signed-verified": "approved (signature verified)", "signed-unverified": "signed, not verified", "signature-not-valid": "signature not valid" };
+// The file's content now against what was planned or recorded: what "I did it myself" would record.
+function contentWord(a) {
+  if (!a.current_sha256) return t("the file is missing");
+  if (a.after_sha256) return a.current_sha256 === a.after_sha256 ? t("as recorded") : t("changed since it was recorded");
+  return a.current_sha256 === a.before_sha256 ? t("unchanged since the plan") : t("changed since the plan");
+}
 function actionsPart(d) {
   const acts = d.actions || [];
   if (!acts.length) return null;
   return h("section", { class: "step-part", id: "dev-actions" },
     h("h3", { class: "screen-legend" }, h("span", { text: t("Corrective actions") })),
-    acts.map((a) => readings([[t("Action"), `${a.action_id} · ${t(a.kind)}`, "mono"], [t("What"), a.description], [t("File"), a.path, "mono"],
-      [t("State"), stWord(a.state, t(a.state))], [t("Approval"), t((a.approval && a.approval.status) || "none")],
+    acts.map((a) => readings([[t("Action"), `${a.action_id} · ${kindWord(a.kind)}`, "mono"], [t("What"), a.description], [t("File"), a.path, "mono"],
+      [t("State"), stWord(a.state, t(a.state))],
+      a.state !== "cancelled" ? [t("Content now"), h("span", {}, h("span", { class: "mono", text: short(a.current_sha256, 16) }), ` · ${contentWord(a)}`)] : null,
+      a.implementer ? [t("Implemented by"), a.implementer, "mono"] : null,
+      [t("Approval"), t(APPROVAL_STATUS[(a.approval && a.approval.status) || ""] || (a.approval && a.approval.status) || "none")],
       a.effect ? [t("Effect"), h("span", {}, stWord(a.effect.result, t(a.effect.result)), " ", msgList(a.effect.reasons, a.effect.reason_codes).join("; "))] : null])));
 }
 
@@ -3119,23 +3139,20 @@ const whyLines = (text) => String(text || "").split(/\r?\n/).map((x) => x.trim()
 // its category and the contributing factors from the core's lists, the impact and evidence records. Enter adds a line in
 // the why box and does nothing in a one-line field. "Review and record" opens the pad.
 let formCount = 0;
-function investigationForm(d, { onDone, onStale, stale }) {
-  const dev = d.deviation;
-  const id = dev.dev_id;
-  const c = d.choices;
-  const n = ++formCount;
-  const draft = draftOf(id) || {};
+// The pieces of a form in block 4: labelled fields with a hint and a message for an error at the field (also aqt-capa's own),
+// one-line fields where Enter decides nothing, and lists with nothing chosen in advance.
+function formKit(n, prefix) {
   const errors = {};
   const field = (key, label, control, hint, optional) => {
-    const message = h("p", { class: "field-message", id: `inv-${key}-msg-${n}`, "aria-live": "polite" });
+    const message = h("p", { class: "field-message", id: `${prefix}-${key}-msg-${n}`, "aria-live": "polite" });
     errors[key] = { control, message };
-    control.setAttribute("aria-describedby", `inv-${key}-hint-${n} inv-${key}-msg-${n}`);
+    control.setAttribute("aria-describedby", `${prefix}-${key}-hint-${n} ${prefix}-${key}-msg-${n}`);
     return h("div", { class: "field" }, h("label", { class: "legend", for: control.id, text: optional ? t("{field} (optional)", { field: label }) : label }), control,
-      h("span", { class: "hint", id: `inv-${key}-hint-${n}`, text: hint }), message);
+      h("span", { class: "hint", id: `${prefix}-${key}-hint-${n}`, text: hint }), message);
   };
-  const oneLine = (key, value) => {
-    const el = h("input", { id: `inv-${key}-${n}`, class: "well", type: "text", autocomplete: "off", maxlength: "2000" });
-    el.value = value || "";
+  const oneLine = (key, value, attrs) => {
+    const el = h("input", { id: `${prefix}-${key}-${n}`, class: "well", type: "text", autocomplete: "off", maxlength: "2000", ...(attrs || {}) });
+    el.value = value ?? "";
     el.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });     // Enter decides nothing
     return el;
   };
@@ -3144,6 +3161,31 @@ function investigationForm(d, { onDone, onStale, stale }) {
     el.value = list.includes(value) ? value : "";
     return el;
   };
+  const setError = (key, text) => {
+    const target = errors[key];
+    if (!target) return false;
+    put(clear(target.message), text);
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(target.control.tagName)) {     // a list carries no invalid state; its message says what
+      target.control.classList.add("invalid");
+      target.control.setAttribute("aria-invalid", "true");
+    }
+    return true;
+  };
+  const clearErrors = () => Object.values(errors).forEach(({ control, message }) => { clear(message); control.classList.remove("invalid"); control.removeAttribute("aria-invalid"); });
+  return { errors, field, oneLine, choice, setError, clearErrors };
+}
+const staleBanner = (stale) => h("div", { "aria-live": "polite" }, stale ? h("p", { class: "result stale", role: "status",
+  text: `${t("This changed while you were reading.")} ${t("Your text is kept; look at the deviation again, then record.")}` }) : null);
+// The investigation's fields are the command's flags, all empty at first: the why chain (one per line), the root cause,
+// its category and the contributing factors from the core's lists, the impact and evidence records. Enter adds a line in
+// the why box and does nothing in a one-line field. "Review and record" opens the pad.
+function investigationForm(d, { onDone, onStale, stale }) {
+  const dev = d.deviation;
+  const id = dev.dev_id;
+  const c = d.choices;
+  const n = ++formCount;
+  const draft = draftOf(id) || {};
+  const { errors, field, oneLine, choice, setError, clearErrors } = formKit(n, "inv");
   const whys = h("textarea", { id: `inv-whys-${n}`, class: "well", rows: "5", maxlength: "10000", spellcheck: "true" });
   whys.value = draft.whys || "";
   const cause = oneLine("root_cause", draft.root_cause);
@@ -3171,18 +3213,7 @@ function investigationForm(d, { onDone, onStale, stale }) {
   const factorValues = () => [...rows.querySelectorAll("li.factor-row")].map((row) => ({ category: row.querySelector("select").value, text: row.querySelector("input").value }));
   const read = () => ({ open: true, whys: whys.value, root_cause: cause.value, root_category: category.value, factors: factorValues(), impact: impact.value, evidence: evidence.value });
   const save = () => keepDraft(id, read());
-  const setError = (key, text) => {
-    const target = errors[key];
-    if (!target) return false;
-    put(clear(target.message), text);
-    if (key !== "factors") {                     // a list of factors carries no invalid state; its message says what
-      target.control.classList.add("invalid");
-      target.control.setAttribute("aria-invalid", "true");
-    }
-    return true;
-  };
-  const clearErrors = () => Object.values(errors).forEach(({ control, message }) => { clear(message); control.classList.remove("invalid"); control.removeAttribute("aria-invalid"); });
-  const banner = h("div", { "aria-live": "polite" }, stale ? h("p", { class: "result stale", role: "status", text: `${t("This changed while you were reading.")} ${t("Your text is kept; look at the deviation again, then record.")}` }) : null);
+  const banner = staleBanner(stale);
   const review = h("button", { class: "key wide", type: "button" }, icon("list-check"), h("span", { class: "key-words", text: t("Review and record") }));
   const discard = h("button", { class: "tbtn", type: "button", text: t("Discard my text") });
   const node = h("div", { class: "inv-form", id: `inv-form-${n}`, hidden: !draft.open && !stale },
@@ -3247,26 +3278,33 @@ function investigationForm(d, { onDone, onStale, stale }) {
   };
   return form;
 }
-// Block 4 while the investigation waits: "Record the investigation" opens the form, "Copy for the agent" asks for a
-// draft in plain text. Read-only and without a signer the existing sentences stand in.
-function investigationOptions(d, { onDone, onStale, stale }) {
+// A key that opens a form in block 4 (its consequence and whether it can be undone beside it), other options after it,
+// then the form. Read-only and without a signer the existing sentences stand in.
+function formOptions(d, { form, label, iconName, consequence, reversible, others }) {
   if (!S.mode || !S.mode.decisions) return readOnlyNotice(S.mode, t("Open AQT yourself to decide."));
   if (!d.signers || !d.signers.length) return h("div", { class: "off" }, t("No signing identity is set up yet."), " ", link(t("Set up your identity"), "/welcome"));
-  const form = investigationForm(d, { onDone, onStale, stale });
   const open = h("button", { class: "key wide", type: "button", "aria-expanded": String(!form.node.hidden), "aria-controls": form.node.id },
-    icon("pencil"), h("span", { class: "key-words", text: t("Record the investigation") }));
+    icon(iconName), h("span", { class: "key-words", text: label }));
   open.addEventListener("click", () => { form.show(); open.setAttribute("aria-expanded", "true"); });
   form.onHide = () => { open.setAttribute("aria-expanded", "false"); open.focus(); };
-  const [copy] = agentRow(investigationPrompt(d));
   return h("div", { class: "investigation" },
     h("div", { class: "module" },
-      h("div", { class: "option" }, open,
-        h("p", { class: "conseq", text: t("Opens the form: the why chain, the root cause and its category, what contributed. You record it with your passphrase.") }),
-        h("p", { class: "rev" }, icon("lock", "s"), h("span", { text: t("Stays on record; a later revision is a new record beside it.") }))),
-      h("div", { class: "option" }, copy,
-        h("p", { class: "conseq", text: t("Copies a request for a draft in plain text. You check it against the evidence and type or paste it into the form.") }),
-        h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("Records nothing.") })))),
+      h("div", { class: "option" }, open, h("p", { class: "conseq", text: consequence }), h("p", { class: "rev" }, icon("lock", "s"), h("span", { text: reversible }))),
+      (others || []).filter(Boolean).map(([key, words, rev]) => h("div", { class: "option" }, key, h("p", { class: "conseq", text: words }),
+        rev ? h("p", { class: "rev" }, icon(rev[0], "s"), h("span", { text: rev[1] })) : null))),
     form.node);
+}
+// "Copy for the agent" as an option beside a form: the request, and that it records nothing.
+function copyOption(prompt, words) {
+  return [agentRow(prompt)[0], words, ["arrow-back-up", t("Records nothing.")]];
+}
+// Block 4 while the investigation waits: "Record the investigation" opens the form, "Copy for the agent" asks for a
+// draft in plain text.
+function investigationOptions(d, { onDone, onStale, stale }) {
+  return formOptions(d, { form: investigationForm(d, { onDone, onStale, stale }), label: t("Record the investigation"), iconName: "pencil",
+    consequence: t("Opens the form: the why chain, the root cause and its category, what contributed. You record it with your passphrase."),
+    reversible: t("Stays on record; a later revision is a new record beside it."),
+    others: [copyOption(investigationPrompt(d), t("Copies a request for a draft in plain text. You check it against the evidence and type or paste it into the form."))] });
 }
 // Close the deviation: without a corrective action (a noncritical one, the justification as the reason), or on an
 // effective action. Bound to the version shown, as on the command line.
@@ -3291,6 +3329,139 @@ function approvalPanel(d, a, { onDone }) {
     subject: { label: t("implementation of {id} ({path})", { id: a.action_id, path: a.path }), hash: a.implemented_hash },
     submit: (x, values) => post(`/api/capa/actions/${encodeURIComponent(a.action_id)}/approve`, { ...values, expected_hash: a.implemented_hash }) });
 }
+// The plan of a corrective (or preventive) action: the kind from the core's list, the target file (typed, or chosen in the
+// desktop app's file dialog), what changes, and the effectiveness window (empty: the core's default). Kept per deviation
+// in the page's memory until recorded or discarded, as the investigation is.
+function planForm(d, { onDone, onStale, stale }) {
+  const dev = d.deviation;
+  const id = dev.dev_id;
+  const key = `${id}:plan`;
+  const c = d.choices;
+  const n = ++formCount;
+  const draft = draftOf(key) || {};
+  const { errors, field, oneLine, choice, setError, clearErrors } = formKit(n, "plan");
+  const kind = choice(`plan-kind-${n}`, c.kinds, kindWord, draft.kind, t("Choose a kind"));
+  const target = oneLine("target", draft.target, { spellcheck: "false" });
+  const what = h("textarea", { id: `plan-description-${n}`, class: "well", rows: "3", maxlength: "4000" });
+  what.value = draft.description || "";
+  const sessions = oneLine("window_sessions", draft.window_sessions, { inputmode: "numeric" });
+  const days = oneLine("window_days", draft.window_days, { inputmode: "numeric" });
+  const choose = APP ? h("button", { class: "tbtn", type: "button", text: t("Choose…"), "aria-describedby": `plan-target-hint-${n}` }) : null;
+  const banner = staleBanner(stale);
+  if (choose) choose.addEventListener("click", async () => {
+    let picked = null;
+    try { picked = await APP.invoke("pick_file", { start: d.project_root || null }); } catch (error) { setError("target", String(error.message || error)); return; }
+    if (picked) { target.value = picked; save(); target.focus(); }
+  });
+  const window = c.window || {};
+  const fallback = [window.sessions ? tn(window.sessions, "1 agent session", "{n} agent sessions") : null, window.days ? tn(window.days, "1 day", "{n} days") : null].filter(Boolean).join(" · ");
+  const review = h("button", { class: "key wide", type: "button" }, icon("list-check"), h("span", { class: "key-words", text: t("Review and record") }));
+  const discard = h("button", { class: "tbtn", type: "button", text: t("Discard my text") });
+  // the window: two numbers in one field, each named by its unit
+  const windowMessage = h("p", { class: "field-message", id: `plan-window-msg-${n}`, "aria-live": "polite" });
+  errors.window_sessions = { control: sessions, message: windowMessage };
+  errors.window_days = { control: days, message: windowMessage };
+  for (const el of [sessions, days]) el.setAttribute("aria-describedby", `plan-window-hint-${n} plan-window-msg-${n}`);
+  const windowField = h("div", { class: "field" }, h("p", { class: "legend", id: `plan-window-label-${n}`, text: t("{field} (optional)", { field: t("Effectiveness window") }) }),
+    h("div", { class: "window-pair", role: "group", "aria-labelledby": `plan-window-label-${n}` },
+      h("label", { class: "pair" }, sessions, h("span", { class: "unit", text: t("agent sessions") })),
+      h("label", { class: "pair" }, days, h("span", { class: "unit", text: t("days") }))),
+    h("span", { class: "hint", id: `plan-window-hint-${n}`, text: t("Without a recurrence for this many agent sessions and days. Empty: {window}.", { window: fallback }) }),
+    windowMessage);
+  const node = h("div", { class: "inv-form", id: `plan-form-${n}`, hidden: !draft.open && !stale },
+    banner,
+    field("kind", t("Kind of action"), kind, t("Corrective removes the cause of this deviation; preventive keeps a similar one from happening.")),
+    field("target", t("Target file"), target, t("The agent control file to change, inside the project folder (see Details), for example AGENTS.md.")),
+    choose ? h("div", { class: "field-key" }, choose) : null,
+    field("description", t("What changes"), what, t("One or two sentences: what the file will say.")),
+    windowField,
+    h("div", { class: "form-keys" }, review, discard));
+  const read = () => ({ open: true, kind: kind.value, target: target.value, description: what.value, window_sessions: sessions.value, window_days: days.value });
+  const save = () => keepDraft(key, read());
+  node.addEventListener("input", save);
+  node.addEventListener("change", save);
+  discard.addEventListener("click", () => {
+    dropDraft(key);
+    kind.value = ""; target.value = ""; what.value = ""; sessions.value = ""; days.value = "";
+    clearErrors(); clear(banner);
+    node.hidden = true;
+    form.onHide();
+    toast(t("Your text was discarded; nothing was recorded."));
+  });
+  const count = (text) => (String(text).trim() === "" ? null : /^\d+$/.test(String(text).trim()) ? Number(String(text).trim()) : NaN);
+  review.addEventListener("click", async () => {
+    clearErrors();
+    const value = read();
+    const win = { sessions: count(value.window_sessions), days: count(value.window_days) };
+    let first = null;
+    const fail = (k, text) => { if (setError(k, text) && !first) first = k; };
+    if (!value.kind) fail("kind", t("Choose the kind of action."));
+    if (!value.target.trim()) fail("target", t("Name the file to change."));
+    if (!value.description.trim()) fail("description", t("Say in a sentence what changes."));
+    if (Number.isNaN(win.sessions) || Number.isNaN(win.days)) fail("window_sessions", t("Give whole numbers, or leave them empty."));
+    if (first) { errors[first].control.focus(); return; }
+    const chosen = [win.sessions ? tn(win.sessions, "1 agent session", "{n} agent sessions") : null, win.days ? tn(win.days, "1 day", "{n} days") : null].filter(Boolean).join(" · ") || fallback;
+    review.disabled = true;
+    let handled = false;
+    const answer = await signSheet({ action: {
+      id: "plan", label: t("Record the plan"), legend: t("You record"), unsigned: true, reason: "none", record: "capa.action",
+      signs: value.kind === "preventive" ? t("the plan of a preventive action for {dev}", { dev: id }) : t("the plan of a corrective action for {dev}", { dev: id }),
+      button: t("RECORD THE PLAN"),
+      facts: [[t("Kind"), kindWord(value.kind)], [t("File"), value.target.trim(), "mono"], [t("What changes"), value.description.trim()],
+        [t("Effective after"), t("{window} without a recurrence", { window: chosen })]],
+      onStale: () => { handled = true; save(); onStale(); },
+      onField: (k, said) => {
+        handled = true;
+        if (!setError(k, said)) { put(clear(banner), h("p", { class: "result refused", role: "status", text: said })); review.focus(); return; }
+        errors[k].control.focus();
+      },
+    }, subject: { label: t("deviation {id}", { id }), summary: dev.title }, signers: d.signers, note: t(CAPA_NOTE),
+    submit: (a, values) => post(`/api/capa/${encodeURIComponent(id)}/actions`, { ...values, version: d.version, kind: value.kind,
+      target: value.target.trim(), description: value.description.trim(), window_sessions: win.sessions, window_days: win.days }) });
+    if (review.isConnected) review.disabled = false;
+    if (!answer) { if (!handled && review.isConnected) review.focus(); return; }
+    dropDraft(key);
+    onDone(answer.data, { label: t("Record the plan"), consequence: t("The plan is on record. The change is made next, by the agent or by you, and recorded with its content.") });
+  });
+  const form = { node, onHide: () => {}, show() { node.hidden = false; if (!draftOf(key)) save(); kind.focus(); } };
+  return form;
+}
+function planOptions(d, { onDone, onStale, stale, further }) {
+  return formOptions(d, { form: planForm(d, { onDone, onStale, stale }), iconName: "pencil",
+    label: further ? t("Plan a further action") : t("Plan a corrective action"),
+    consequence: t("Opens the form: the kind, the file to change, what changes and how long AQT watches for a recurrence. You record the plan with your passphrase."),
+    reversible: t("Stays on record; an action that is not needed is cancelled with a reason."),
+    others: [copyOption(actionPrompt(d, further), t("Copies a request for the agent to propose, plan and make the change with its own commands. A person approves it after."))] });
+}
+function reimplementPrompt(a) {
+  return t("The file {path} of corrective action {action} changed after its implementation was recorded. Please check that the change is intended, then record it again with aqt capa action implement {action}. A person approves it in AQT.",
+    { path: a.path, action: a.action_id });
+}
+// A planned action (or one whose file changed after its implementation): the agent makes the change and records it, or a
+// person who made it records it ("I did it myself", bound to the content the core computes now), or cancels it.
+function actionOptions(d, a, { onDone, onStale, again }) {
+  const unchanged = !a.current_sha256 || a.current_sha256 === (a.after_sha256 || a.before_sha256);
+  const prompt = again ? reimplementPrompt(a) : implementPrompt(a);
+  return decisionPanel({ bare: true, signers: d.signers, onDone, note: t(CAPA_NOTE),
+    actions: [{ id: "copy", label: t("Copy for the agent"), icon: "copy", prompt: () => prompt,
+      consequence: again ? t("Copies a request: check the changed file, then record it again with its own command. A person approves it after.")
+        : t("Copies a request: make this change in {path}, then record it with its own command. A person approves it after.", { path: a.path }),
+      reversible: ["arrow-back-up", t("Records nothing.")] },
+    { id: "implement", label: t("I did it myself: record"), icon: "pencil", unsigned: true, legend: t("You record"), meaning: "authored", onStale,
+      signs: t("the implementation of {action} at {path}, content {hash}", { action: a.action_id, path: a.path, hash: short(a.current_sha256, 16) }),
+      facts: [[t("File"), a.path, "mono"], [t("Content"), a.current_sha256 || t("the file is missing"), "mono"]],
+      blocked: unchanged ? t("The file is unchanged. Change it first, or let the agent do it.") : null,
+      button: t("RECORD THE IMPLEMENTATION"),
+      consequence: t("You are recorded as the one who implemented it. Another person must approve it."),
+      reversible: ["lock", t("Stays on record; a later change of the file is recorded again.")] },
+    { id: "cancel", label: t("Cancel this action"), icon: "x", danger: true, unsigned: true, legend: t("You record"), meaning: null, record: "capa.action", onStale,
+      signs: t("the cancellation of {action}", { action: a.action_id }), button: t("CANCEL THE ACTION"),
+      consequence: t("The action is cancelled with your reason; the deviation waits for another plan, or for closing without one."),
+      reversible: ["lock", t("Final for this action; a new plan is a new action.")] }],
+    subject: { label: t("action {id} ({path})", { id: a.action_id, path: a.path }), summary: a.description },
+    submit: (choice, values) => post(`/api/capa/actions/${encodeURIComponent(a.action_id)}/${choice.id}`,
+      { ...values, version: d.version, ...(choice.id === "implement" ? { expected_sha256: a.current_sha256 } : {}) }) });
+}
 // The sentence, why it matters, block 4 and the terminal commands for the step that waits.
 function deviationStep(d, { onDone, onStale, stale, again }) {
   const dev = d.deviation;
@@ -3307,30 +3478,41 @@ function deviationStep(d, { onDone, onStale, stale, again }) {
       legend: t("Your options"), options: [investigationOptions(d, { onDone, onStale, stale })], prompt: investigationPrompt(d),
       commands: [[t("Record the investigation in a terminal:"), `aqt capa investigate ${sq(id)} --why "…" --root-cause "…" --root-category …`]] };
   }
+  if (current.id === "action" && current.state === "person" && last) {
+    // the file changed after the implementation was recorded: record it again (the agent, or the person who changed it)
+    return { sentence: t("The file of {action} changed after its implementation was recorded: record the implementation again.", words),
+      why: t("An approval and the effectiveness check hold only for the content that was recorded."),
+      legend: t("Your options"), prompt: reimplementPrompt(last), options: [actionOptions(d, last, { onDone, onStale, again: true })],
+      commands: [[t("Record the change again:"), `aqt capa action implement ${sq(last.action_id)}`]] };
+  }
   if (current.id === "action" && current.state === "person") {
     const prompt = actionPrompt(d);
     return { sentence: d.can_close_without_action ? t("The investigation of {dev} is recorded: plan a corrective action, or close the deviation without one.", words)
       : t("The investigation of {dev} is recorded: a corrective action is needed.", words),
     why: t("A corrective action changes what the agent works by, such as a rule in its instructions, so that the deviation does not happen again."),
     legend: t("Your options"), prompt,
-    options: [d.can_close_without_action ? closePanel(d, { noAction: true, onDone, onStale }) : null, todo(agentRow(prompt)),
-      h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Planning a corrective action yourself needs a terminal for now; the command is under Details.") }))],
+    options: [planOptions(d, { onDone, onStale, stale }), d.can_close_without_action ? closePanel(d, { noAction: true, onDone, onStale }) : null],
     commands: [[t("Plan a corrective action:"), `aqt capa action plan ${sq(id)} --kind corrective --target … --description "…"`],
       d.can_close_without_action ? [t("Close without a corrective action:"), `aqt capa close ${sq(id)} --no-action --reason "…"`] : null] };
   }
   if (current.id === "action") {
     const prompt = implementPrompt(last);
-    return { sentence: t("Corrective action {action} waits for the agent to make the change.", words), why: t("The agent changes the file and records the change; a person approves it after."),
-      legend: t("What to do"), prompt, options: [todo(agentRow(prompt), againRow(again))], commands: [[t("Record the change after editing the file:"), `aqt capa action implement ${sq(last.action_id)}`]] };
+    return { sentence: t("Corrective action {action} waits for the change to its file.", words), why: t("The agent changes the file and records the change; a person approves it after."),
+      legend: t("Your options"), prompt, options: [actionOptions(d, last, { onDone, onStale })],
+      commands: [[t("Record the change after editing the file:"), `aqt capa action implement ${sq(last.action_id)}`],
+        [t("Cancel the action:"), `aqt capa action cancel ${sq(last.action_id)} --reason "…"`]] };
   }
   if (current.id === "approval") {
-    return { sentence: t("Corrective action {action} waits for your approval.", words), why: t("Another person than the one who made the change approves it; its effect is checked from then on."),
+    const others = (d.signers || []).some((x) => x.id !== last.implementer);
+    return { sentence: others ? t("Corrective action {action} waits for your approval.", words)
+      : t("Corrective action {action} waits for the approval of a person other than its implementer.", words),
+    why: t("Another person than the one who made the change approves it; its effect is checked from then on."),
       legend: t("Your options"), options: [approvalPanel(d, last, { onDone })], commands: [[t("Approve:"), `aqt capa action approve ${sq(last.action_id)} --reason "…"`]] };
   }
   if (current.id === "effect" && current.state === "person") {
     const prompt = actionPrompt(d, true);
     return { sentence: t("Corrective action {action} was not effective: a further action is needed.", words), why: t("The deviation came back after the change was approved."),
-      legend: t("What to do"), prompt, options: [todo(agentRow(prompt), againRow(again))],
+      legend: t("Your options"), prompt, options: [planOptions(d, { onDone, onStale, stale, further: true })],
       commands: [[t("Plan a further corrective action:"), `aqt capa action plan ${sq(id)} --kind corrective --target … --description "…"`]] };
   }
   if (current.id === "effect") {
@@ -3363,7 +3545,7 @@ async function renderDeviation(main, { notice, stale } = {}) {
     kind: t("Deviation"), subject: `${id} · ${dev.title}`, notice: next, settled: dev.state === "closed", back: "/records/deviations",
     mark: step.mark || ((d.steps.find((s) => s.current) || {}).state === "person" ? "blocked" : "working"),
     sentence: step.sentence, why: notice ? null : step.why,
-    stand: stepMeter(d.steps, pick, devStepLabel, t("Steps of the deviation")),
+    stand: stepMeter(d.steps, pick, devStepName, t("Steps of the deviation")),
     evidence,
     details: [step.prompt ? promptPart(step.prompt) : null, commandsPart(step.commands),
       inspSection(t("Timeline"), d.timeline.map((x) => h("p", { class: "small" }, h("span", { class: "mono", text: fmtTime(x.time) }), ` ${x.type} ${x.action} · ${x.actor}`,
@@ -5714,7 +5896,7 @@ async function renderHelp(main) {
       h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Enter never decides. A decision needs your passphrase and the Sign key: a click, or Space after you moved to it with Tab.") }))),
     pageGroup(t("Words used here"), glossaryList()),
     pageGroup(t("In a terminal"), h("p", { class: "conseq", text: t("Everything the app does, the aqt command does too, for agents, scripts and anyone who likes the terminal. Both write to the same audit trail.") }),
-      h("p", { class: "conseq", text: t("A few rare tasks of a person still need the terminal: another signer or a new key, test mode and your own review settings, fully disconnecting a project, signing a file, Sensei and the outbound checkpoint, a review of a change by a person, opening or reclassifying a deviation by hand, planning a corrective action yourself, extending an effectiveness check, and qualifying a detector or an AI reviewer. A deviation's investigation is recorded here in the app.") }),
+      h("p", { class: "conseq", text: t("A few rare tasks of a person still need the terminal: another signer or a new key, test mode and your own review settings, fully disconnecting a project, signing a file, Sensei and the outbound checkpoint, a review of a change by a person, opening or reclassifying a deviation by hand, extending an effectiveness check, and qualifying a detector or an AI reviewer. A deviation's investigation and its corrective action are recorded here in the app.") }),
       pageDetails(commandSection(S.setup)))));
 }
 

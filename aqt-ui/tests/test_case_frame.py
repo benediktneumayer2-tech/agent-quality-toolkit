@@ -41,7 +41,8 @@ def app_module(tmp_path_factory):
 
 CHOICES = {"root_categories": ["instructions", "missing-context", "tool", "model", "task-specification", "environment", "security",
                                "unclassified"],
-           "factor_categories": ["method", "machine", "material", "measurement", "people", "environment"], "whys": {"min": 1, "max": 5}}
+           "factor_categories": ["method", "machine", "material", "measurement", "people", "environment"], "whys": {"min": 1, "max": 5},
+           "kinds": ["corrective", "preventive"], "window": {"sessions": 20}}
 
 
 def deviation_fixture(state="open", steps=("person", "open", "open", "open", "open"), **extra):
@@ -57,7 +58,7 @@ def deviation_fixture(state="open", steps=("person", "open", "open", "open", "op
             "actions": [], "timeline": [{"time": TIME, "type": "capa.deviation", "action": "accepted", "id": "rec_d", "actor": "human:demo",
                                          "reason": None}],
             "links": [], "similar": [], "investigation": None, "investigation_status": None, "version": "rec_d",
-            "can_close_without_action": False, "choices": CHOICES, "signers": SIGNERS, **extra}
+            "can_close_without_action": False, "choices": CHOICES, "signers": SIGNERS, "project_root": "/project", **extra}
 
 
 def fixture_for(key, lane, state):
