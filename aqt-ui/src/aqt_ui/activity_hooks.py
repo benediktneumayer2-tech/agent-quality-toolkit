@@ -174,7 +174,7 @@ async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None,
                 writer.close()
                 await writer.wait_closed()
 
-    server = asyncio.start_unix_server if listener.family == socket.AF_UNIX else asyncio.start_server
+    server = asyncio.start_unix_server if platform.IS_MACOS and listener.family == socket.AF_UNIX else asyncio.start_server
     return await server(handle, sock=listener, limit=MAX_REQUEST)
 
 
