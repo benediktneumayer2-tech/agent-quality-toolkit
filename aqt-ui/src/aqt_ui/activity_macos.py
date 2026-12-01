@@ -109,7 +109,9 @@ def _hook_commands(mounts: Mounts, root: Path) -> Path:
 
 def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, members: Members,
             port: int) -> tuple:
-    from aqt_egress.box import SeatbeltAccess
+    import certifi
+
+    from aqt_egress.box import CA_VARIABLES, SeatbeltAccess
     from .activity_box import CLAUDE_RO, LOCAL_ENV, RUNNING_RESCAN, _git, _paths, harness_path
 
     home = Path.home().resolve()
@@ -154,6 +156,10 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, members: Mem
     mounts.add(temp, temp, "write_temp", "box_home_tmp")
     mounts.add(members.read_only, members.read_only, "read", "aqt_parts")
     hook_bin = _hook_commands(mounts, temp.parent)
+    # Use the recorder's public CA bundle for TLS passthrough. It works without
+    # a keychain service and stays current when the recorder is updated.
+    bundle = Path(certifi.where()).resolve()
+    mounts.add(bundle, bundle, "read", "aqt_parts")
 
     read_only = [Path(mount.source) for mount in mounts.entries.values() if mount.mode == "read"]
     writable = [Path(mount.source) for mount in mounts.entries.values() if mount.mode.startswith("write")]
@@ -175,9 +181,7 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, members: Mem
                GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="2",
                GIT_CONFIG_KEY_0="credential.helper", GIT_CONFIG_VALUE_0="",
                GIT_CONFIG_KEY_1="commit.gpgSign", GIT_CONFIG_VALUE_1="false")
-    bundle = Path("/private/etc/ssl/cert.pem")
-    if bundle.exists():
-        env["SSL_CERT_FILE"] = env["CURL_CA_BUNDLE"] = str(bundle)
+    env.update(dict.fromkeys(CA_VARIABLES, str(bundle)))
 
     version = next((part for part in reversed(binary.parts) if re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", part)), None)
     command = [str(binary), "--strict-mcp-config", "--settings", '{"sandbox":{"enabled":false}}']

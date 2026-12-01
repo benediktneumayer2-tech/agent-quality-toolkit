@@ -47,17 +47,6 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.12"
-      - name: Measure Seatbelt isolation and process observation on Intel
-        run: |
-          set -o pipefail
-          AQT_PROBE_SEATBELT="$PWD/aqt-spec/src/aqt_evidence/seatbelt.py" python3 scripts/s6-seatbelt-probe.py \
-            | tee "$RUNNER_TEMP/s6-seatbelt-probe.txt"
-          while IFS= read -r line; do
-            case "$line" in
-              macOS\ *|admin-group\ *|refusals\ *|membership\ *|watcher\ *|report\ *|repeat\ *)
-                printf '::notice title=S6 Seatbelt probe::%s\n' "$line" ;;
-            esac
-          done < "$RUNNER_TEMP/s6-seatbelt-probe.txt"
       - name: All package suites, including the observed-session acceptance in the real Seatbelt box
         env:
           S6_MAC_EVIDENCE: ${{ runner.temp }}/s6-session-mac.jsonl
