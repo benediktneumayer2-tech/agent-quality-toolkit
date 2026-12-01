@@ -193,7 +193,7 @@ class Core:
 
     def session_info(self) -> dict:
         views = ("aqt_quarantine", "aqt_signoff", "aqt_change", "aqt_capa", "aqt_validate")
-        return {"mode": self.mode.as_dict(), "version": __version__, "platform": platform.SYSTEM,
+        return {"mode": self.mode.as_dict(), "version": __version__,
                 "installed": {name: installed(name) for name in views},
                 "install": {name.replace("_", "-"): install_command(name.replace("_", "-"))
                             for name in views if not installed(name)},
