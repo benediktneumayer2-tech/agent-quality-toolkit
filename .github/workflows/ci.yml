@@ -47,6 +47,8 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.12"
+      - name: Measure Seatbelt isolation and process observation
+        run: AQT_PROBE_SEATBELT="$PWD/aqt-spec/src/aqt_evidence/seatbelt.py" python3 scripts/s6-seatbelt-probe.py
       - name: All package suites and the integration demo (with real Seatbelt runs of the sensei sandbox and the egress box, and a real LaunchAgent under a test label)
         run: scripts/test_all.sh
   test-windows:
