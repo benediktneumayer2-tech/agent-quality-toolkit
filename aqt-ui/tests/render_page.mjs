@@ -116,6 +116,7 @@ await new Promise((resolve) => setTimeout(resolve, 50));
 const all = [...elements(main)];
 console.log(JSON.stringify({
   words: [...visible(main)].map((word) => word.trim()).filter(Boolean),
+  activityHow: document.getElementById("act-details")?.querySelector("ul.act-how")?.children.map((node) => node.textContent) ?? [],
   selected: all.filter((node) => node.tag === "tr" && node.attrs["aria-selected"] === "true").map((node) => node.attrs["data-id"]),
   sheet: shell.inspector.textContent,
   settings: all.filter((node) => node.tag === "li" && node.className === "setting").map((node) => ({

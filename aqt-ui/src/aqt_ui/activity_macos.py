@@ -24,7 +24,7 @@ from .activity import ActivityProblem, SessionLog, control_address, control_list
 from .activity_events import file_changes, interim_baseline, manifest, stamp
 from .activity_grants import DEV_TOOLS, MACOS_PRIVATE_HOME, Mounts, project_grants, safe_grant
 from .activity_hooks import serve_hooks, write_shim
-from .activity_macos_process import POLL_SECONDS, Programs, session_members, watchdog
+from .activity_macos_process import PID_READ_SECONDS, POLL_SECONDS, PidCounter, Programs, session_members, watchdog
 from .activity_reports import ToolReports
 
 SERVICES: tuple[str, ...] = ()
@@ -247,7 +247,7 @@ async def observe(log, project, harness, control, markers, root, proxy_listener,
                    own_addresses=await asyncio.to_thread(host_addresses), passthrough_tls=True)
     master = make_master(platform.ensure_private_dir(log.directory / "proxy"), addon)
     proxy_task = asyncio.create_task(master.run())
-    box = members = programs = start_record = scan_task = None
+    box = members = programs = start_record = scan_task = counter_task = None
     servers = []
     reason = "tracer_lost"
     result = None
@@ -262,9 +262,16 @@ async def observe(log, project, harness, control, markers, root, proxy_listener,
             reports.link()
             addon.refresh_addresses(await asyncio.to_thread(host_addresses))
 
+    async def read_counter():
+        while counter.total is not None:
+            await asyncio.sleep(PID_READ_SECONDS)
+            counter.read()
+
     try:
         if control.stopped_at is not None:
             raise ActivityProblem("activity_start")
+        counter = PidCounter()
+        counter_task = asyncio.create_task(read_counter())
         box = BoxProcess(command, project=project, public={}, env=env, port=port,
                          profile_path=log.directory / "box.sb", seatbelt_access=access)
         deadline = time.monotonic() + 4
@@ -282,7 +289,7 @@ async def observe(log, project, harness, control, markers, root, proxy_listener,
         members = session_members(markers, root_info, log.directory.name)
         guard = cleanup.enter_context(watchdog(members, markers, root_info, log.directory.name, log.launcher_fd,
                                                root, control_address(log.directory.name), system_env()))
-        programs = Programs(log, members, root_info, SEATBELT_GATE)
+        programs = Programs(log, members, root_info, SEATBELT_GATE, counter)
         addon.attribute = MacBox(box.init_pid).attribute
         servers.extend(await serve_listeners(master, addon, {"proxy": proxy_listener}))
         servers.append(await serve_hooks(hook_listener, log.directory, on_hook=reports.hook, allow_peer=members.peer))
@@ -325,7 +332,11 @@ async def observe(log, project, harness, control, markers, root, proxy_listener,
         if members:
             await asyncio.to_thread(members.reap)
         ended = stamp()
+        if counter_task:
+            counter_task.cancel()
+            await asyncio.gather(counter_task, return_exceptions=True)
         if programs:
+            counter.read()
             programs.finish(ended, result)
             programs.close()
         if scan_task:
@@ -346,7 +357,7 @@ async def observe(log, project, harness, control, markers, root, proxy_listener,
         if log.header.is_file():
             await files.scan("end", t=ended)
             reports.link()
-            log.save({**log.metadata(), "programs_sample": programs.measurement()})
+            log.save({**log.metadata(), "programs_sample": programs.measurement(final=True)})
             log.finish("lost" if reason == "tracer_lost" else "ended", reason, ended, coverage,
                        start_record=start_record)
     return result if reason == "harness_exited" else int(reason != "stopped")
