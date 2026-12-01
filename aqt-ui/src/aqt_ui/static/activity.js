@@ -370,6 +370,7 @@ Object.assign(WORDS, {
   line_read: "Read", line_network: "Network", line_hidden: "Hidden",
   g_project: "the project folder", g_worktree_git: "this worktree's Git data in {repo}",
   g_harness_state: "{agent}'s own settings, login and history",
+  g_harness_state_mac: "{agent}'s own settings and history (its login stays in the keychain, which the box hides)",
   g_aqt_cache: "a download cache that only observed sessions use",
   g_box_home_tmp: "a private temporary folder and home folder",
   g_system: "the system and its installed programs", g_harness_program: "{agent}", g_aqt_parts: "AQT's recorder parts",
@@ -698,6 +699,7 @@ export function grantRefusalWords(code) { return code && Object.hasOwn(W, `r_${c
 Object.assign(WORDS, {
   d_worktree_git: "the worktree's Git data, when the project is a worktree",
   d_harness_state: "the agent's own settings, login and history",
+  d_harness_state_mac: "the agent's own settings and history (its login stays in the keychain, which the box hides)",
   d_harness_program: "the agent's program",
   d_dev_tools: "your developer tools (uv, Node, Rust) where you have them",
   d_allowed: "folders you allow per project",
@@ -826,6 +828,10 @@ export function defaultGrants(platform) {
     return [["watched", W.line_watched, "eye", [W.w_project, W.d_harness_state, W.d_watched_allowed]],
       ["not_contained", W.line_not_contained, "alert-triangle", [W.notContained]]];
   }
-  if (platform === "macos") return DEFAULT_GRANTS.map((line) => (line[0] === "network" ? [...line.slice(0, 3), [W.g_web_via_recorder_macos]] : line));
+  if (platform === "macos") {
+    return DEFAULT_GRANTS.map((line) => (line[0] === "network" ? [...line.slice(0, 3), [W.g_web_via_recorder_macos]]
+      : line[0] === "write" ? [...line.slice(0, 3), line[3].map((words) => (words === W.d_harness_state ? W.d_harness_state_mac : words))]
+      : line));
+  }
   return DEFAULT_GRANTS;
 }
