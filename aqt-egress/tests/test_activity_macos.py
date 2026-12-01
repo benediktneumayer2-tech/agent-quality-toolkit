@@ -159,12 +159,12 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
                                          output.read_text(errors="replace") if output.is_file() else "")
         return answer.body
 
-    def until(check, timeout=30):
+    def until(check, timeout=30, *, launcher=None):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if result := check():
                 return result
-            if children and children[-1].poll() is not None:
+            if launcher is not None and launcher.poll() is not None:
                 break
             time.sleep(0.01)
         pytest.fail("the session did not reach its expected state\n" + output.read_text(errors="replace")[-3000:])
@@ -209,7 +209,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             api("POST", "sessions", body={**body, "harness": "codex"}, status=501)
             sid = api("POST", "sessions", body=body)["id"]
             route = f"sessions/{sid}"
-            info = until(ready)
+            info = until(ready, launcher=children[-1])
             members = own_processes(route, info)
             detached = int((project / "detached.pid").read_text())
             pids = members.snapshot()
@@ -274,8 +274,9 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             for name in ("finish", "ready.json", "detached.pid"):
                 (project / name).unlink()
             (project / "crash").touch()
-            route = "sessions/" + api("POST", "sessions", body=body)["id"]
-            info = until(ready)
+            crashed_sid = api("POST", "sessions", body=body)["id"]
+            route = "sessions/" + crashed_sid
+            info = until(ready, launcher=children[-1])
             members = own_processes(route, info)
             pids = members.snapshot()
             assert {info["pid"], int((project / "detached.pid").read_text())} <= pids.keys()
@@ -283,6 +284,9 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             children[-1].kill()
             children[-1].wait(1)
             assert_reaped(members, pids, start)
+            # The cleanup process still owns the journal lock while it removes scratch files.
+            crashed_log = activity.SessionLog(activity.folder() / crashed_sid)
+            until(lambda: not crashed_log.launcher_alive(), timeout=5)
             core.activity.recover()
             assert api("GET", route)["state"] == "lost"
         finally:
