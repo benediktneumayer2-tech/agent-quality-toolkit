@@ -6,7 +6,7 @@ import pytest
 from aqt_evidence import HumanCheckError, JsonlSink, validate_record
 from aqt_validate import evidence
 from aqt_validate.config import records
-from aqt_validate.decisions import DecisionError, check, qualify
+from aqt_validate.decisions import DecisionError, RunChanged, check, qualify, waiting_runs
 from aqt_validate.detector import run_detector
 from aqt_validate.protocol import load_protocol
 from conftest import HUMAN, FakeTTY, detector_project, read_records
@@ -139,3 +139,33 @@ def test_configuration_change_and_rejection(qualified_run, aqt_env):
     later = datetime.now(UTC) + timedelta(seconds=1)
     do_qualify(result.run_dir, sink, decision="reject", reason="model replaced", now=later)
     assert check(changed, records=records({}), sink=sink, actor=HUMAN_ACTOR).status == "not-qualified"
+
+
+def test_a_run_waits_until_decided_and_is_bound_to_its_report(qualified_run, aqt_env):
+    """The core finds the run that waits for a decision in the evidence, with its folder in AQT's runs folder; a decision
+    is bound to the report shown, and the run is no longer waiting after it."""
+    protocol, result, sink = qualified_run
+    waiting = waiting_runs(records({}), aqt_env.state)
+    assert [(w["subject_id"], w["run_id"], w["can_approve"], w["can_reject"]) for w in waiting] == [
+        (protocol.subject, result.run_dir.name, True, True)]
+    shown = waiting[0]
+    assert shown["report_sha256"] == result.report_record["subject"]["sha256"] and shown["conclusion"] == "meets"
+    assert shown["criteria"] and shown["protocol"]["sha256"] == protocol.sha256
+    with pytest.raises(RunChanged):
+        do_qualify(result.run_dir, sink, expected_report_sha256="sha256:" + "0" * 64)
+    record = do_qualify(result.run_dir, sink, expected_report_sha256=shown["report_sha256"],
+                        guard=lambda: None, environ={"CLAUDECODE": "1"})       # the guard decides, not the environment
+    assert record["action"] == "approve"
+    assert waiting_runs(records({}), aqt_env.state) == []
+
+
+def test_a_run_of_a_protocol_that_is_no_longer_the_locked_one_cannot_be_decided(qualified_run, aqt_env):
+    protocol, result, sink = qualified_run
+    evidence.emit(sink, evidence.RUN, HUMAN_ACTOR, "protocol-locked", reason="new criteria",
+                  data={"kind": "detector", "subject_id": protocol.subject,
+                        "protocol": {"id": "newer", "sha256": "sha256:" + "9" * 64}})
+    waiting = waiting_runs(records({}), aqt_env.state)[0]
+    assert not waiting["can_approve"] and not waiting["can_reject"]
+    assert waiting["problems"][0].code == "validate.run.other_protocol"
+    with pytest.raises(DecisionError, match="locked"):
+        do_qualify(result.run_dir, sink, decision="reject")
