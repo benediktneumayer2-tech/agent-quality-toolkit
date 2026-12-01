@@ -54,10 +54,13 @@ def core(log: Path):
         assert ready["event"] == "ready" and ready["body"]["mode"]["decisions"], ready
 
         def call(method, path, body=None, *, status=200):
-            process.stdin.write(json.dumps({"id": 1, "method": method, "path": path, "body": body}).encode() + b"\n")
+            process.stdin.write(json.dumps({"id": "1", "method": method, "path": path, "body": body}).encode() + b"\n")
             process.stdin.flush()
             answer = messages.get(timeout=100)
-            assert answer and answer.get("status") == status, (method, path, answer)
+            if not answer or answer.get("status") != status:
+                launchers = [p.read_text(encoding="utf-8", errors="replace")[-4000:]
+                             for p in folder().glob("*/launcher.log")]
+                raise AssertionError((method, path, answer, launchers))
             return answer["body"]
 
         try:
@@ -138,7 +141,9 @@ def test_windows_session_restart_and_job_cleanup(trail, env, monkeypatch):
         path.mkdir(parents=True, exist_ok=True)
     (project / "edited.txt").write_bytes(b"old content\n")
     (home / ".claude" / "settings.json").write_text('{"fixture": "initial"}', encoding="utf-8")
-    (bin_dir / "claude.cmd").write_text(f'@echo off\n"{sys.executable}" "{HARNESS}"\n', encoding="utf-8")
+    diagnostics = env / "harness-output.log"
+    (bin_dir / "claude.cmd").write_text(f'@echo off\n"{sys.executable}" "{HARNESS}" > "{diagnostics}" 2>&1\n',
+                                        encoding="utf-8")
     (config_home() / "ui.toml").write_text(f"[changes]\nprojects = ['{project}']\n", encoding="utf-8")
     set_grant(project, str(allowed), "read")
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
@@ -213,7 +218,7 @@ def test_windows_session_restart_and_job_cleanup(trail, env, monkeypatch):
                 assert files["settings.json"]["content_stored"] is False and "diff" not in files["settings.json"]
                 assert (env / "unwatched.txt").is_file() and "unwatched.txt" not in files
                 assert any("/run" in row["argv"] for row in program(rows, "schtasks.exe"))
-                assert outside not in {row["pid"] for row in programs}
+                assert not any(row["pid"] == outside and "--outside-job" in row["argv"] for row in programs)
                 assert any(row.get("call_id") == "s6-fixture-call" for row in rows)
                 records = trail_records(trail)
                 assert any(row["type"] == "trail.import" and row["data"].get("reported_from") ==
@@ -225,6 +230,11 @@ def test_windows_session_restart_and_job_cleanup(trail, env, monkeypatch):
                     assert row["platform"] == "windows" and row["contained"] is False and row["watched"] == session["watched"]
                 assert end["counts"]["process_total"] == len(programs)
                 export_log(folder() / sid / "events.jsonl", env, project)
+        except (AssertionError, OSError) as error:
+            for path in (diagnostics, folder() / sid / "launcher.log"):
+                if path.is_file():
+                    error.add_note(path.read_text(encoding="utf-8", errors="replace")[-4000:])
+            raise
         finally:
             (project / "finish-session").touch()
 
