@@ -336,7 +336,7 @@ def _seatbelt_grants(access: SeatbeltAccess, port: int) -> list[str]:
     lines += seatbelt.rule("deny", "file-read* file-write* file-map-executable", "subpath", hidden)
     lines += seatbelt.move_guard([*read_only, *hidden, *writable])
     lines += seatbelt.rule("deny", "process-exec", "literal", _DESKTOP_TOOLS)
-    lines += [f'(allow network-outbound (remote tcp "localhost:{int(port)}"))',
+    lines += [f'(allow network-outbound (remote tcp "127.0.0.1:{int(port)}"))',
               "(allow system-socket (socket-domain AF_UNIX))",
               f"(allow network-bind (local unix-socket (subpath {seatbelt.quote(temp)})))",
               f"(allow network-outbound (remote unix-socket (subpath {seatbelt.quote(temp)})))",

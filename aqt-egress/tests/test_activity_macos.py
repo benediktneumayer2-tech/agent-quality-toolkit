@@ -55,6 +55,8 @@ refuse(lambda: (Path.home() / "outside-grant").write_text("outside"))
 refuse(lambda: (Path.home() / ".ssh" / "test-key").read_text())
 refuse(lambda: connect(socket.AF_INET, ("192.0.2.1", 443)))
 refuse(lambda: connect(socket.AF_INET, ("127.0.0.1", test["outside_port"])))
+recorder_port = int(os.environ["HTTPS_PROXY"].rsplit(":", 1)[1])
+refuse(lambda: connect(socket.AF_INET6, ("::1", recorder_port)))
 refuse(lambda: connect(socket.AF_UNIX, test["outside_socket"]))
 refuse(lambda: os.kill(os.getppid(), 0))
 
