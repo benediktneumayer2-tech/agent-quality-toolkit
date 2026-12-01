@@ -340,6 +340,11 @@ class Core:
                 signer_id=body.get("signer_id"), human_check=check))
         if len(route) == 4 and route[:2] == ("GET", "change"):
             return Response(200, self.changes.change(route[2], unquote(route[3]), fresh=query.get("fresh") == "1"))
+        if len(route) == 5 and route[:2] == ("POST", "change") and route[4] == "attest":
+            return self._decide(req, lambda body, check: self.changes.attest_item(
+                route[2], unquote(route[3]), item=str(body.get("item") or ""), shown_basis=str(body.get("basis") or ""),
+                reason=str(body.get("reason") or ""), passphrase=req.secret or "", signer_id=body.get("signer_id"),
+                human_check=check))
         if len(route) == 5 and route[:2] == ("POST", "change") and route[4] == "release":
             return self._decide(req, lambda body, check: self.changes.sign_release(
                 route[2], unquote(route[3]), shown_record=str(body.get("record") or ""),

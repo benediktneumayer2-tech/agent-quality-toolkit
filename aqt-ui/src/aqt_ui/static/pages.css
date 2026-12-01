@@ -212,3 +212,5 @@ details.diagnostics > .conseq { margin: 8px 0; }
   font-family: var(--font-legend); font-variant-caps: all-small-caps; letter-spacing: var(--legend-tracking); font-weight: 600; font-size: var(--fs-legend);
 }
 .act-seen { margin-top: 10px; }
+.step-part .attest-item { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--screen-line); }
+.case-view .attest-item { margin-top: 12px; }

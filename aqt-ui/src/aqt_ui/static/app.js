@@ -738,7 +738,9 @@ function signSheet({ action, subject, signers, submit, note }) {
     });
     const passMessage = h("p", { id: `ss-pass-msg-${n}`, class: "field-message", "aria-live": "assertive" });
     const message = h("div", { "aria-live": "polite" });
-    const sign = h("button", { class: "key signal", type: "button" }, icon("signature"), h("span", { class: "key-words", text: action.button }));
+    // a record that carries no signature (a confirmation, a CAPA decision) is not called signed
+    const signed = !action.unsigned;
+    const sign = h("button", { class: "key signal", type: "button" }, icon(signed ? "signature" : "check"), h("span", { class: "key-words", text: action.button }));
     const cancel = h("button", { class: "tbtn", type: "button", text: t("Cancel") });
     const whoLine = h("p", { class: "who" });
     const signerCell = h("dd");
@@ -755,21 +757,21 @@ function signSheet({ action, subject, signers, submit, note }) {
     const g = gloss(action.meaning);
     const dlg = h("dialog", { class: "sign-pad", "aria-labelledby": `ss-title-${n}`, "aria-describedby": `ss-what-${n}` },
       h("h2", { class: "pad-title", id: `ss-title-${n}`, text: action.label }),
-      h("div", { class: "screen au-screen signs", id: `ss-what-${n}` }, h("p", { class: "legend", text: t("You sign") }),
+      h("div", { class: "screen au-screen signs", id: `ss-what-${n}` }, h("p", { class: "legend", text: signed ? t("You sign") : t("You confirm") }),
         h("p", { class: "signs-what" }, action.signs ? action.signs : [g ? termNode(action.meaning) : h("strong", { text: t(action.meaning) }), " ", t("of"), " ", label]),
         h("p", { class: "subject", text: [label, subject.summary].filter(Boolean).join(" · ") })),
       select ? h("div", { class: "field" }, h("label", { class: "legend", for: select.id, text: t("Who signs") }), select)
         : h("div", { class: "signer" }, icon("key"), whoLine),
       h("div", { class: "field" }, h("label", { class: "legend", for: reason.id, text: t("Reason") }), reason,
-        h("span", { class: "hint", text: t("Recorded with your signature.") })),
+        h("span", { class: "hint", text: signed ? t("Recorded with your signature.") : t("Required. Recorded with your confirmation.") })),
       h("div", { class: "field" }, h("label", { class: "legend", for: pass.id, text: t("Passphrase") }), h("span", { class: "pass" }, pass, eye),
         h("span", { class: "hint", id: `ss-pass-hint-${n}`, text: t("Used once, never stored.") }), passMessage),
-      h("details", { class: "what-signed" }, h("summary", { class: "tbtn" }, icon("chevron-right", "s"), h("span", { text: t("What exactly is signed?") })),
+      h("details", { class: "what-signed" }, h("summary", { class: "tbtn" }, icon("chevron-right", "s"), h("span", { text: signed ? t("What exactly is signed?") : t("What exactly is recorded?") })),
         h("dl", { class: "manifest" },
-          h("dt", { text: t("Signer") }), signerCell,
+          h("dt", { text: signed ? t("Signer") : t("Recorded under") }), signerCell,
           h("dt", { text: t("Meaning") }), h("dd", {}, g ? `${g.noun} · ` : "", h("code", { text: action.meaning })),
           h("dt", { text: t("Subject") }), h("dd", { text: label }),
-          h("dt", { text: t("Content hash") }), h("dd", {}, subject.hash ? h("code", { class: "full-hash", text: subject.hash }) : t("none: the record itself is signed")),
+          signed ? [h("dt", { text: t("Content hash") }), h("dd", {}, subject.hash ? h("code", { class: "full-hash", text: subject.hash }) : t("none: the record itself is signed"))] : null,
           h("dt", { text: t("Reason") }), reasonCell,
           h("dt", { text: t("Time") }), h("dd", { text: t("when you press the button, in your time zone") })),
         note ? h("p", { class: "small muted", text: note }) : null),
@@ -804,6 +806,7 @@ function signSheet({ action, subject, signers, submit, note }) {
         if (data.ok) { finish({ status, data }); return; }
         const said = msgOf(data, "message");
         if (data.reason_code === "auth_failed") { clear(message); wrongPass(t("Wrong passphrase: your key did not unlock. Type it again. This attempt is recorded.")); return; }
+        if (status === 409 && action.onStale) { finish(null); action.onStale(said); return; }
         if (status === 409) say("stale", `${t("This changed while you were reading.")} ${said}`);
         else say("refused", `${t("Refused:")} ${refusalWords(data.reason_code, data.reason_text) ? refusalWords(data.reason_code, data.reason_text) + ". " : ""}${said}${data.record_id ? ` (${t("refusal recorded as {record}", { record: data.record_id })})` : ""}`);
       } catch (error) {
@@ -1370,10 +1373,13 @@ function toast(text) {
 }
 
 // After a decision: what was recorded, what happens next, and one signal key (the next case, or Hide).
-function recordedModule({ data, chosen, practice }) {
-  const next = practice ? null : S.caseId ? nextCaseItem(S.caseId) : null;
+function recordedModule({ data, chosen, practice, nextItem }) {
+  const next = practice || nextItem ? null : S.caseId ? nextCaseItem(S.caseId) : null;
   const key = h("button", { class: "key signal wide", type: "button" });
-  if (practice && setupOpen()) {
+  if (nextItem) {
+    put(key, h("span", { class: "key-words", text: nextItem.label }), icon("chevron-right"));
+    key.addEventListener("click", nextItem.open);
+  } else if (practice && setupOpen()) {
     put(key, h("span", { class: "key-words", text: t("Continue setup") }), icon("chevron-right"));
     key.addEventListener("click", async () => {
       key.disabled = true;
@@ -1394,7 +1400,7 @@ function recordedModule({ data, chosen, practice }) {
     practice ? h("p", { class: "conseq", text: t("Recorded with a practice label. No agent received anything.") })
       : chosen.consequence ? h("p", { class: "conseq", text: chosen.consequence }) : null,
     data.message ? h("p", { class: "rev", text: msgOf(data, "message") }) : null,
-    key, next || practice ? null : h("p", { class: "rev", text: t("Nothing else needs you.") }));
+    key, next || practice || nextItem ? null : h("p", { class: "rev", text: t("Nothing else needs you.") }));
 }
 // Hide the window (the desktop app's hide_window), and leave it on the Overview for the next time.
 async function hideWindow() {
@@ -1774,15 +1780,81 @@ async function planCase({ main, item, rest, notice, done }, kind) {
   }
   const manual = p.decision === "MANUAL_VERIFY_REQUIRED";
   const prompt = gatePrompt(p);
-  const f = caseAnatomy(main, item, { kind: manual ? t("Manual check needed") : p.decision === "GO" ? t("Change passes its gate") : t("Change in progress"), subject: planId, notice,
+  // a manual check that only a person can confirm: one at a time, then the next (inventory: attest in the app)
+  const checks = manual ? attestItems(p) : [];
+  const next = notice && checks.length ? { ...notice, nextItem: { label: t("Next: confirm {item}", { item: checks[0].item }), open: () => renderCase(main) } } : notice;
+  const f = caseAnatomy(main, item, { kind: manual ? t("Manual check needed") : p.decision === "GO" ? t("Change passes its gate") : t("Change in progress"), subject: planId, notice: next,
     settled: p.decision === "GO",
     sentence: manual ? t("The change {plan} needs a check by a person before it can go on.", { plan: planId })
       : p.decision === "GO" ? t("The change {plan} passes its gate.", { plan: planId }) : t("The change {plan} waits for checks, a review or its finish.", { plan: planId }),
     why: manual ? t("Some evidence was confirmed by an agent, waived, or questioned by a review. A person has to look before the change can be released.")
       : t("The agent can fix this itself; AQT records each step it takes."),
-    evidence: [facts, list], details: [promptPart(prompt), ...details] });
+    evidence: [facts, list, checks.length && !notice ? attestEvidence(checks[0], p, checks.length) : null], details: [promptPart(prompt), ...details] });
   if (notice) return;
-  f.decide(g.decision ? t("Your options") : t("What to do"), g.decision || null, todo(agentRow(prompt), againRow(() => checkAgain(true))));
+  if (checks.length) {
+    f.decide(t("Your options"), attestDecision({ p, project, planId, check: checks[0], signers: d.signers, onDone: done,
+      onStale: () => { toast(t("This changed while you were reading. The case is shown again.")); checkAgain(true); } }),
+    agentClears(p, checks) ? todo(agentRow(prompt)) : null);
+    return;
+  }
+  f.decide(g.decision ? t("Your options") : t("What to do"), g.decision || null, todo(agentRow(prompt), againRow(() => checkAgain(true))),
+    manual ? humanReviewNote(p) : null);
+}
+// A review by a person (a policy that asks for the independence "human"): no agent can give it, and the app does not
+// record reviews yet. One sentence says so; the command is under Details.
+function humanReviewNote(p) {
+  const human = (p.reasons || []).some((r) => r.code === "review_independence_below_policy"
+    && (String(r.detail || "").includes("human") || (r.detail_args && r.detail_args.wanted === "human")));
+  return human ? h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("This change needs a review by a person, which needs a terminal for now; the command is under Details.") })) : null;
+}
+// ---- a manual check confirmed by a person, in the app as with aqt-change attest: one item at a time ---------------
+// The manual checks (an item without a command) that wait for a person: nobody confirmed it, the agent confirmed it
+// itself, it was waived at the finish, or the confirmation is older than the change.
+function attestItems(p) {
+  return (p.receipts || []).filter((r) => r.manual && (r.state !== "ok" || r.attested_by !== "human"));
+}
+// Whether the gate has reasons besides the manual checks that the agent can clear itself (checks, reviews, scope).
+const PERSON_REASONS = new Set(["manual_item_agent_attested", "waiver_present", "receipt_missing", "receipt_stale", "receipt_unverified"]);
+function agentClears(p, checks) {
+  const items = new Set(checks.map((c) => c.item));
+  return (p.reasons || []).some((r) => !(PERSON_REASONS.has(r.code) && items.has(r.item)) && !String(r.code).startsWith("approval_"));
+}
+const ATTEST_NOTE = "AQT records this confirmation under your signer ID once your passphrase has unlocked your key; the record itself carries no signature, as on the command line.";
+function attestState(r, p) {
+  if ((p.waivers || []).some((w) => w.item === r.item)) return t("waived when the change was finished");
+  if (r.state === "missing") return t("nobody confirmed it yet");
+  if (r.state === "stale") return t("confirmed before the last change");
+  if (r.attested_by && r.attested_by !== "human") return t("confirmed by the agent itself");
+  return t("the log does not confirm the earlier confirmation");
+}
+// The evidence of one manual check: what the plan says, where it stands, what the agent wrote. That text is the
+// agent's: shown as data with hidden characters visible, never in a field or a notification.
+function attestEvidence(r, p, total) {
+  const waiver = (p.waivers || []).find((w) => w.item === r.item);
+  return h("section", { class: "step-part attest-item" },
+    h("h3", { class: "screen-legend" }, h("span", { class: "led blocked", "aria-hidden": "true" }),
+      h("span", { text: total > 1 ? t("Manual check, 1 of {n} to confirm", { n: total }) : t("Manual check to confirm") })),
+    readings([[t("Check"), r.item, "mono"], [t("The plan says"), r.text || "–"], [t("Now"), attestState(r, p)],
+      r.attested_by && r.attested_by !== "human" && r.attest_reason ? [t("The agent wrote"), r.attest_reason] : null,
+      waiver && waiver.reason ? [t("Reason for the waiver"), waiver.reason] : null]),
+    h("p", { class: "screen-note", text: t("The plan and these notes are the agent's words; hidden characters show as <U+XXXX>.") }));
+}
+// Block 4 for one manual check: confirm it (the pad), or say it does not hold (a request for the agent; nothing recorded).
+function attestDecision({ p, project, planId, check, signers, onDone, onStale }) {
+  return decisionPanel({ bare: true, signers, onDone,
+    actions: [{ id: "confirm", label: t("I checked it: confirm"), icon: "check", meaning: "verified", unsigned: true, onStale,
+      button: t("Confirm the check"),
+      signs: t("that you checked {item} of the change {plan} yourself", { item: check.item, plan: planId }),
+      consequence: t("The check counts as done by a person, and the gate is evaluated again. An agent cannot confirm it in your place."),
+      reversible: ["lock", t("Stays on record. A later change of the plan or the code needs a new confirmation.")] },
+    { id: "ask", label: t("It does not hold: ask for changes"), icon: "copy",
+      prompt: () => t("The manual check {item} of the change {plan} does not hold. Please change the following: ", { item: check.item, plan: planId }),
+      consequence: t("Copies a request for the agent to paste into its session; you add what is wrong."),
+      reversible: ["arrow-back-up", t("Records nothing.")] }],
+    subject: { label: t("check {item} of plan {plan}", { item: check.item, plan: planId }) },
+    note: t(ATTEST_NOTE),
+    submit: (a, values) => post(changeApi(project, planId, "/attest"), { ...values, item: check.item, basis: p.basis }),
+  });
 }
 // A finished change to release, or a finish that does not match the change.
 async function releaseCase({ main, item, rest, notice, done }) {
@@ -1896,7 +1968,10 @@ function stepEvidence(id, d, p) {
   const a = p.approval || {};
   const release = p.release || {};
   if (id === "plan") return readings([[t("Version"), a.record || "–", "mono"], [t("State"), approvalChip(p.approval)], [t("Since"), p.approval_time ? fmtTime(p.approval_time) : "–"]]);
-  if (id === "checks") return p.receipts.length ? readings(p.receipts.map((r) => [r.item, h("span", {}, stWord(r.state === "ok" ? "fresh" : r.state, r.state === "ok" ? t("fresh") : t(r.state)), r.text ? ` ${r.text}` : "")]))
+  // a manual check the agent confirmed itself is not shown as fresh: it waits for a person
+  const word = (r) => r.manual && r.state === "ok" && r.attested_by && r.attested_by !== "human" ? stWord("warn", t("confirmed by the agent itself"))
+    : stWord(r.state === "ok" ? "fresh" : r.state, r.state === "ok" ? t("fresh") : t(r.state));
+  if (id === "checks") return p.receipts.length ? readings(p.receipts.map((r) => [r.item, h("span", {}, word(r), r.text ? ` ${r.text}` : "")]))
     : h("p", { class: "screen-note", text: t("No verification items.") });
   if (id === "review") {
     const reviews = p.review_records || [];
@@ -1931,8 +2006,13 @@ async function renderChange(main, { project, planId, notice, done, fresh }) {
   const again = h("button", { class: "skey", type: "button" }, icon("refresh"), h("span", { text: t("Evaluate again") }));
   again.addEventListener("click", async () => { again.disabled = true; await renderChange(main, { project, planId, notice, done, fresh: true }); });
   const prompt = gatePrompt(p);
+  const checks = attestItems(p);
+  const confirming = !!(current && current.id === "checks" && current.state === "person" && checks.length && p.basis);
+  if (confirming && !notice) sections.checks?.append(attestEvidence(checks[0], p, checks.length));
+  const next = notice && checks.length && p.basis
+    ? { ...notice, nextItem: { label: t("Next: confirm {item}", { item: checks[0].item }), open: () => renderChange(main, { project, planId }) } } : notice;
   const f = caseAnatomy(main, null, {
-    kind: t("Change"), subject: `${name} · ${p.plan_id}`, notice, settled: !current, back: S.changeFrom || `/projects/${project}`,
+    kind: t("Change"), subject: `${name} · ${p.plan_id}`, notice: next, settled: !current, back: S.changeFrom || `/projects/${project}`,
     mark: !current ? "finished" : current.state === "person" ? "blocked" : "working",
     sentence: current ? stopWords(current) : t("The change {plan} is released.", { plan: p.plan_id }),
     why: !current ? null : current.state === "person" ? t("A person decides this step; AQT checks the gate again before anything is signed.")
@@ -1948,10 +2028,12 @@ async function renderChange(main, { project, planId, notice, done, fresh }) {
   // the options of the step that waits: the plan version to approve, or the finished change to release
   const release = releaseDecision(d, p, { onDone, bare: true });
   const options = current && current.id === "release" ? release || g.decision : g.decision || release;
-  if (options) f.decide(t("Your options"), options);
+  if (confirming) f.decide(t("Your options"), attestDecision({ p, project, planId, check: checks[0], signers: d.signers, onDone,
+    onStale: () => { toast(t("This changed while you were reading. The change is shown again.")); renderChange(main, { project, planId, fresh: true }); } }),
+  agentClears(p, checks) ? todo(agentRow(prompt)) : null);
+  else if (options) f.decide(t("Your options"), options);
   else if (!current) f.decide(t("What to do"), todo([wideKey(t("Back to the project"), "chevron-right", () => go(`/projects/${project}`)), t("Nothing waits: the change is released.")]));
-  else if (manual) f.decide(t("What to do"), todo(againRow(() => renderChange(main, { project, planId, fresh: true }))),
-    h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("A person attests the manual check in a terminal, with its evidence. Details has the command.") })));
+  else if (manual) f.decide(t("What to do"), todo(agentRow(prompt), againRow(() => renderChange(main, { project, planId, fresh: true }))), humanReviewNote(p));
   else f.decide(t("What to do"), todo(agentRow(prompt), againRow(() => renderChange(main, { project, planId, fresh: true }))));
   const wanted = location.hash.startsWith("#step-") ? sections[location.hash.slice(6)] : null;
   if (wanted) wanted.scrollIntoView({ block: "start" });
@@ -2859,10 +2941,10 @@ function candidateParts(x, signers, { onDone, bare }) {
     summary: inspSection(t("Candidate"), h("p", { class: "insp-title", text: candidateTitle(x) }),
       kv([["ID", h("code", { text: x.candidate_id })], [t("Rule"), x.rule], [t("Source"), `${x.source_type}: ${x.source_ref}`], [t("Severity"), x.severity ? t(x.severity) : "–"], [t("Session"), x.session || "–"], [t("Time"), fmtTime(x.time)]])),
     decision: decisionPanel({ bare,
-      actions: [{ id: "accept", label: t("Accept as deviation"), icon: "alert-triangle", meaning: "accepted", button: t("Accept as deviation"),
+      actions: [{ id: "accept", label: t("Accept as deviation"), icon: "alert-triangle", meaning: "accepted", button: t("Accept as deviation"), unsigned: true,
         consequence: t("Opens a deviation that needs an investigation and, where needed, a corrective action."),
         reversible: ["lock", t("The deviation stays on record; it closes after its investigation.")] },
-      { id: "dismiss", label: t("Dismiss"), icon: "x", meaning: "dismissed", button: t("Dismiss candidate"), danger: true,
+      { id: "dismiss", label: t("Dismiss"), icon: "x", meaning: "dismissed", button: t("Dismiss candidate"), danger: true, unsigned: true,
         consequence: t("Closes the candidate with your reason; no deviation is opened."),
         reversible: ["lock", t("The candidate stays closed; a new finding opens a new one.")] }],
       signers, subject: { label: t("candidate {id}", { id: x.candidate_id }) }, note: t(CAPA_NOTE), onDone,
@@ -2891,7 +2973,7 @@ async function openDeviation(devId) {
     const fields = d.actions.length ? null : h("div", { class: "check" }, noAction, h("label", { for: `no-action-${dev.dev_id}`, text: t("Close without a corrective action (give the justification as the reason)") }));
     close = decisionPanel({
       title: t("Close the deviation"),
-      actions: [{ id: "close", label: t("Close"), meaning: "closed", button: t("Close deviation") }],
+      actions: [{ id: "close", label: t("Close"), meaning: "closed", button: t("Close deviation"), unsigned: true }],
       signers: d.signers, fields, subject: { label: t("deviation {id} as of record {record}", { id: dev.dev_id, record: d.version || "–" }) },
       command: () => `aqt capa close ${sq(dev.dev_id)}${noAction.checked ? " --no-action" : ""} --reason "…"`,
       note: t("Closing needs a recorded investigation and, with actions, a passed effectiveness check. ") + t(CAPA_NOTE),

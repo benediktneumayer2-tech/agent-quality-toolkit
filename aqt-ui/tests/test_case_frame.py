@@ -75,7 +75,7 @@ def fixture_for(key, lane, state):
         }
     elif key in {"plan_approval", "release", "finish_unbound", "gate", "plan_error"}:
         route = {"plan_approval": "plan", "release": "release", "finish_unbound": "release"}.get(key, "gate")
-        decision = "MANUAL_VERIFY_REQUIRED" if state == "manual_verify_required" else \
+        decision = "MANUAL_VERIFY_REQUIRED" if state in ("manual_verify_required", "manual_attest") else \
             "GO" if route == "release" else "NO-GO"
         item.update(id=f"{route}:0:sample", args={"plan": "sample", "decision": decision})
         reason = {"plan_approval": "approval_unsigned"}.get(
@@ -91,6 +91,11 @@ def fixture_for(key, lane, state):
             plan.update(finish_problem=EVIDENCE, release={"state": "unbound"})
         if key == "plan_error":
             plan["error"] = EVIDENCE
+        if state == "manual_attest":            # a manual check the agent confirmed itself: a person confirms it here
+            plan.update(basis=HASH, reasons=[{"code": "manual_item_agent_attested", "text": REASONS["manual_item_agent_attested"],
+                                              "item": "V02"}],
+                        receipts=[{"item": "V02", "text": EVIDENCE, "state": "ok", "manual": True, "attested_by": "agent",
+                                   "attest_reason": EVIDENCE, "commands": []}])
         responses["/api/change/0/sample"] = {"project": 0, "root": "/project", "plan": plan,
                                              "installed": {"aqt-signoff": True}, "signers": SIGNERS}
     elif key.startswith("capa_"):
@@ -157,6 +162,7 @@ CASES = [
     ("plan_approval", "now", "approval:rec_plan", "options"),
     ("release", "now", "release:rec_done", "options"),
     ("gate", "now", "manual_verify_required", "todo"),
+    ("gate", "now", "manual_attest", "options"),
     ("gate", "status", "no_go", "todo"),
     ("finish_unbound", "now", "unbound:rec_done", "todo"),
     ("trail_broken", "now", "broken:3", "todo"),
@@ -205,6 +211,10 @@ def test_case_frame(app_module, key, lane, state, options):
         assert rendered["autofocus"] == []
         assert bool(rendered["choices"]) == (options != "read_only")
         assert "[object Object]" not in rendered["words"]
+    if state == "manual_attest":            # one manual check at a time: confirm it, or ask for changes; no "confirm all"
+        assert cases["en"]["choices"][:2] == ["I checked it: confirm", "It does not hold: ask for changes"], cases["en"]["choices"]
+        assert cases["de"]["choices"][:2] == ["Ich habe es geprüft: bestätigen", "Es stimmt nicht: Änderungen erbitten"]
+        assert not any("all" in choice.lower() for choice in cases["en"]["choices"])
 
     def words(lang):
         return {word.strip() for word in cases[lang]["words"] if word and re.search(r"[a-zA-Z]{2}", word)}
@@ -212,7 +222,7 @@ def test_case_frame(app_module, key, lane, state, options):
     # Compare the emitted copy, including hidden Details and accessible labels. IDs, file
     # paths, timestamps, and untrusted text come from the fixture.
     data = {EVIDENCE, "Q123456", "example.invalid", "FixtureTool", "WebFetch", "act_demo", "agent:fixture",
-            "plans/sample.md", "sample", "profile-01 ·", "rec_plan", "rec_done", "CAND-1", "DEV-0001", "V01",
+            "plans/sample.md", "sample", "profile-01 ·", "rec_plan", "rec_done", "CAND-1", "DEV-0001", "V01", "V02",
             "Demo Example human:demo",
             "alcoa:attributable", "signoff.refused: rec_refusal", "refused", "GO", "NO-GO"}
     unchanged = words("en") & words("de")
