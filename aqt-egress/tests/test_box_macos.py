@@ -137,6 +137,7 @@ def test_macos_box_records_through_the_proxy_and_refuses_everything_else(env, up
     assert requests["/from-python"]["process"]["chain"][0]["comm"].lower().startswith("python")
     port = int(started["box"]["network"]["listeners"]["proxy"].rsplit(":", 1)[1])
     assert results["env_proxy"] == f"http://127.0.0.1:{port}" and started["box"]["sandbox"] == "seatbelt"
+    assert started["box"]["new_session"] is True
     assert started["box"]["tools"]["sandbox-exec"]["sha256"].startswith("sha256:")
     # around the proxy: nothing leaves, nothing is looked up
     assert results["direct_ip"] == "000" and results["direct_name"] == "000" and results["other_loopback"] == "000"
@@ -162,6 +163,82 @@ def test_macos_box_local_endpoint_through_the_proxy_and_no_private_tmp(env, upst
     assert results["local"] == "200" and results["other"] == "502"     # the proxy refuses the host's loopback
     done, _ = run_box(env, upstream, "true", "--private-tmp")
     assert done.returncode != 0 and "--private-tmp is not available on macOS" in done.stderr
+
+
+def wait_for_terminal_output(process, output, text):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if text in output.read_text(errors="replace"):
+            return
+        if process.poll() is not None:
+            break
+        time.sleep(0.02)
+    raise AssertionError(output.read_text(errors="replace"))
+
+
+@MACOS
+@pytest.mark.parametrize(("terminal_key", "exit_code"), [("VINTR", 7), ("VQUIT", 8)])
+def test_macos_box_keeps_terminal_io_in_a_separate_session(env, terminal_key, exit_code):
+    import pty
+    import termios
+
+    program = """\
+import errno
+import os
+import signal
+import termios
+
+assert os.getsid(0) == os.getpid()
+assert os.isatty(0)
+termios.tcgetwinsize(0)
+try:
+    os.tcgetpgrp(0)
+except OSError as error:
+    assert error.errno == errno.ENOTTY
+else:
+    raise AssertionError("the box kept a controlling terminal")
+
+
+def exit_on_signal(signum, _frame):
+    raise SystemExit(7 if signum == signal.SIGINT else 8)
+
+
+signal.signal(signal.SIGINT, exit_on_signal)
+signal.signal(signal.SIGQUIT, exit_on_signal)
+print("terminal ready", flush=True)
+assert os.read(0, 100) == b"line of input\\n"
+print("read the terminal", flush=True)
+while True:
+    signal.pause()
+"""
+    command = [sys.executable, "-m", "aqt_egress.cli", "run", "--project", str(env), "--",
+               sys.executable, "-c", program]
+    attach = ("import fcntl, os, sys, termios\n"
+              "fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+              "os.execv(sys.argv[1], sys.argv[1:])")
+    output = env / "terminal.log"
+    master, slave = pty.openpty()
+    try:
+        with output.open("wb") as stream:
+            process = subprocess.Popen([sys.executable, "-c", attach, *command], cwd=env,
+                                       stdin=slave, stdout=stream, stderr=stream, start_new_session=True)
+        try:
+            wait_for_terminal_output(process, output, "terminal ready")
+            os.write(master, b"line of input\n")
+            wait_for_terminal_output(process, output, "read the terminal")
+            os.write(master, termios.tcgetattr(slave)[6][getattr(termios, terminal_key)])
+            assert process.wait(15) == exit_code, output.read_text(errors="replace")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(5)
+    finally:
+        os.close(slave)
+        os.close(master)
 
 
 @MACOS

@@ -13,8 +13,8 @@ abstract: >-
 authors:
   - family-names: Neumayer
     given-names: Benedikt
-version: 0.3.0
-date-released: 2026-11-14
+version: 0.3.1
+date-released: 2026-12-01
 doi: 10.5281/zenodo.24183902
 identifiers:
   - type: doi

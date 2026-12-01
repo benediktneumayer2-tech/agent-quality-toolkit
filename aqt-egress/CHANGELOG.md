@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 — 2026-12-01
+
+- On macOS, the egress box runs the command in its own session and forwards `Ctrl-C` and `Ctrl-\` to it.
+
 ## 0.3.0 — 2026-11-14
 
 - Packaging: released at 0.3.0, the version of every AQT package; the other AQT packages it needs are required at `>=0.3,<0.4`.

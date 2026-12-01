@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aqt-sensei"
-version = "0.3.0"
+version = "0.3.1"
 description = "Independent advisor for a coding agent: any vendor, read-only enforced by the OS, owner modes and budgets, advice ledger (Agent Quality Toolkit)"
 readme = "README.md"
 requires-python = ">=3.11"

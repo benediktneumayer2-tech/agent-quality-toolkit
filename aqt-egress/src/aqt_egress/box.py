@@ -339,7 +339,7 @@ def seatbelt_argv(command: list[str], *, port: int, public: dict[str, Path], pro
     facts = {"sandbox": "seatbelt", "version": box_version(), "tools": tool_facts(), "kernel": platform.release(),
              "profile_sha256": "sha256:" + hashlib.sha256(text.encode()).hexdigest(), "hidden": hidden,
              "read_only": read_only, "sockets_closed": closed[0] + closed[1], "network": f"localhost:{port} only",
-             "tmp": "shared", "new_session": False, "limits": MACOS_LIMITS}
+             "tmp": "shared", "new_session": True, "limits": MACOS_LIMITS}
     return argv, facts
 
 
@@ -378,7 +378,9 @@ class BoxProcess:
         try:
             argv, self.facts = seatbelt_argv(command, port=port, public=public, profile_path=profile_path,
                                              block_fd=block_r, token=self._token, private_tmp=private_tmp)
-            self.process = subprocess.Popen(argv, pass_fds=(block_r,), env=env, cwd=project)
+            # Keep the terminal descriptors for I/O in a separate session.
+            self.process = subprocess.Popen(argv, pass_fds=(block_r,), env=env, cwd=project,
+                                            start_new_session=True)
         except BaseException:
             os.close(block_r)
             os.close(block_w)
