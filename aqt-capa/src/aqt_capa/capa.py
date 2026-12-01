@@ -22,6 +22,7 @@ from .util import excerpt, file_hash, fmt_time, now as utc_now, parse_time, type
 KINDS = ("corrective", "preventive")
 FACTOR_CATEGORIES = ("method", "machine", "material", "measurement", "people", "environment")
 WHYS = (1, 5)                  # the smallest and largest number of whys in an investigation
+DEFAULT_WINDOW = {"sessions": 20}   # the effectiveness window of an action planned without one
 SERVICE = actor("service", "service:aqt-capa")
 
 
@@ -30,6 +31,11 @@ def investigation_choices() -> dict:
     Ishikawa factor categories and how many whys are allowed."""
     return {"root_categories": list(sources.CATEGORIES), "factor_categories": list(FACTOR_CATEGORIES),
             "whys": {"min": WHYS[0], "max": WHYS[1]}}
+
+
+def action_choices() -> dict:
+    """What a corrective or preventive action may be (its kinds) and the effectiveness window it gets by default."""
+    return {"kinds": list(KINDS), "window": dict(DEFAULT_WINDOW)}
 
 
 class CapaError(Exception):
@@ -43,6 +49,10 @@ class CapaError(Exception):
 
 class Blocked(Exception):
     """A precondition is not met (exit 1). Nothing was recorded."""
+
+
+class Changed(Blocked):
+    """What the caller was shown (a file's content) changed before it was recorded; nothing was recorded."""
 
 
 class Refused(Exception):
@@ -305,26 +315,46 @@ class Capa:
 
     # --------------------------------------------------------------- actions
     def _rel_target(self, target: str) -> tuple[str, Path]:
+        if not str(target).strip():
+            raise CapaError(Text("capa.error.target_empty", "the target file must not be empty"), field="target")
         root = self.cfg.project_root.resolve()
         path = Path(target)
         full = (path if path.is_absolute() else root / path).resolve()
         try:
             rel = full.relative_to(root)
         except ValueError as error:
-            raise CapaError(f"target {target} is outside the project root {root}") from error
+            raise CapaError(Text("capa.error.target_outside", "target {target} is outside the project root {root}",
+                                 target=str(target), root=str(root)), field="target") from error
+        if full.is_dir():
+            raise CapaError(Text("capa.error.target_folder", "target {target} is a folder, not a file",
+                                 target=str(target)), field="target")
         return rel.as_posix(), full
 
     def _snapshot_dir(self) -> Path:
         return self.cfg.db_path.parent / "snapshots"
 
-    def plan(self, dev_id: str, *, kind: str, target: str, description: str, window_sessions: int | None = None,
-             window_days: int | None = None, max_recurrences: int = 0, match_category: str | None = None,
-             match_source: str | None = None) -> dict:
+    def check_plan(self, dev_id: str, *, kind: str, target: str, description: str, window_sessions: int | None = None,
+                   window_days: int | None = None) -> tuple[str, Path]:
+        """Check a plan without recording it; returns the target relative to the project root and its full path.
+        Raises ``Blocked`` for a closed deviation and ``CapaError`` (with ``field``) for an input outside the rules."""
         dev = self._dev(dev_id)
         if dev["state"] == "closed":
             raise Blocked(f"{dev_id} is closed")
-        self._check_choice(kind, KINDS, "kind")
-        rel, full = self._rel_target(target)
+        self._check_choice(kind, KINDS, "kind", "kind")
+        if not str(description).strip():
+            raise CapaError(Text("capa.error.description_empty", "the description must not be empty"),
+                            field="description")
+        for name, value in (("window_sessions", window_sessions), ("window_days", window_days)):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise CapaError(Text("capa.error.window", "{name} must be a whole number", name=name), field=name)
+        return self._rel_target(target)
+
+    def plan(self, dev_id: str, *, kind: str, target: str, description: str, window_sessions: int | None = None,
+             window_days: int | None = None, max_recurrences: int = 0, match_category: str | None = None,
+             match_source: str | None = None) -> dict:
+        rel, full = self.check_plan(dev_id, kind=kind, target=target, description=description,
+                                    window_sessions=window_sessions, window_days=window_days)
+        dev = self._dev(dev_id)
         before = file_hash(full)
         if before and full.stat().st_size <= 1_048_576:
             snap = self._snapshot_dir() / before.split(":", 1)[1]
@@ -332,7 +362,7 @@ class Capa:
             snap.write_bytes(full.read_bytes())
         window = {k: v for k, v in (("sessions", window_sessions), ("days", window_days)) if v}
         if not window:
-            window = {"sessions": 20}
+            window = dict(DEFAULT_WINDOW)
         match = {"category": match_category or dev["category"]}
         if match_source:
             match["source_type"] = match_source
@@ -348,12 +378,18 @@ class Capa:
             data={"action_id": action_id, "dev_id": dev_id, "kind": kind, "description": description,
                   "target": target_obj, "effectiveness_criterion": criterion}))
 
-    def implement(self, action_id: str) -> dict:
+    def implement(self, action_id: str, *, expected_sha256: str | None = None, reason: str | None = None) -> dict:
+        """Record the change of the action's file. With ``expected_sha256`` (the content the caller was shown), a file
+        whose content is another one now raises ``Changed`` and nothing is recorded. A person's implementation needs a
+        ``reason`` in an audit trail (the writer refuses a person's record with a meaning and no reason)."""
         act = self._act(action_id)
         if act["state"] == "cancelled" or self._dev(act["dev_id"])["state"] == "closed":
             raise Blocked(f"{action_id} is {act['state']}")
         _, full = self._rel_target(act["path"])
         after = file_hash(full)
+        if expected_sha256 is not None and after != expected_sha256:
+            raise Changed(Text("capa.blocked.content_changed", "{path} changed since it was shown; nothing was "
+                               "recorded", path=act["path"]))
         if after == act["before_sha256"]:
             raise Blocked(f"{act['path']} is unchanged since the action was planned")
         diff_text = None
@@ -372,7 +408,7 @@ class Capa:
             data["diff_sha256"] = bytes_hash(diff_text.encode("utf-8"))
             data["diff_excerpt"] = diff_text[:1500]
         return self.write(new_record(
-            "capa.action", self.caller_actor(), "implemented", meaning="authored", tz=self.cfg.tz,
+            "capa.action", self.caller_actor(), "implemented", meaning="authored", reason=reason or None, tz=self.cfg.tz,
             subject=subject("agent-control", act["path"], sha256=after),
             before={"sha256": act["before_sha256"]} if act["before_sha256"] else None,
             after={"sha256": after} if after else None,

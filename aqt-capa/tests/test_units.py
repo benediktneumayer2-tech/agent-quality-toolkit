@@ -8,7 +8,7 @@ import pytest
 from aqt_evidence import AgentContext, HumanCheckError, actor, read_jsonl, require_human, subject
 
 from aqt_capa import sources
-from aqt_capa.capa import Blocked, CapaError, Refused, investigation_choices
+from aqt_capa.capa import Blocked, CapaError, Changed, Refused, action_choices, investigation_choices
 from aqt_capa.similarity import score_ppm, similar
 from aqt_capa.util import now, parse_since, parse_time
 from conftest import HUMAN, git, rec, sessions
@@ -149,6 +149,35 @@ def test_investigation_choices_and_field_errors(env):
     capa.close(dev, reason="a one-off", no_action=True)
     with pytest.raises(Blocked):
         capa.check_investigation(dev, **good)
+
+
+def test_plan_checks_name_their_field_and_implement_is_bound_to_the_content_shown(env):
+    """A plan's inputs are checked before anything is recorded, an error names its field; an implementation can be
+    bound to the content the caller was shown."""
+    assert action_choices() == {"kinds": ["corrective", "preventive"], "window": {"sessions": 20}}
+    capa = env.capa()
+    dev = capa.new_deviation(title="t", description=None, severity="minor", category="tool")["data"]["dev_id"]
+    good = {"kind": "corrective", "target": "AGENTS.md", "description": "Add a rule"}
+    (env.root / "docs").mkdir()
+    for change, field in (({"kind": "repair"}, "kind"), ({"description": " "}, "description"), ({"target": ""}, "target"),
+                          ({"target": "../elsewhere.md"}, "target"), ({"target": "docs"}, "target"),
+                          ({"window_days": -1}, "window_days")):
+        with pytest.raises(CapaError) as error:
+            capa.plan(dev, **{**good, **change})
+        assert error.value.field == field, change
+    assert capa.check_plan(dev, **good)[0] == "AGENTS.md"
+    assert not [r for r in read_jsonl(env.sink_path) if r["type"] == "capa.action"]
+    aid = capa.plan(dev, **good)["data"]["action_id"]
+    (env.root / "AGENTS.md").write_text("# Agent rules\n\n- Run the tests.\n- Never skip them.\n")
+    from aqt_capa.util import file_hash
+    shown = file_hash(env.root / "AGENTS.md")
+    (env.root / "AGENTS.md").write_text("# Agent rules\n\n- Something else.\n")
+    with pytest.raises(Changed):
+        capa.implement(aid, expected_sha256=shown)
+    assert capa.store.action(aid)["state"] == "planned"
+    now = file_hash(env.root / "AGENTS.md")
+    record = capa.implement(aid, expected_sha256=now, reason="I added the rule myself")
+    assert record["data"]["target"]["after_sha256"] == now and record["reason"] == "I added the rule myself"
 
 
 def test_shared_human_check_detects_markers():

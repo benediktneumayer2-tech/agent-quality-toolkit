@@ -6,6 +6,10 @@
   and `Capa.check_investigation` checks one without recording it. An error names its input in `CapaError.field`
   (`whys`, `root_cause`, `root_category`, `factors`) and carries a message code. `investigate` now also refuses an
   empty why and an empty root cause.
+- `action_choices()` gives the kinds of action and the default effectiveness window; `Capa.check_plan` checks a plan
+  without recording it (errors name `kind`, `target`, `description` or the window). `implement` takes
+  `expected_sha256` (the content the caller was shown; another content now raises `Changed`, nothing is recorded) and
+  a `reason`, also as `action implement --reason`: the audit trail refuses a person's implementation without one.
 
 ## 0.3.0 — 2026-11-14
 
