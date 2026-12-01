@@ -91,9 +91,9 @@ def _hook_commands(mounts: Mounts, root: Path) -> Path:
         sources = []
         for name in ("aqt_ui", "aqt_evidence", "aqt_cli", "aqt_trail", "aqt_quarantine", "aqt_change"):
             if spec := importlib.util.find_spec(name):
-                package = Path(spec.origin).parent.resolve()
-                mounts.add(package, package, "read", "aqt_parts")
-                sources.append(str(package.parent))
+                source = Path(spec.origin).resolve().parent.parent
+                mounts.add(source, source, "read", "aqt_parts")
+                sources.append(str(source))
         python = ["/usr/bin/env", "PYTHONDONTWRITEBYTECODE=1", "PYTHONPATH=" + os.pathsep.join(sources),
                   str(executable)]
         standalone = importlib.util.find_spec("aqt_cli") is None
@@ -353,5 +353,5 @@ def run(log: SessionLog, project: Path, harness: str, startup: socket.socket) ->
                 with watchdog(members, log.launcher_fd, root, control_address(log.directory.name), system_env()) as guard:
                     return asyncio.run(observe(log, project, harness, control, members, root, proxy, hook, guard))
             finally:
-                listener.shutdown(socket.SHUT_RDWR)
                 log.clear_runtime()
+                (log.directory / "Start.command").unlink(missing_ok=True)

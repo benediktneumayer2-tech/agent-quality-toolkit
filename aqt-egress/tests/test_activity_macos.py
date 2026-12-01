@@ -240,7 +240,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             assert job["ended"] and job["ended_by"] == "box"
             files = api("GET", route + "/events", query={"source": "file"})["events"]
             [note] = [row for row in files if row["path"] == "notes.txt"]
-            assert "+observed file" in note["diff"]
+            assert note["change"] == "added" and note["diff"] == "observed file\n"
             connections = api("GET", route + "/events", query={"source": "connection"})["events"]
             assert any((row["host"], row["port"], row["via"], row["result"]) == ("example.com", 443, "recorder", "allowed")
                        for row in connections)
