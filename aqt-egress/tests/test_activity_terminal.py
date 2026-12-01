@@ -99,7 +99,11 @@ def test_observed_launcher_preserves_shell_exit_and_flushes_input(env, monkeypat
                 connection.settimeout(30)
                 assert json.loads(startup.readline()) == {"ready": True}, output.read_text(errors="replace")
             wait_for_output(shell, output, "stand-in ready")
-            control_character = termios.tcgetattr(slave)[6][getattr(termios, key)]
+            settings = termios.tcgetattr(slave)
+            # The terminal signal itself must leave the pending input for the launcher to flush.
+            settings[3] |= termios.NOFLSH
+            termios.tcsetattr(slave, termios.TCSANOW, settings)
+            control_character = settings[6][getattr(termios, key)]
             os.write(master, control_character + b" \n")
             if key == "VSUSP":
                 (project / "finish").touch()
