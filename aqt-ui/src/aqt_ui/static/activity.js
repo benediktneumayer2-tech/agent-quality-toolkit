@@ -388,6 +388,7 @@ Object.assign(WORDS, {
   n_git_author_passed: "Git author name and e-mail are passed in. Your Git settings and signing key are not.",
   n_local_sockets_inside: "Programs in the box can talk to each other over local sockets. Sockets of outside programs found at the start were blocked. If one appears later in a folder the agent can reach, this header says so.",
   n_no_ssh_or_git_login: "The agent can commit. Pulling from and pushing to remotes that need a login stays with you.",
+  n_macos_lan_same_port: "Another program listening at one of this Mac's network addresses on the same port number as AQT's recorder would be reachable from the box.",
   n_files_checked_every_n: "Files are checked every {n} seconds; a file created and removed between two checks is not shown.",
   // Allow folder…: why a folder was refused
   r_home_folder: "This is your whole home folder. Choose a folder inside it.",

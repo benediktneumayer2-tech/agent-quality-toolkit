@@ -1278,6 +1278,7 @@ export const DE = {
   "AQT's check for local sockets that programs outside the box open later did not run.": "Die Prüfung von AQT auf lokale Sockets, die Programme außerhalb der Box später öffnen, lief nicht.",
   "A program outside the box opened a local socket": "Ein Programm außerhalb der Box hat einen lokalen Socket geöffnet",
   "The agent can commit. Pulling from and pushing to remotes that need a login stays with you.": "Der Agent kann committen. Pull und Push zu Remotes, die eine Anmeldung brauchen, bleiben bei dir.",
+  "Another program listening at one of this Mac's network addresses on the same port number as AQT's recorder would be reachable from the box.": "Ein anderes Programm, das an einer Netzwerkadresse dieses Mac auf derselben Portnummer wie AQTs Rekorder lauscht, wäre aus der Box erreichbar.",
   "Files are checked every {n} seconds; a file created and removed between two checks is not shown.": "Dateien werden alle {n} Sekunden geprüft; eine Datei, die zwischen zwei Prüfungen entsteht und wieder verschwindet, wird nicht gezeigt.",
   "This is your whole home folder. Choose a folder inside it.": "Das ist dein ganzer Home-Ordner. Wähle einen Ordner darin.",
   "This folder holds your SSH keys. AQT never gives it to an agent.": "Dieser Ordner enthält deine SSH-Schlüssel. AQT gibt ihn nie an einen Agenten.",
