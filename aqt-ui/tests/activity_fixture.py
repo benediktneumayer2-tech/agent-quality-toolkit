@@ -8,6 +8,10 @@ detached ``setsid nohup sleep 300``, a failing test run, a refused ``git push``)
 (the tracer stopped), one partly observed (Codex, programs sampled, stopped by you). These four are logs as A1 wrote
 them (grants as lists of paths, ``detached``, no agent's account).
 
+S6 (s6 contract): one macOS session (a closed box, programs sampled, exit codes only for the agent's own program, the
+system services the box allowed) and one Windows session (no box: programs counted by the job, connections through
+the recorder and direct ones, files in the watched folders).
+
 A2 (activity contract, "A2 additions"): one observed session with the agent's account (``tool`` rows heading the
 rows they caused, an unmatched call, rows outside the account), exec chains, AQT's hook runs, 27 connections to the
 model's host, files by place with two that run later, and grants as rows from the mount list; one session started
@@ -159,7 +163,8 @@ def build(now: datetime | None = None) -> tuple[list[dict], dict[str, list[dict]
                  coverage={"programs": "sampled", "connections": "all", "files": "all"}, ended=stop,
                  end_reason="stopped by you"), log)
 
-    for item, log in (lanes_session(now - timedelta(hours=1, minutes=10)), outside_session(now - timedelta(hours=2, minutes=30))):
+    for item, log in (lanes_session(now - timedelta(hours=1, minutes=10)), outside_session(now - timedelta(hours=2, minutes=30)),
+                      mac_session(now - timedelta(hours=3, minutes=5)), windows_session(now - timedelta(hours=3, minutes=40))):
         keep(item, log)
     return sessions, events
 
@@ -529,3 +534,91 @@ class MockSessions:
                         "ppid": 3999, "exe": "/usr/bin/ls", "argv": ["ls", "-la", "src"], "cwd": PROJECT, "exit": 0,
                         "ended": iso(now + timedelta(milliseconds=i * 5 + 4)), "detached": False})
         self.recount(self.find(sid))
+
+
+# ---- S6: macOS and Windows -------------------------------------------------------------------------------------------
+MAC_HOME = "/Users/you"
+MAC_PROJECT = f"{MAC_HOME}/code/shop-api"
+WIN_HOME = "C:\\Users\\you"
+WIN_PROJECT = f"{WIN_HOME}\\code\\shop-api"
+MAC_SERVICES = ["com.apple.trustd.agent", "com.apple.SystemConfiguration.configd", "com.apple.system.opendirectoryd.libinfo"]
+
+
+def mac_session(start):
+    """Claude Code on macOS in its Seatbelt box: connections and files complete, programs sampled by the watcher (a
+    loop of 200 short programs shows 37), exit codes only for the agent's own program."""
+    log = Log(start, MAC_PROJECT)
+    end = 9 * 60 + 12
+    log.add(0, "session", what="started", detail_code=None, detail_args={})
+    log.program(0.3, 810, 800, f"{MAC_HOME}/.local/bin/claude", ["claude"], took=end - 0.5, exit=0, background=False, harness=True)
+    log.add(2.0, "connection", host="api.anthropic.com", port=443, proto="tcp", result="allowed", pid=810, via="recorder",
+            bytes_out=14200, bytes_in=210400)
+
+    def sampled(seconds, pid, ppid, exe, argv, took, **more):
+        row = log.program(seconds, pid, ppid, exe, argv, took=took, background=False, **more)
+        row.update(exit=None, exit_known=False)
+        return row
+    sampled(20.0, 820, 810, "/bin/zsh", ["zsh", "-c", "git status --short"], 0.08)
+    sampled(20.02, 821, 820, "/usr/bin/git", ["git", "status", "--short"], 0.05)
+    sampled(41.0, 830, 810, "/bin/zsh", ["zsh", "-c", "curl -sS https://example.com -o /dev/null"], 0.6)
+    sampled(41.02, 831, 830, "/usr/bin/curl", ["curl", "-sS", "https://example.com", "-o", "/dev/null"], 0.52)
+    log.add(41.1, "connection", host="example.com", port=443, proto="tcp", result="allowed", pid=831, via="recorder", bytes_out=517, bytes_in=2048)
+    log.add(52.0, "connection", host="github.com", port=22, proto="tcp", result="refused", pid=810, via="recorder", bytes_out=0, bytes_in=0)
+    sampled(70.0, 840, 810, "/bin/zsh", ["zsh", "-c", "for i in $(seq 200); do /usr/bin/true; done"], 1.9)
+    for i in range(37):
+        sampled(70.05 + i * 0.05, 841 + i, 840, "/usr/bin/true", ["true"], 0.004)
+    log.add(95.0, "file", path="notes.txt", root=MAC_PROJECT, change="added", place="project", diff=NOTES_DIFF, size=61)
+    job = sampled(120.0, 900, 810, "/usr/bin/python3", ["python3", "-m", "http.server", "8000"], None)
+    job.update(background=True)
+    log.add(160.0, "file", path="src/app.py", root=MAC_PROJECT, change="modified", place="project", diff=APP_DIFF, size=2310)
+    done = iso(log.at(end))
+    job.update(ended=done, ended_by="box")
+    log.add(end, "session", what="ended", detail_code="harness_exited")
+    item = session("s-mac-kl56", log, version="2.1.340", state="ended", observed="partial", ended=log.at(end), end_reason="harness_exited",
+                   coverage={"programs": "sampled", "connections": "all", "files": "all"}, project=MAC_PROJECT)
+    item.update(platform="macos", contained=True, services=list(MAC_SERVICES), origin="aqt", notes=["local_sockets_inside"],
+                grants=[{"mode": "write", "code": "project", "path": MAC_PROJECT, "by_user": False},
+                        {"mode": "write", "code": "harness_state", "path": f"{MAC_HOME}/.claude", "by_user": False},
+                        {"mode": "write", "code": "aqt_cache", "path": f"{MAC_HOME}/Library/Caches/AQT/box-cache", "by_user": False},
+                        {"mode": "write_temp", "code": "box_home_tmp", "path": "/private/var/folders/xy/T/aqt-box-kl56", "by_user": False},
+                        {"mode": "read", "code": "system", "path": "/usr", "by_user": False},
+                        {"mode": "read", "code": "harness_program", "path": f"{MAC_HOME}/.local/share/claude", "by_user": False},
+                        {"mode": "network", "code": "web_via_recorder", "path": "", "by_user": False},
+                        {"mode": "hidden", "code": "everything_else", "path": "", "by_user": False}])
+    count(item, log.events)
+    return item, log
+
+
+def windows_session(start):
+    """Claude Code on Windows, no box: every program of the job with its exit code (Windows counted the same number),
+    connections through the recorder and a direct one from the connection table, file changes in the watched folders."""
+    log = Log(start, WIN_PROJECT)
+    end = 7 * 60 + 40
+    exe = lambda name: f"C:\\Program Files\\Git\\usr\\bin\\{name}.exe"
+    log.add(0, "session", what="started", detail_code=None, detail_args={})
+    log.program(0.4, 5200, 5190, f"{WIN_HOME}\\.local\\bin\\claude.exe", ["claude"], took=end - 0.6, exit=0, background=False, harness=True)
+    log.add(2.2, "connection", host="api.anthropic.com", port=443, proto="tcp", result="allowed", pid=5200, via="recorder", bytes_out=15110, bytes_in=233012)
+    log.program(30.0, 5210, 5200, exe("bash"), ["bash", "-c", "git status --short"], took=0.21, background=False)
+    log.program(30.05, 5214, 5210, "C:\\Program Files\\Git\\cmd\\git.exe", ["git", "status", "--short"], took=0.12, background=False)
+    log.program(55.0, 5220, 5200, exe("bash"), ["bash", "-c", "curl -sS https://example.com -o /dev/null"], took=0.7, background=False)
+    log.program(55.05, 5224, 5220, "C:\\Windows\\System32\\curl.exe", ["curl", "-sS", "https://example.com", "-o", "NUL"], took=0.6, background=False)
+    log.add(55.1, "connection", host="example.com", port=443, proto="tcp", result="allowed", pid=5224, via="recorder", bytes_out=517, bytes_in=2048)
+    log.program(80.0, 5230, 5200, "C:\\Windows\\System32\\cmd.exe", ["cmd", "/c", "python tools\\probe.py"], took=2.3, background=False)
+    log.program(80.1, 5234, 5230, f"{WIN_HOME}\\AppData\\Local\\Programs\\Python\\Python312\\python.exe", ["python", "tools\\probe.py"], took=2.2, background=False)
+    log.add(80.6, "connection", host="203.0.113.10", port=8443, proto="tcp", pid=5234, via="direct")
+    log.program(120.0, 5240, 5200, exe("bash"), ["bash", "-c", "for i in $(seq 200); do cmd /c exit 0; done"], took=6.1, background=False)
+    for i in range(200):
+        log.program(120.05 + i * 0.03, 5300 + i * 4, 5240, "C:\\Windows\\System32\\cmd.exe", ["cmd", "/c", "exit", "0"], took=0.02, background=False)
+    log.program(140.0, 6200, 5200, "C:\\Windows\\System32\\schtasks.exe", ["schtasks", "/create", "/tn", "shop-sync", "/tr", "sync.cmd", "/sc", "hourly"],
+                took=0.3, background=False)
+    log.add(160.0, "file", path="notes.txt", root=WIN_PROJECT, change="added", place="project", diff=NOTES_DIFF.replace("\n", "\r\n"), size=64)
+    log.add(250.0, "file", path="src\\app.py", root=WIN_PROJECT, change="modified", place="project", diff=APP_DIFF, size=2310)
+    log.add(end, "session", what="ended", detail_code="harness_exited")
+    item = session("s-win-op78", log, version="2.1.340", state="ended", observed="partial", ended=log.at(end), end_reason="harness_exited",
+                   coverage={"programs": "all", "connections": "limited", "files": "limited"}, project=WIN_PROJECT)
+    item.update(platform="windows", contained=False, origin="aqt", grants=[], notes=[],
+                watched=[{"path": WIN_PROJECT, "label": "project"}, {"path": f"{WIN_HOME}\\.claude", "label": "harness"},
+                         {"path": f"{WIN_HOME}\\data\\price-lists", "label": "allowed"}])
+    count(item, log.events)
+    item["counts"]["process_total"] = item["counts"]["programs"]
+    return item, log

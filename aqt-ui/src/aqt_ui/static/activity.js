@@ -19,13 +19,17 @@ export const WORDS = {
   filesNote: "File changes include your own edits in those folders.",
   byAqt: "Recorded by AQT from outside the box, not written by the agent.",
   programs: "Programs", connections: "Connections", files: "File changes",
-  cov_all: "all", cov_sampled: "sampled", cov_off: "off",
+  cov_all: "all", cov_limited: "limited", cov_sampled: "sampled", cov_off: "off",
   programs_sampled: "Programs are sampled: very short ones can be missing.",
   programs_off: "Programs were not recorded.",
   connections_sampled: "Connections are sampled: some can be missing.",
   connections_off: "Connections were not recorded.",
   files_sampled: "File changes are sampled: some can be missing.",
   files_off: "File changes were not recorded.",
+  // limited: complete only for a stated part (Windows: proxy-aware programs, the watched folders)
+  programs_limited: "Programs are complete only for a stated part.",
+  connections_limited: "Connections are complete only for programs that use AQT's recorder. Direct ones appear as AQT saw them.",
+  files_limited: "File changes are complete only in the watched folders.",
   how_programs: "Programs: recorded from outside the box as each one starts and ends.",
   how_connections: "Connections: recorded at the box's only way to the network.",
   how_files: "File changes: the writable folders compared at the start, during the session and at the end.",
@@ -59,7 +63,7 @@ const W = WORDS;
 export const HARNESSES = { claude: "Claude Code", codex: "Codex" };
 export const SOURCES = ["program", "connection", "file", "session"];
 const LAMPS = ["programs", "connections", "files"];
-const COVERAGE = ["all", "sampled", "off"];
+const COVERAGE = ["all", "limited", "sampled", "off"];
 export const BURST_MIN = 4;           // this many runs of one program in a row, from one parent, become one row
 
 // A session id is one path segment: letters, digits, dot, dash, underscore; it never starts with a dot.
@@ -90,35 +94,43 @@ export function lateSockets(session) {
 }
 // full only when the core says full, every source is complete and no outside socket appeared; none when AQT did
 // not observe it.
+// A session that did not run in a box (Windows: contained false) is never fully observed.
 export function observedLevel(session) {
   if (!session || session.observed === "none") return "none";
   const all = Object.values(coverageOf(session)).every((x) => x === "all");
-  return session.observed === "full" && all && !lateSockets(session).length ? "full" : "partial";
+  return session.observed === "full" && all && !lateSockets(session).length && session.contained !== false ? "full" : "partial";
 }
-const TONE = { all: "finished", sampled: "warn", off: "off" };
+const TONE = { all: "finished", limited: "warn", sampled: "warn", off: "off" };
 // The header's words: a stamp, one sentence, what was observed, a lamp per source with its count, what each
 // incomplete source misses, and the line of what is never shown (always present).
 export function observedWords(session) {
   const level = observedLevel(session);
   const coverage = coverageOf(session);
   const counts = (session && session.counts) || {};
+  const platform = platformOf(session);
   const lamps = level === "none" ? [] : LAMPS.map((id) => ({ id, label: W[id], coverage: coverage[id], word: W[`cov_${coverage[id]}`],
     tone: TONE[coverage[id]], count: coverage[id] === "off" ? null : (Number.isFinite(counts[id]) ? counts[id] : null) }));
-  const limits = lamps.filter((x) => x.coverage !== "all").map((x) => W[`${x.id}_${x.coverage}`]);
-  const how = lamps.filter((x) => x.coverage !== "off").map((x) => W[`how_${x.id}`]);
+  const told = platformWords(session, level, coverage);          // macOS, Windows: what the platform observes, or null
+  const limits = told && told.usual ? [] : lamps.filter((x) => x.coverage !== "all").map((x) => (told && told.limit[x.id]) || W[`${x.id}_${x.coverage}`]);
+  if (told && told.mismatch && coverage.programs === "all") limits.unshift(told.limit.programs);
+  const how = lamps.filter((x) => x.coverage !== "off").map((x) => W[`how_${x.id}_${platform}`] || W[`how_${x.id}`]);
   return {
-    level, lamps, limits, how, notShown: W.notShown,
+    level, lamps, limits, how, notShown: W.notShown, platform,
+    notShownMore: told ? told.notShown : null, boxTitle: told ? told.boxTitle : W.boxAllowed, contained: !told || told.contained,
+    whatVars: told ? told.vars : {}, watched: told ? told.watched : [], services: told ? told.services : [],
     // amber lines beside the limits: each outside socket, and a check that did not run (never shown as passed)
     lateSockets: level === "none" ? [] : lateSockets(session),
     socketCheckOff: level !== "none" && !!session && session.late_socket_check === "off",
     until: session && session.state === "lost" && session.ended ? session.ended : null,     // observed only until it was lost
     stamp: { full: W.stampFull, partial: W.stampPartial, none: W.stampNone }[level],
-    title: level === "none" ? (startedByAqt(session) ? W.titleNoneAqt : W.titleNone) : { full: W.titleFull, partial: W.titlePartial }[level],
-    what: level === "full" ? W.whatFull : level === "partial" ? W.whatPartial : W.whatNone,
-    whatFiles: level !== "none" && coverage.files === "all" ? W.whatFiles : null,
-    network: level !== "none" && coverage.connections === "all" ? W.network : null,
+    // the lead line stays "Observed by AQT, not reported by the agent." on macOS and Windows (s6 plan, section 3)
+    title: level === "none" ? (startedByAqt(session) ? W.titleNoneAqt : W.titleNone)
+      : told ? W.titleFull : { full: W.titleFull, partial: W.titlePartial }[level],
+    what: told && told.usual ? told.what : level === "full" ? W.whatFull : level === "partial" ? W.whatPartial : W.whatNone,
+    whatFiles: level !== "none" && coverage.files === "all" && !(told && told.usual) ? W.whatFiles : null,
+    network: level !== "none" && coverage.connections === "all" && !told ? W.network : null,
     filesNote: level !== "none" && coverage.files !== "off" ? W.filesNote : null,
-    byAqt: level === "none" ? null : W.byAqt,
+    byAqt: level === "none" ? null : told && !told.contained ? W.byAqtUnboxed : W.byAqt,
     // files are compared every n seconds: what lived only between two looks is not shown (Details)
     filesChecked: level === "none" ? null : grantNotes(session).find((note) => note.code === "files_checked_every_n") || null,
   };
@@ -176,6 +188,8 @@ export function isBackground(event) {
   const e = event || {};
   return e.background === undefined || e.background === null ? !!e.detached : !!e.background;
 }
+// macOS knows the exit code of the agent's own program only: the others carry exit_known: false.
+export function exitUnknown(event) { return !!event && event.exit_known === false && (event.exit === null || event.exit === undefined); }
 export function programOutcome(event, session, now = Date.now()) {
   const raw = event || {};
   const e = { ...raw, detached: isBackground(raw) };
@@ -187,11 +201,15 @@ export function programOutcome(event, session, now = Date.now()) {
     return { tone: "later", word: W.noEnd, vars: {}, note: e.detached ? W.background : null, duration: null };
   }
   if (endedWithBox) return { tone: "finished", word: W.ended_, vars: {}, note: W.backgroundEnded, duration };
-  if (e.exit === null || e.exit === undefined) return { tone: "finished", word: W.ended_, vars: {}, note: e.detached ? W.background : null, duration };
+  if (e.exit === null || e.exit === undefined) return { tone: "finished", word: W.ended_, vars: {}, note: e.detached ? W.background : null, duration,
+    noExit: exitUnknown(e) };
   if (e.exit < 0) return { tone: "warn", word: W.signal, vars: { n: -e.exit }, note: e.detached ? W.background : null, duration };
   return { tone: e.exit === 0 ? "finished" : "warn", word: W.exit, vars: { n: e.exit }, note: e.detached ? W.background : null, duration };
 }
+// A direct connection (Windows) was sampled from the system's connection table: address and port, no result.
+export function isDirect(event) { return !!event && event.via === "direct"; }
 export function connectionOutcome(event) {
+  if (isDirect(event)) return { tone: "info", word: W.direct };
   return event && event.result === "allowed" ? { tone: "finished", word: W.allowed } : { tone: "blocked", word: W.refused };
 }
 const CHANGE_TONE = { added: "finished", modified: "info", deleted: "blocked" };
@@ -255,13 +273,17 @@ function burstOf(events) {
     type: "burst", key: `b${first.seq}`, events, count: events.length, same, exe: first.exe || (first.argv || [])[0] || "?",
     command: same ? commandText(first) : baseName(first.exe || (first.argv || [])[0]),
     first: first.t, last: ends.length ? new Date(Math.max(...ends)).toISOString() : null, running, failed,
+    unknown: events.filter((e) => e.ended && exitUnknown(e)).length,
   };
 }
-export function burstOutcome(burst) {
-  if (burst.running) return { tone: "working", word: W.burstRunning, vars: { n: burst.running } };
-  if (burst.failed) return { tone: "warn", word: W.burstFailed, vars: { n: burst.failed } };
+// "all exit 0" only when every exit code is known; runs without one say so (macOS).
+function endsWords(unit) {
+  if (unit.running) return { tone: "working", word: W.burstRunning, vars: { n: unit.running } };
+  if (unit.failed) return { tone: "warn", word: W.burstFailed, vars: { n: unit.failed } };
+  if (unit.unknown) return { tone: "finished", word: W.ended_, vars: {}, noExit: unit.unknown === unit.count ? [W.exitsUnknown, {}] : [W.someExitsUnknown, { n: unit.unknown }] };
   return { tone: "finished", word: W.burstZero, vars: {} };
 }
+export function burstOutcome(burst) { return endsWords(burst); }
 export function burstWords(burst) { return [burst.same ? W.burstSame : W.burstMixed, { n: burst.count }]; }
 
 // How deep each program sits under a shell the agent started (bash -c 'curl …' -> curl): seq -> 0, 1, 2 (at most 3).
@@ -456,7 +478,7 @@ export function foldRows(events, session, { prefix = "", min = BURST_MIN } = {})
     const e = unit.event;
     let kind = null, id = null;
     if (e.source === "program" && unit.hook) [kind, id] = ["hooks", "hooks"];
-    else if (e.source === "connection") [kind, id] = ["host", `host:${e.host}`];
+    else if (e.source === "connection") [kind, id] = ["host", `host:${isDirect(e) ? "direct:" : ""}${e.host}`];
     else if (e.source === "file" && !e.runs_later && FOLDED_PLACES.has(placeOf(e, session))) [kind, id] = ["place", `place:${placeOf(e, session)}`];
     if (!kind) { out.push(unit); continue; }
     let group = groups.get(id);
@@ -498,14 +520,15 @@ function hooksSummary(members) {
   const last = members.map(endOf);
   return { count: members.length, programs: members.reduce((n, u) => n + u.chain.length, 0), ...times(members),
     running: last.filter((e) => !e.ended && replaced(e)).length,
-    failed: last.filter((e) => e.exit !== null && e.exit !== undefined && e.exit !== 0).length };
+    failed: last.filter((e) => e.exit !== null && e.exit !== undefined && e.exit !== 0).length,
+    unknown: last.filter((e) => e.ended && exitUnknown(e)).length };
 }
 function hostSummary(members, events) {
   const rows = members.map(endOf);
   const sum = (field) => rows.reduce((n, e) => n + (Number.isFinite(e[field]) ? e[field] : 0), 0);
   const programs = [...new Set(rows.map((e) => programOf(events, e.pid, e.seq)).filter(Boolean))];
   return { count: rows.length, bytes_out: sum("bytes_out"), bytes_in: sum("bytes_in"), ports: [...new Set(rows.map((e) => e.port))],
-    refused: rows.filter((e) => e.result !== "allowed").length, programs, ...times(members) };
+    refused: rows.filter((e) => !isDirect(e) && e.result !== "allowed").length, direct: rows.filter(isDirect).length, programs, ...times(members) };
 }
 function placeSummary(members) {
   const rows = members.map(endOf);
@@ -515,12 +538,9 @@ function placeSummary(members) {
 }
 // How a folded group ended, like a burst: hook runs by exit, a host by refusals.
 export function groupOutcome(unit) {
-  if (unit.type === "hooks") {
-    if (unit.running) return { tone: "working", word: W.burstRunning, vars: { n: unit.running } };
-    if (unit.failed) return { tone: "warn", word: W.burstFailed, vars: { n: unit.failed } };
-    return { tone: "finished", word: W.burstZero, vars: {} };
-  }
+  if (unit.type === "hooks") return endsWords(unit);
   if (unit.type === "host") {
+    if (unit.direct === unit.count) return { tone: "info", word: W.direct, vars: {} };
     if (unit.refused === unit.count) return { tone: "blocked", word: W.refused, vars: {} };
     if (unit.refused) return { tone: "warn", word: W.hostRefused, vars: { n: unit.refused } };
     return { tone: "finished", word: W.allowed, vars: {} };
@@ -622,8 +642,9 @@ function repoOf(path) {
 // lines: [{ id, label, glyph, items: [{ code, words, vars, byUser, paths, text }] }], in a fixed order, empty lines
 // left out. Logs before A2 send {write: [...], read: [...], hidden: [...]}: their items are the paths as they came.
 export function grantLines(session) {
-  const grants = session && session.grants;
-  if (!grants || typeof grants !== "object") return [];
+  const given = session && session.grants;
+  if ((!given || typeof given !== "object") && platformOf(session) !== "macos") return [];
+  const grants = given && typeof given === "object" ? given : [];
   const agent = harnessName(session);
   const lines = new Map(GRANT_LINES.map(([id]) => [id, []]));
   if (!Array.isArray(grants)) {
@@ -652,6 +673,13 @@ export function grantLines(session) {
     }
     const rank = (item) => { const at = GRANT_ORDER.indexOf(item.code); return at < 0 ? GRANT_ORDER.length : at; };
     for (const items of lines.values()) items.sort((a, b) => rank(a) - rank(b));
+  }
+  // macOS: the box reaches only AQT's recorder, and servers on the Mac are closed too; said even when no row says it
+  if (platformOf(session) === "macos") {
+    const network = lines.get("network");
+    const web = network.find((item) => item.code === "web_via_recorder");
+    if (web) web.words = W.g_web_via_recorder_macos;
+    else network.unshift({ code: "web_via_recorder", words: W.g_web_via_recorder_macos, vars: { agent }, byUser: false, paths: [], text: null, mode: "network" });
   }
   return GRANT_LINES.map(([id, label, glyph]) => ({ id, label, glyph, items: lines.get(id) })).filter((line) => line.items.length);
 }
@@ -696,4 +724,108 @@ export function contentStored(event, session) {
   if (e.content_stored === false) return false;
   if (e.content_stored === true || Object.hasOwn(e, "diff")) return true;
   return !NAMES_ONLY.has(placeOf(e, session)) && !secretName(e.path);
+}
+
+// ---- S6: macOS and Windows ---------------------------------------------------------------------------------------
+// The same view on three platforms. Linux runs the agent in a closed box and observes all three sources. macOS runs it
+// in a closed box (Seatbelt) but only samples its programs. Windows has no box: the session's programs are counted by
+// the kernel (a job object), connections are complete only through AQT's recorder and files only in watched folders.
+// When a platform's sources are as expected, the header says what it observes in one paragraph (s6 plan, section 3);
+// otherwise the lamps and their lines say what is missing, as on Linux. Never more than the platform observes.
+export const PLATFORMS = ["linux", "macos", "windows"];
+// Logs before S6 have no platform: they were all written on Linux.
+export function platformOf(session) {
+  const given = session && session.platform;
+  return PLATFORMS.includes(given) ? given : "linux";
+}
+export const EXPECTED = { macos: { programs: "sampled", connections: "all", files: "all" },
+  windows: { programs: "all", connections: "limited", files: "limited" } };
+
+Object.assign(WORDS, {
+  boxAllowed: "What the box allowed", boxWatched: "What AQT watched",
+  byAqtUnboxed: "Recorded by AQT, not written by the agent.",
+  // macOS
+  macWhat: "The session ran in a closed box. Shown: every connection that left the box, and every file that differs from the start in the folders the agent could write to. Programs are shown as AQT saw them running; one that ran only for an instant can be missing.",
+  macNotShown: "Also not shown: exit codes of programs, and what macOS system services did at its request.",
+  g_web_via_recorder_macos: "web connections through AQT's recorder. Everything else is closed, including SSH and servers on this Mac.",
+  how_programs_macos: "Programs: AQT looks at the session's running programs from outside the box; one that runs only for an instant can be missing.",
+  servicesTitle: "System services the box allowed",
+  servicesNote: "Programs in the box could ask these macOS services for help. What a service did at their request is not shown.",
+  exitUnknown: "exit code not available", exitsUnknown: "exit codes not available", someExitsUnknown: "{n} without an exit code",
+  // Windows
+  winWhat: "On Windows the session does not run in a closed box. Shown: every program started inside the session (Windows counted {total}, AQT shows {shown}), connections through AQT's recorder and direct ones AQT saw, and every file that differs from the start in the folders listed below. A program built to evade AQT could hide from it.",
+  winWhatUncounted: "On Windows the session does not run in a closed box. Shown: every program started inside the session, connections through AQT's recorder and direct ones AQT saw, and every file that differs from the start in the folders listed below. A program built to evade AQT could hide from it.",
+  winNotShown: "Also not shown: files changed outside the listed folders, direct connections too short to see, and programs Windows started for it outside the session (Task Scheduler, WMI, WSL).",
+  winCount: "Windows counted {total} programs in this session, AQT shows {shown}.",
+  how_programs_windows: "Programs: Windows keeps every program of the session in one job; AQT records each one as it starts and ends and compares its rows with Windows' count.",
+  how_connections_windows: "Connections: through AQT's recorder for programs that use it; direct ones from Windows' connection table, read a few times a second.",
+  how_files_windows: "File changes: the watched folders compared at the start, during the session and at the end.",
+  line_watched: "Watched for changes", line_not_contained: "Not contained",
+  notContained: "the agent can read and change whatever your account can, and reach the network directly.",
+  w_project: "the project folder", w_harness: "{agent}'s own settings and files", w_allowed: "{folder} (added by you)",
+  w_default: "the project folder · {agent}'s own settings and files · folders you added",
+  watchedPaths: "What AQT watched, with paths",
+  direct: "direct", directSub: "address and port only",
+  directNote: "AQT saw this connection in Windows' connection table: where it went, not what it carried. Very short ones can be missing.",
+});
+
+// The folders a Windows session's files are compared in: [{ words, vars, text, path }]. A label that is a known code
+// is put in words; any other label is shown as the core sent it, else the folder's name.
+const WATCHED_CODES = { project: "w_project", harness: "w_harness", harness_state: "w_harness", allowed: "w_allowed", allowed_folder: "w_allowed" };
+export function watchedFolders(session) {
+  const rows = Array.isArray(session && session.watched) ? session.watched : [];
+  const agent = harnessName(session);
+  return rows.filter((row) => row && (row.path || row.label)).map((row) => {
+    const code = WATCHED_CODES[row.label] || WATCHED_CODES[row.code];
+    return { words: code ? W[code] : null, vars: { agent, folder: baseName(row.path) },
+      text: code ? null : String(row.label || baseName(row.path)), path: row.path ? String(row.path) : "" };
+  });
+}
+
+// What the platform observes: { usual, what, vars, limit, notShown, boxTitle, contained, watched, services }, or
+// null on Linux (and for a session AQT did not observe). usual: every source is as the platform promises.
+function platformWords(session, level, coverage) {
+  const platform = platformOf(session);
+  if (platform === "linux" || level === "none") return null;
+  const expected = EXPECTED[platform];
+  const usual = level === "partial" && Object.keys(expected).every((id) => coverage[id] === expected[id]);
+  if (platform === "macos") {
+    const services = Array.isArray(session.services) ? session.services.filter(Boolean).map(String) : [];
+    return { usual, what: W.macWhat, vars: {}, limit: {}, notShown: W.macNotShown, boxTitle: W.boxAllowed, contained: true, watched: [], services };
+  }
+  const counts = session.counts || {};
+  const total = Number.isFinite(counts.process_total) ? counts.process_total : null;
+  const shown = Number.isFinite(counts.programs) ? counts.programs : null;
+  const counted = total !== null && shown !== null;
+  // when the rows and Windows' count disagree, the core says sampled: the lamp's line gives both numbers
+  const limit = counted ? { programs: [W.winCount, { total, shown }] } : {};
+  const mismatch = counted && total !== shown;
+  return { usual: usual && !mismatch, mismatch, what: counted ? W.winWhat : W.winWhatUncounted, vars: counted ? { total, shown } : {},
+    limit, notShown: W.winNotShown, boxTitle: W.boxWatched, contained: false, watched: watchedFolders(session), services: [] };
+}
+
+// Start keys and Settings per platform (the core says which one it runs on): Codex and Observe every start stay
+// Linux only for now.
+export function harnessesOn(platform) { return platform === "macos" || platform === "windows" ? ["claude"] : Object.keys(HARNESSES); }
+export function observesEveryStart(platform) { return !platform || platform === "linux"; }
+Object.assign(WORDS, {
+  startLinux: "Opens a terminal with the agent in {project}. It runs in a closed box; AQT records from outside what it starts, which connections it opens and which files change.",
+  startMacos: "Opens a terminal with the agent in {project}. It runs in a closed box; AQT records from outside which connections it opens and which files change, and the programs it sees running.",
+  startWindows: "Opens a terminal with the agent in {project}. On Windows it does not run in a closed box; AQT records the programs it starts, its connections and the file changes in the watched folders.",
+  stopWindows: "Ends {agent} and every program started inside the session, background jobs too. Programs Windows started for it outside the session keep running. Work the agent has not saved is lost.",
+  settingsWindows: "On Windows an observed session does not run in a closed box.",
+  d_watched_allowed: "folders you add per project",
+  watchesTitle: "What AQT watches",
+  foldersWindows: "On Windows the agent is not in a box and can use any folder your account can. AQT compares the files of the project folder; add a folder to have its files compared too.",
+});
+export function startWords(platform) { return platform === "macos" ? W.startMacos : platform === "windows" ? W.startWindows : W.startLinux; }
+// What an observed session may use (Settings › Observation): the box's lines on Linux and macOS, what AQT watches on
+// Windows.
+export function defaultGrants(platform) {
+  if (platform === "windows") {
+    return [["watched", W.line_watched, "eye", [W.w_project, W.d_harness_state, W.d_watched_allowed]],
+      ["not_contained", W.line_not_contained, "alert-triangle", [W.notContained]]];
+  }
+  if (platform === "macos") return DEFAULT_GRANTS.map((line) => (line[0] === "network" ? [...line.slice(0, 3), [W.g_web_via_recorder_macos]] : line));
+  return DEFAULT_GRANTS;
 }

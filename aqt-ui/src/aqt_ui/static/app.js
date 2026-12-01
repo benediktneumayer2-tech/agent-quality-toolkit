@@ -7,10 +7,10 @@ import { initMachines, machineLine, machineName, machinesPart, onMachine, pageLo
   setupPicker, unknownBox, unknownText } from "./machines.js";
 import { MESSAGES } from "./messages.js";
 import { deskState, laneOf } from "./state.js";
-import { DEFAULT_GRANTS, HARNESSES, SESSION_ID, WORDS as AW, baseName, burstOutcome, burstWords, commandText, connectionOutcome, contentStored, depths,
-  diffLines, durationWords, fileOutcome, foldRows, grantLines, grantNotes, grantRefusalWords, groupOutcome, harnessName, isBackground,
-  laneRows, mergeEvents, observedLevel, observedWords, pinnedFiles, placeOf, programOf, programOutcome, runsLaterWhy, secretName, sessionEventWords,
-  startedByAqt, stateWords, toolWords } from "./activity.js";
+import { HARNESSES, SESSION_ID, WORDS as AW, baseName, burstOutcome, burstWords, commandText, connectionOutcome, contentStored, defaultGrants, depths,
+  diffLines, durationWords, exitUnknown, fileOutcome, foldRows, grantLines, grantNotes, grantRefusalWords, groupOutcome, harnessName, harnessesOn,
+  isBackground, isDirect, laneRows, mergeEvents, observedLevel, observedWords, observesEveryStart, pinnedFiles, placeOf, platformOf, programOf,
+  programOutcome, runsLaterWhy, secretName, sessionEventWords, startWords, startedByAqt, stateWords, toolWords } from "./activity.js";
 import { vis } from "./text.js";
 
 // ---- language: English by default, German on request; the choice stays in this browser ------------
@@ -4304,10 +4304,10 @@ function startModule({ project } = {}) {
   }
   let chosen = projects[0];
   const conseq = h("p", { class: "conseq" });
-  const say = () => { conseq.textContent = vis(t("Opens a terminal with the agent in {project}. It runs in a closed box; AQT records from outside what it starts, which connections it opens and which files change.", { project: baseName(chosen) })); };
+  const say = () => { conseq.textContent = vis(t(startWords(S.platform), { project: baseName(chosen) })); };
   say();
   const out = h("div", { class: "act-start-out", "aria-live": "polite" });
-  const keys = Object.keys(HARNESSES).map((harness) => {
+  const keys = harnessesOn(S.platform).map((harness) => {
     const key = h("button", { class: "key wide", type: "button", disabled: !can },
       icon("player-play"), h("span", { class: "key-words", text: harness === "claude" ? t("Start Claude Code, observed") : t("Start Codex, observed") }));
     key.addEventListener("click", () => startSession(chosen, harness, key, out));
@@ -4539,7 +4539,7 @@ function stopPart(s) {
     key.addEventListener("click", () => { ACT.confirm = true; drawSummary(); ACT.nodes.summary.querySelector(".act-ask")?.focus(); });
     return h("div", { class: "act-stop" }, key,
       h("p", { class: "conseq", text: t(observedLevel(s) === "none" ? "Ends {agent}. Work the agent has not saved is lost."
-        : "Ends {agent} and every program it started, background jobs too. Work the agent has not saved is lost.", { agent }) }),
+        : platformOf(s) === "windows" ? AW.stopWindows : "Ends {agent} and every program it started, background jobs too. Work the agent has not saved is lost.", { agent }) }),
       can ? null : h("p", { class: "rev" }, icon("lock"), h("span", {}, `${t("Read-only")}. `, t("Open AQT yourself to stop it."))), out);
   }
   // the second step: a question, the key that stops, and Cancel; nothing has the focus but the question
@@ -4577,7 +4577,7 @@ function observedScreen(s, o) {
       h("span", { class: `act-lamp-cov ${lamp.coverage}`, text: t(lamp.word) }), count);
   });
   const [head, ...rest] = t(o.notShown).split(": ");
-  const next = o.level === "none" && !startedByAqt(s)
+  const next = o.level === "none" && !startedByAqt(s) && observesEveryStart(S.platform)
     ? h("p", { class: "act-none-next" }, h("button", { class: "tbtn", type: "button", "data-focus": "observe-every",
       onclick: () => go("/settings#observation") }, icon("eye"), h("span", { text: t("Observe every start…") }))) : null;
   return h("div", { class: `screen au-screen act-observed ${o.level}` },
@@ -4585,16 +4585,22 @@ function observedScreen(s, o) {
       h("span", { text: o.until ? `${t(o.stamp)} · ${t("until {time}", { time: clock(o.until) })}` : t(o.stamp) }),
       h("span", { class: `led ${o.level === "full" ? "finished" : o.level === "partial" ? "warn" : "off"}` })),
     h("p", { class: "act-title", text: t(o.title) }),
-    o.what ? h("p", { class: "act-what-all", text: [o.what, o.whatFiles].filter(Boolean).map((word) => t(word)).join(" ") }) : null,
+    o.what ? h("p", { class: "act-what-all", text: [tv(o.what, o.whatVars), o.whatFiles ? t(o.whatFiles) : null].filter(Boolean).join(" ") }) : null,
     lamps.length ? h("ul", { class: "act-lamps", "aria-label": t("What AQT recorded") }, lamps) : null,
     limitsList(o),
     h("p", { class: "act-not-shown" }, rest.length ? [h("strong", { text: `${head}:` }), ` ${rest.join(": ")}`] : head),
+    o.notShownMore ? headed("act-not-shown more", t(o.notShownMore)) : null,
     next);
 }
 // The amber lines: what each incomplete source misses, each socket an outside program opened where the agent could
 // reach it, and a socket check that did not run.
+// "Also not shown: …" with its head in bold, like "Not shown".
+function headed(cls, text) {
+  const [head, ...rest] = text.split(": ");
+  return h("p", { class: cls }, rest.length ? [h("strong", { text: `${head}:` }), ` ${rest.join(": ")}`] : head);
+}
 function limitsList(o) {
-  const lines = [...o.limits.map((x) => t(x)),
+  const lines = [...o.limits.map((x) => (Array.isArray(x) ? tv(x[0], x[1]) : t(x))),
     ...o.lateSockets.map((x) => t(AW.lateSocket, { path: x.path, time: x.since ? clock(x.since) : "–" })),
     o.socketCheckOff ? t(AW.socketCheckOff) : null].filter(Boolean);
   return lines.length ? h("ul", { class: "act-limits" }, lines.map((x) => h("li", {}, icon("alert-triangle"), h("span", { text: x })))) : null;
@@ -4607,6 +4613,7 @@ function grantText(item) {
 }
 // What the box allowed: one line per kind of access, names only; "Allow a folder…" leads to the project's folders.
 function boxPart(s, o) {
+  if (!o.contained) return watchedPart(s, o);
   const lines = grantLines(s);
   if (!lines.length) return null;
   const legacy = lines.some((line) => line.items.some((item) => item.raw));
@@ -4614,7 +4621,7 @@ function boxPart(s, o) {
     h("button", { class: "tbtn", type: "button", "data-focus": "allow", onclick: () => openProjectOf(s.project, true) },
       icon("folder-plus"), h("span", { text: t("Allow a folder…") })),
     h("span", { class: "act-allow-when", text: t("For the next session in {project}.", { project: baseName(s.project) }) })) : null;
-  return h("section", { class: "block act-box" }, h("h2", { class: "legend", text: t("What the box allowed") }),
+  return h("section", { class: "block act-box" }, h("h2", { class: "legend", text: t(o.boxTitle) }),
     h("dl", { class: `act-grants${legacy ? " legacy" : ""}` }, lines.map((line) => [
       h("dt", {}, icon(line.glyph), h("span", { text: t(line.label) })),
       h("dd", {}, line.items.map((item, i) => [i ? " · " : "", item.byUser
@@ -4622,6 +4629,17 @@ function boxPart(s, o) {
     legacy && o.network ? h("p", { class: "rev" }, icon("world"), h("span", { text: t(o.network) })) : null,
     o.filesNote ? h("p", { class: "rev" }, icon("file-diff"), h("span", { text: t(o.filesNote) })) : null,
     allow);
+}
+// Windows: no box. The folders whose files AQT compares, and plainly what the agent can do beyond them.
+function watchedPart(s, o) {
+  const agent = harnessName(s);
+  const items = o.watched.length ? o.watched.map((item) => (item.words ? t(item.words, item.vars) : item.text)).join(" · ")
+    : t(AW.w_default, { agent });
+  return h("section", { class: "block act-box watched" }, h("h2", { class: "legend", text: t(o.boxTitle) }),
+    h("dl", { class: "act-grants" },
+      h("dt", {}, icon("eye"), h("span", { text: t(AW.line_watched) })), h("dd", { text: items }),
+      h("dt", {}, icon("alert-triangle"), h("span", { text: t(AW.line_not_contained) })), h("dd", { class: "act-not-contained", text: t(AW.notContained) })),
+    o.filesNote ? h("p", { class: "rev" }, icon("file-diff"), h("span", { text: t(o.filesNote) })) : null);
 }
 function detailsPart(s, o) {
   const lines = grantLines(s).filter((line) => line.items.some((item) => item.paths && item.paths.length));
@@ -4642,7 +4660,13 @@ function detailsPart(s, o) {
       lines.length ? h("dl", { class: "act-paths" }, lines.map((line) => line.items.filter((item) => item.paths.length).map((item) => [
         h("dt", { text: `${t(line.label)} · ${grantText(item)}` }),
         h("dd", {}, item.paths.map((path) => h("code", { text: path })))]))) : null,
-      notes.length ? h("ul", { class: "act-how" }, notes.map((note) => h("li", { text: note.words ? tv(note.words, note.vars) : note.text }))) : null) : null);
+      notes.length ? h("ul", { class: "act-how" }, notes.map((note) => h("li", { text: note.words ? tv(note.words, note.vars) : note.text }))) : null) : null,
+    o.watched.some((item) => item.path) ? h("section", { class: "detail-part" }, h("h3", { text: t(AW.watchedPaths) }),
+      h("dl", { class: "act-paths" }, o.watched.filter((item) => item.path).map((item) => [
+        h("dt", { text: item.words ? t(item.words, item.vars) : item.text }), h("dd", {}, h("code", { text: item.path }))]))) : null,
+    o.services.length ? h("section", { class: "detail-part" }, h("h3", { text: t(AW.servicesTitle) }),
+      h("p", { class: "rev", text: t(AW.servicesNote) }),
+      h("ul", { class: "act-services" }, o.services.map((name) => h("li", {}, h("code", { text: name }))))) : null);
   const key = h("button", { class: "tbtn", type: "button", "aria-expanded": String(ACT.details), "aria-controls": "act-details", "data-focus": "details" },
     icon(ACT.details ? "chevron-down" : "chevron-right", "s"), h("span", { text: t("Details") }));
   key.addEventListener("click", () => {
@@ -4839,7 +4863,7 @@ function groupNode(u) {
     let spec;
     if (u.type === "hooks") {
       spec = { source: "program", title: t(AW.hooksTitle), count: `${num(u.count)} ×`,
-        sub: [tn(u.programs, "1 program", "{n} programs", { n: num(u.programs) }), range] };
+        sub: [tn(u.programs, "1 program", "{n} programs", { n: num(u.programs) }), o && o.noExit ? tv(o.noExit[0], o.noExit[1]) : null, range] };
     } else if (u.type === "host") {
       const ports = u.ports.length === 1 ? `:${u.ports[0]}` : "";
       spec = { source: "connection", title: [u.host, ports ? h("span", { class: "nowrap", text: ports }) : null], mono: true, count: `${num(u.count)} ×`,
@@ -4881,10 +4905,11 @@ function programParts(e, member, opts = {}) {
   const first = chain ? chain[0] : e;
   const chainWords = chain ? t(AW.chain, { chain: chain.map((x) => baseName((x.argv && x.argv[0]) || x.exe)).join(" → ") }) : null;
   const sub = [opts.own ? t(AW.ownProgram) : null, chainWords, !chain && e.exe && e.exe !== argv0 ? e.exe : null, e.pid !== undefined ? `pid ${e.pid}` : null,
-    e.cwd && e.cwd !== s.project ? t("in {folder}", { folder: e.cwd }) : null, o.note ? t(o.note) : null].filter(Boolean).join(" · ");
+    e.cwd && e.cwd !== s.project ? t("in {folder}", { folder: e.cwd }) : null, o.note ? t(o.note) : null, o.noExit ? t(AW.exitUnknown) : null]
+    .filter(Boolean).join(" · ");
   const duration = chain && first.t ? span2(first.t, e.ended) : o.duration;
   return {
-    title: member && member.same ? `pid ${e.pid ?? "–"}` : commandText(e), mono: true, sub: member ? null : sub,
+    title: member && member.same ? `pid ${e.pid ?? "–"}` : commandText(e), mono: true, sub: member ? (o.noExit ? t(AW.exitUnknown) : null) : sub,
     outcome: { tone: o.tone, words: tv(o.word, o.vars) }, duration: durationText(duration),
     details: () => h("div", { class: "screen au-screen" }, readings([
       [t("Program"), e.exe || argv0 || "–", "mono"],
@@ -4894,7 +4919,7 @@ function programParts(e, member, opts = {}) {
       [t("Process"), `pid ${e.pid ?? "–"} · ${t("parent")} ${e.ppid ?? "–"}`, "mono"],
       [t("Started"), clock(first.t, true)],
       [t("Ended"), e.ended ? clock(e.ended, true) : "–"],
-      [t(e.exit < 0 ? "Signal" : "Exit code"), e.exit == null ? "–" : String(Math.abs(e.exit)), "mono"],
+      [t(e.exit < 0 ? "Signal" : "Exit code"), exitUnknown(e) ? t(AW.exitUnknown) : e.exit == null ? "–" : String(Math.abs(e.exit)), exitUnknown(e) ? null : "mono"],
       isBackground(e) ? [t("Background"), t("It outlived the program that started it.")] : null,
       e.aqt_hook ? [t("Started by"), t("AQT's own hook, not the agent's work.")] : null,
     ])),
@@ -4903,19 +4928,21 @@ function programParts(e, member, opts = {}) {
 function span2(from, to) { const a = Date.parse(from), b = Date.parse(to); return Number.isFinite(a) && Number.isFinite(b) ? Math.max(0, b - a) : null; }
 function connectionParts(e) {
   const o = connectionOutcome(e);
+  const direct = isDirect(e);
   const program = programOf(ACT.events, e.pid, e.seq);
-  const sub = [e.proto, program ? t("probably {program}", { program }) : null,
-    Number.isFinite(e.bytes_out) || Number.isFinite(e.bytes_in) ? t("{out} sent · {in} received", { out: bytesText(e.bytes_out), in: bytesText(e.bytes_in) }) : null]
+  const sub = [e.proto, program ? t("probably {program}", { program }) : null, direct ? t(AW.directSub) : null,
+    !direct && (Number.isFinite(e.bytes_out) || Number.isFinite(e.bytes_in)) ? t("{out} sent · {in} received", { out: bytesText(e.bytes_out), in: bytesText(e.bytes_in) }) : null]
     .filter(Boolean).join(" · ");
+  const boxed = platformOf(ACT.session) !== "windows";
   return {
     title: [e.host, h("span", { class: "nowrap", text: `:${e.port}` })], mono: true, sub, outcome: { tone: o.tone, words: t(o.word) },
     details: () => h("div", { class: "screen au-screen" }, readings([
       [t("Host"), e.host || "–", "mono"], [t("Port"), String(e.port ?? "–"), "mono"], [t("Protocol"), e.proto || "–", "mono"],
       [t("Process"), program ? `${program} · pid ${e.pid}` : `pid ${e.pid ?? "–"}`, "mono"],
-      [t("Sent"), bytesText(e.bytes_out)], [t("Received"), bytesText(e.bytes_in)], [t("Time"), clock(e.t, true)],
+      direct ? null : [t("Sent"), bytesText(e.bytes_out)], direct ? null : [t("Received"), bytesText(e.bytes_in)], [t("Time"), clock(e.t, true)],
       [t("Result"), t(o.word)],
-    ]), h("p", { class: "screen-note", text: t("AQT sees where a connection goes and how much it carries, not what an encrypted connection says.") }),
-    e.pid !== undefined ? h("p", { class: "screen-note", text: t("The process number comes from inside the box; take it as a hint.") }) : null),
+    ]), h("p", { class: "screen-note", text: direct ? t(AW.directNote) : t("AQT sees where a connection goes and how much it carries, not what an encrypted connection says.") }),
+    e.pid !== undefined && boxed ? h("p", { class: "screen-note", text: t("The process number comes from inside the box; take it as a hint.") }) : null),
   };
 }
 const PLACE_NOTE = { harness: AW.namesOnly, cache: AW.namesOnly, temp: AW.namesOnly };
@@ -4957,7 +4984,7 @@ function burstNode(b) {
     const o = burstOutcome(b);
     const [subKey, subVars] = burstWords(b);
     const first = b.events[0];
-    const sub = [b.same && b.exe !== (first.argv || [])[0] ? b.exe : null, tv(subKey, subVars),
+    const sub = [b.same && b.exe !== (first.argv || [])[0] ? b.exe : null, tv(subKey, subVars), o.noExit ? tv(o.noExit[0], o.noExit[1]) : null,
       `${clock(b.first)}–${clock(b.last || b.first)}`].filter(Boolean).join(" · ");
     const start = Date.parse(b.first);
     const end = Date.parse(b.last || b.first);
@@ -5024,7 +5051,7 @@ async function fillGrants(box, root, flash) {
   };
   put(clear(box),
     h("h3", { class: "legend", text: t("Extra folders for observed sessions") }),
-    h("p", { class: "conseq", text: t("In its box the agent may use the project folder. Allow another folder when it needs one.") }),
+    h("p", { class: "conseq", text: t(S.platform === "windows" ? AW.foldersWindows : "In its box the agent may use the project folder. Allow another folder when it needs one.") }),
     list.length ? h("ul", { class: "act-folder-list", "aria-label": t("Extra folders for observed sessions") }, list.map(row))
       : h("p", { class: "act-empty", text: t("No extra folder yet.") }),
     add, flow,
@@ -5112,8 +5139,11 @@ async function observationSection() {
   const can = !!(S.mode && S.mode.decisions);
   let state = null;
   let problem = null;
-  try { state = await api("/api/settings/observe-every-start"); } catch (error) { problem = error; }
-  if (state) {
+  const linux = observesEveryStart(S.platform);
+  if (linux) try { state = await api("/api/settings/observe-every-start"); } catch (error) { problem = error; }
+  if (!linux) {
+    if (S.platform === "windows") put(box, h("p", { class: "conseq", text: t(AW.settingsWindows) }));
+  } else if (state) {
     const out = h("div", { "aria-live": "polite" });
     const tech = h("div");
     const fillTech = () => put(clear(tech), pageDetails(
@@ -5144,8 +5174,8 @@ async function observationSection() {
   } else if (problem && (problem.status === 404 || problem.status === 501)) {
     put(box, h("p", { class: "small muted", text: t("This AQT core cannot observe agents started in a terminal yet.") }));
   } else put(box, errorBox(problem));
-  put(box, h("h3", { class: "legend act-sub-legend", text: t("What an observed session may use") }),
-    h("dl", { class: "act-grants" }, DEFAULT_GRANTS.map(([, label, glyph, items]) => [h("dt", {}, icon(glyph), h("span", { text: t(label) })),
+  put(box, h("h3", { class: "legend act-sub-legend", text: t(S.platform === "windows" ? AW.watchesTitle : "What an observed session may use") }),
+    h("dl", { class: "act-grants" }, defaultGrants(S.platform).map(([, label, glyph, items]) => [h("dt", {}, icon(glyph), h("span", { text: t(label) })),
       h("dd", { text: items.map((x) => t(x)).join(" · ") })])),
     h("h3", { class: "legend act-sub-legend", text: t("Folders you allowed") }), allowedOverview());
   return box;
@@ -5229,6 +5259,7 @@ async function start() {
     S.installed = session.installed;
     S.install = session.install || {};
     S.projects = session.projects || [];
+    S.platform = session.platform || null;          // linux | macos | windows; an older core says nothing (Linux)
     renderTopbar();
     await refresh();
     pageLoaded(true);

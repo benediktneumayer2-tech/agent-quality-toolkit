@@ -8,7 +8,7 @@ child process; nothing listens on a port.
 Protocol 1 of ``--stdio``: newline-delimited UTF-8 JSON, one object per line.
 
 - At start the core writes ``{"event": "ready", "body": {...}}``: what ``GET /api/session`` answers
-  (``mode``, ``version``, ``installed``, ``install``, ``projects``) plus ``"protocol": 1``.
+  (``mode``, ``version``, ``installed``, ``install``, ``projects``, ``platform``) plus ``"protocol": 1``.
 - A request is ``{"id": "<string>", "method": "GET" | "POST", "path": "/api/...?...", "body": <object|null>}``;
   the query string is part of ``path``, ``body`` is what the browser POSTs as JSON.
 - Each response is ``{"id": "<same>", "status": <int>, "content_type": "<mime>", ...}`` with one of
@@ -197,7 +197,8 @@ class Core:
                 "installed": {name: installed(name) for name in views},
                 "install": {name.replace("_", "-"): install_command(name.replace("_", "-"))
                             for name in views if not installed(name)},
-                "projects": [str(p) for p in self.config.projects]}
+                "projects": [str(p) for p in self.config.projects],
+                "platform": platform.SYSTEM}          # the UI shows Codex and Observe every start on Linux only
 
     def handle(self, method: str, path: str, query: dict, body=None, *,
                human_check: Callable[[], Callable] | None = None, shown: dict | None = None) -> Response:
