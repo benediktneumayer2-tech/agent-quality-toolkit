@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `investigation_choices()` says what an investigation may hold (root-cause and factor categories, one to five whys),
+  and `Capa.check_investigation` checks one without recording it. An error names its input in `CapaError.field`
+  (`whys`, `root_cause`, `root_category`, `factors`) and carries a message code. `investigate` now also refuses an
+  empty why and an empty root cause.
+
 ## 0.3.0 — 2026-11-14
 
 - Packaging: released at 0.3.0, the version of every AQT package; the other AQT packages it needs are required at `>=0.3,<0.4`.

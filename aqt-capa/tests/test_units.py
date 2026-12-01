@@ -8,7 +8,7 @@ import pytest
 from aqt_evidence import AgentContext, HumanCheckError, actor, read_jsonl, require_human, subject
 
 from aqt_capa import sources
-from aqt_capa.capa import Refused
+from aqt_capa.capa import Blocked, CapaError, Refused, investigation_choices
 from aqt_capa.similarity import score_ppm, similar
 from aqt_capa.util import now, parse_since, parse_time
 from conftest import HUMAN, git, rec, sessions
@@ -120,6 +120,35 @@ def test_guard_records_refusal(env):
                                   "agent_markers": ["env:CLAUDECODE"]}
     # The deviation opened from the agent context is attributed to an agent.
     assert capa.store.deviation(dev)["opened_by"].startswith("agent:claude-code")
+
+
+def test_investigation_choices_and_field_errors(env):
+    """The core says what an investigation may hold, and names the input an error is about, before anything is
+    recorded or a refusal is written."""
+    choices = investigation_choices()
+    assert choices["whys"] == {"min": 1, "max": 5}
+    assert choices["root_categories"] == list(sources.CATEGORIES) and "method" in choices["factor_categories"]
+    capa = env.capa()
+    dev = capa.new_deviation(title="t", description=None, severity="minor", category="tool")["data"]["dev_id"]
+    good = {"whys": ["no rule"], "factors": ["method:no rule"], "root_cause": "No rule", "root_category": "instructions"}
+    for change, field in (({"whys": []}, "whys"), ({"whys": ["a"] * 6}, "whys"), ({"whys": ["a", " "]}, "whys"),
+                          ({"root_cause": "  "}, "root_cause"), ({"root_category": "weather"}, "root_category"),
+                          ({"factors": ["luck:x"]}, "factors"), ({"factors": ["method: "]}, "factors")):
+        with pytest.raises(CapaError) as error:
+            capa.investigate(dev, **{**good, **change})
+        assert error.value.field == field, change
+    assert capa.check_investigation(dev, **good) == [{"category": "method", "text": "no rule"}]
+    assert not [r for r in read_jsonl(env.sink_path) if r["type"] in ("capa.investigation", "capa.refused")]
+    env.is_agent = True                                   # an agent is refused (and recorded) after the checks pass
+    with pytest.raises(Refused):
+        capa.investigate(dev, **good)
+    assert [r["data"]["attempted_action"] for r in read_jsonl(env.sink_path) if r["type"] == "capa.refused"] == [
+        "investigation.record"]
+    env.is_agent = False
+    capa.investigate(dev, **good)
+    capa.close(dev, reason="a one-off", no_action=True)
+    with pytest.raises(Blocked):
+        capa.check_investigation(dev, **good)
 
 
 def test_shared_human_check_detects_markers():

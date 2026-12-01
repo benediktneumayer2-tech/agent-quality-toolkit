@@ -21,11 +21,24 @@ from .util import excerpt, file_hash, fmt_time, now as utc_now, parse_time, type
 
 KINDS = ("corrective", "preventive")
 FACTOR_CATEGORIES = ("method", "machine", "material", "measurement", "people", "environment")
+WHYS = (1, 5)                  # the smallest and largest number of whys in an investigation
 SERVICE = actor("service", "service:aqt-capa")
 
 
+def investigation_choices() -> dict:
+    """What an investigation may hold, for a form that offers no list of its own: the root-cause categories, the
+    Ishikawa factor categories and how many whys are allowed."""
+    return {"root_categories": list(sources.CATEGORIES), "factor_categories": list(FACTOR_CATEGORIES),
+            "whys": {"min": WHYS[0], "max": WHYS[1]}}
+
+
 class CapaError(Exception):
-    """Usage or runtime problem (exit 2)."""
+    """Usage or runtime problem (exit 2). ``field`` names the input it is about (``whys``, ``root_cause``,
+    ``root_category``, ``factors``), so a form can show it there."""
+
+    def __init__(self, *args, field: str | None = None):
+        super().__init__(*args)
+        self.field = field
 
 
 class Blocked(Exception):
@@ -131,10 +144,10 @@ class Capa:
         return row
 
     @staticmethod
-    def _check_choice(value: str, choices, name: str) -> None:
+    def _check_choice(value: str, choices, name: str, field: str | None = None) -> None:
         if value not in choices:
             raise CapaError(Text("capa.error.choice", "{name} must be one of {choices}", name=name,
-                                 choices=", ".join(choices)))
+                                 choices=", ".join(choices)), field=field)
 
     # ----------------------------------------------------------------- scan
     def scan(self) -> list[dict]:
@@ -246,22 +259,36 @@ class Capa:
                                      links=[{"rel": "recurrence-of", "ref": r} for r in recurrence_of or []] or None))
 
     # -------------------------------------------------------- investigation
-    def investigate(self, dev_id: str, *, whys: list[str], factors: list[str], root_cause: str, root_category: str,
-                    impact: str | None = None, evidence: list[str] | None = None, draft: bool = False,
-                    reason: str | None = None) -> dict:
+    def check_investigation(self, dev_id: str, *, whys: list[str], factors: list[str], root_cause: str,
+                            root_category: str) -> list[dict]:
+        """Check an investigation without recording it; returns the parsed factors. Raises ``Blocked`` for a
+        closed deviation and ``CapaError`` (with ``field``) for an input outside the rules."""
         dev = self._dev(dev_id)
         if dev["state"] == "closed":
             raise Blocked(f"{dev_id} is closed")
-        if not 1 <= len(whys) <= 5:
-            raise CapaError("give 1 to 5 --why entries")
-        self._check_choice(root_category, sources.CATEGORIES, "root category")
+        if not WHYS[0] <= len(whys) <= WHYS[1]:
+            raise CapaError(Text("capa.error.whys", "give {min} to {max} whys", min=WHYS[0], max=WHYS[1]),
+                            field="whys")
+        if any(not str(why).strip() for why in whys):
+            raise CapaError(Text("capa.error.why_empty", "a why must not be empty"), field="whys")
+        if not str(root_cause).strip():
+            raise CapaError(Text("capa.error.root_cause_empty", "the root cause must not be empty"), field="root_cause")
+        self._check_choice(root_category, sources.CATEGORIES, "root category", "root_category")
         parsed = []
         for factor in factors:
             cat, _, text = factor.partition(":")
-            self._check_choice(cat, FACTOR_CATEGORIES, "factor category")
+            self._check_choice(cat, FACTOR_CATEGORIES, "factor category", "factors")
             if not text.strip():
-                raise CapaError("factor needs CATEGORY:TEXT")
+                raise CapaError(Text("capa.error.factor_text", "a factor needs a text after its category "
+                                     "(CATEGORY:TEXT)"), field="factors")
             parsed.append({"category": cat, "text": text.strip()})
+        return parsed
+
+    def investigate(self, dev_id: str, *, whys: list[str], factors: list[str], root_cause: str, root_category: str,
+                    impact: str | None = None, evidence: list[str] | None = None, draft: bool = False,
+                    reason: str | None = None) -> dict:
+        parsed = self.check_investigation(dev_id, whys=whys, factors=factors, root_cause=root_cause,
+                                          root_category=root_category)
         if draft:
             who, verb = self.caller_actor(), "drafted"
         else:
