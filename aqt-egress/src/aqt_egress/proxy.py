@@ -260,7 +260,7 @@ HOOK_ERROR = "aqt-egress could not record this exchange fully"
 def host_addresses() -> set[str]:
     """Every address of this host's interfaces (LAN, VPN, bridges ...): ``ip -j addr`` from a system
     folder, else /proc/net/if_inet6 plus the IPv4 address of each interface; off Linux the addresses the host
-    name resolves to."""
+    name resolves to. On macOS, ifconfig also finds secondary addresses and VPN interfaces."""
     from .netns import system_tool
     found: set[str] = set()
     ip = system_tool("ip")
@@ -273,6 +273,16 @@ def host_addresses() -> set[str]:
                 for entry in link.get("addr_info", []):
                     if entry.get("local"):
                         found.add(normal_ip(entry["local"]))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    elif sys.platform == "darwin":
+        import subprocess
+        try:
+            interfaces = subprocess.check_output(["/sbin/ifconfig", "-a"], text=True, timeout=5)
+            for line in interfaces.splitlines():
+                fields = line.split()
+                if len(fields) >= 2 and fields[0] in ("inet", "inet6"):
+                    found.add(normal_ip(fields[1].split("%", 1)[0]))
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     if not found and not sys.platform.startswith("linux"):     # no ip, no /proc, no SIOCGIFADDR (macOS, Windows)

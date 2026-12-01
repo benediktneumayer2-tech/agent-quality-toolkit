@@ -41,14 +41,21 @@ jobs:
       - name: All package suites and the integration demo (aqt-egress on Python 3.12+ only; its observed sessions fail here instead of skipping)
         run: scripts/test_all.sh
   test-macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.12"
-      - name: All package suites and the integration demo (with real Seatbelt runs of the sensei sandbox and the egress box, and a real LaunchAgent under a test label)
+      - name: All package suites, including the observed-session acceptance in the real Seatbelt box
+        env:
+          S6_MAC_EVIDENCE: ${{ runner.temp }}/s6-session-mac.jsonl
         run: scripts/test_all.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: macos-activity-session
+          path: ${{ runner.temp }}/s6-session-mac.jsonl
+          if-no-files-found: error
   test-windows:
     runs-on: windows-latest
     env:

@@ -27,7 +27,7 @@ from aqt_egress.netns import PROXY_PORT, open_listeners, system_tool
 from aqt_evidence import platform, state_dir
 
 from .activity import (COVERAGE, SESSION_ID, ActivityProblem, SessionLog, _dump, _write_private,
-                       control_address, folder, local_peer, new_session, observation, system_env, words)
+                       control_address, control_listener, folder, local_peer, new_session, observation, system_env, words)
 from .activity_events import GATE_NAME, TRACE_CALLS, Programs, file_changes, interim_baseline, manifest, stamp
 from .activity_grants import (CACHE_PATHS, DEV_TOOLS, SYSTEM_FOLDERS, SYSTEM_LINKS, Mounts, host_sockets,
                               project_grants, safe_grant)
@@ -294,11 +294,10 @@ def socket_filter(fd: int) -> None:
 
 
 class Control:
-    def __init__(self, session: str, listener: socket.socket, startup: socket.socket):
+    def __init__(self, listener: socket.socket, startup: socket.socket):
         self.startup = startup
         self.stopped_at: float | None = None
         self.process: subprocess.Popen | None = None
-        listener.bind(control_address(session))
         listener.listen(4)
         threading.Thread(target=self._listen, args=(listener,), daemon=True, name="aqt-activity-stop").start()
 
@@ -715,10 +714,19 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
 
 def run(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, extra: tuple[str, ...] = (),
         cwd: Path | None = None) -> int:
-    with log.claim() as claimed, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+    with log.claim() as claimed:
         if not claimed or log.header.exists():
             raise ActivityProblem("activity_start")
-        control = Control(log.directory.name, listener, sock)
+        if platform.IS_MACOS:
+            from .activity_macos import run as run_macos
+            return run_macos(log, project, harness, sock)
+        return run_linux(log, project, harness, sock, extra=extra, cwd=cwd)
+
+
+def run_linux(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, extra: tuple[str, ...],
+              cwd: Path | None) -> int:
+    with control_listener(log.directory.name) as listener:
+        control = Control(listener, sock)
         try:
             tools = check_tools()
             box_args, command, mounts, version, hook_port = prepare(log, project, harness, extra, bwrap=tools[0], cwd=cwd)
@@ -735,10 +743,15 @@ def run(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, ex
 
 
 def run_unobserved(log: SessionLog, project: Path, harness: str, sock: socket.socket) -> int:
-    with log.claim() as claimed, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+    with log.claim() as claimed:
         if not claimed or log.header.exists():
             raise ActivityProblem("activity_start")
-        control = Control(log.directory.name, listener, sock)
+        return launch_unobserved(log, project, harness, sock)
+
+
+def launch_unobserved(log: SessionLog, project: Path, harness: str, sock: socket.socket) -> int:
+    with control_listener(log.directory.name) as listener:
+        control = Control(listener, sock)
         coverage = dict.fromkeys(COVERAGE, "off")
         command = [str(harness_path(harness)), *(["--no-daemon"] if harness == "codex" else [])]
         try:
@@ -749,7 +762,9 @@ def run_unobserved(log: SessionLog, project: Path, harness: str, sock: socket.so
                     start_record = log.start({"id": log.directory.name, "project": str(project), "harness": harness,
                                               "started": stamp(), "ended": None, "state": "running", "observed": "none",
                                               "coverage": coverage, "counts": dict.fromkeys(COVERAGE, 0),
-                                              "end_reason": None})
+                                              "end_reason": None,
+                                              **({"platform": "macos", "contained": False, "services": []}
+                                                 if platform.IS_MACOS else {})})
                     control.reply(ready=True)
                     result = agent.wait()
                 finally:
@@ -806,11 +821,15 @@ def main() -> int:
     args = sys.argv[1:]
     try:
         if args[:1] == ["--wrapped"] and len(args) >= 2:
+            if not platform.IS_LINUX:
+                return 2
             args = _wrapper_args(args[1], args[2:])
         if len(args) < 3:
             return 2
         session, project, harness, *options = args
         if not SESSION_ID.fullmatch(session) or harness not in HARNESSES:
+            return 2
+        if platform.IS_MACOS and harness != "claude":
             return 2
         wrapped = options[:1] == ["--in-place"] and len(options) >= 2
         if not wrapped and options not in ([], ["--unobserved"]):

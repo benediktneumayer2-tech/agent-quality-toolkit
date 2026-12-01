@@ -1,0 +1,361 @@
+"""Observed Claude Code sessions on macOS, using the egress Seatbelt launcher."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import os
+import re
+import secrets
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from functools import lru_cache
+from pathlib import Path
+
+from aqt_evidence import platform, seatbelt, state_dir
+
+from .activity import ActivityProblem, SessionLog, control_address, control_listener, folder, system_env, words
+from .activity_events import file_changes, interim_baseline, manifest, stamp
+from .activity_grants import DEV_TOOLS, MACOS_PRIVATE_HOME, Mounts, project_grants, safe_grant
+from .activity_hooks import serve_hooks, write_shim
+from .activity_macos_process import POLL_SECONDS, Members, Programs, watchdog
+from .activity_reports import ToolReports
+
+SERVICES: tuple[str, ...] = ()
+SYSTEM_PATHS = ("/usr", "/bin", "/sbin", "/System/Library", "/Library/Apple/System/Library",
+                "/private/etc/ssl", "/private/etc/localtime", "/private/var/db/timezone", "/private/var/select")
+
+
+def check_tools() -> None:
+    if importlib.util.find_spec("aqt_egress") is None or importlib.util.find_spec("mitmproxy") is None:
+        raise ActivityProblem("activity_egress")
+
+
+@lru_cache(maxsize=1)
+def _seatbelt_problem() -> str | None:
+    if reason := seatbelt.unavailable():
+        return reason
+    try:
+        Members(Path("/"), Path("/"))
+    except (OSError, AttributeError, ValueError):
+        return "Seatbelt process membership is unavailable"
+    return None
+
+
+def box_status() -> dict:
+    try:
+        check_tools()
+    except ActivityProblem as error:
+        return {"available": False, "reason_code": error.code, "fix": "unsupported", **words(error.code)}
+    if detail := _seatbelt_problem():
+        return {"available": False, "reason_code": "probe_failed", "fix": "unsupported", "details": detail}
+    return {"available": True, "reason_code": "available", "fix": "none"}
+
+
+def launch_terminal(command: list[str], project: Path) -> subprocess.Popen:
+    session = command[command.index("aqt_ui.activity_box") + 1]
+    script = folder() / session / "Start.command"
+    env = system_env()
+    # Launch Services does not pass the application's environment to an open
+    # Terminal. Carry AQT's configured locations over in the private script.
+    carry = ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "AQT_SINK", "AQT_EVIDENCE",
+             "AQT_TRAIL_CONFIG", "AQT_QUARANTINE_CONFIG", "AQT_QUARANTINE_STATE", "AQT_CHANGE_CONFIG")
+    assignments = [shlex.quote(f"{key}={env[key]}") for key in carry if key in env]
+    script.write_text("#!/bin/sh\n" + ("export " + " ".join(assignments) + "\n" if assignments else "")
+                      + "exec " + shlex.join(command) + "\n", encoding="utf-8")
+    script.chmod(0o700)
+    try:
+        return subprocess.Popen(["/usr/bin/open", "-a", "Terminal", str(script)], cwd=project, env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except BaseException:
+        script.unlink(missing_ok=True)
+        raise
+
+
+def _hook_commands(mounts: Mounts, root: Path) -> Path:
+    hook_bin = root / "bin"
+    hook_bin.mkdir(mode=0o700)
+    executable = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        mounts.add(executable.parent, executable.parent, "read", "aqt_parts")
+        python = cli = [str(executable)]
+        standalone = False
+    else:
+        for directory in (Path(sys.prefix), Path(sys.base_prefix), executable.parent):
+            mounts.add(directory, directory, "read", "aqt_parts")
+        sources = []
+        for name in ("aqt_ui", "aqt_evidence", "aqt_cli", "aqt_trail", "aqt_quarantine", "aqt_change"):
+            if spec := importlib.util.find_spec(name):
+                source = Path(spec.origin).resolve().parent.parent
+                mounts.add(source, source, "read", "aqt_parts")
+                sources.append(str(source))
+        python = ["/usr/bin/env", "PYTHONDONTWRITEBYTECODE=1", "PYTHONPATH=" + os.pathsep.join(sources),
+                  str(executable)]
+        standalone = importlib.util.find_spec("aqt_cli") is None
+        cli = [*python, "-m", "aqt_cli.cli"]
+    mounts.add(hook_bin, hook_bin, "read", "aqt_parts")
+    shim = hook_bin / "hook-command"
+    write_shim(shim, python, cli, standalone=standalone)
+    for name in ("aqt", "aqt-toolkit", "aqt-trail", "aqt-quarantine", "aqt-change"):
+        if not standalone or name.startswith(("aqt-trail", "aqt-quarantine", "aqt-change")):
+            (hook_bin / name).symlink_to(shim.name)
+    return hook_bin
+
+
+def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, members: Members,
+            port: int) -> tuple:
+    import certifi
+
+    from aqt_egress.box import CA_VARIABLES, SeatbeltAccess
+    from .activity_box import CLAUDE_RO, LOCAL_ENV, RUNNING_RESCAN, _git, _paths, harness_path
+
+    home = Path.home().resolve()
+    safe_grant(project, home)
+    command_path = harness_path("claude")
+    binary = command_path.resolve()
+    harness_state = (home / ".claude").resolve()
+    safe_grant(harness_state, home, harness=".claude")
+    harness_state.mkdir(mode=0o700, exist_ok=True)
+    cache = platform.ensure_private_dir(state_dir() / "activity-downloads").resolve()
+
+    mounts = Mounts()
+    mounts.add(project, project, "write", "project")
+    for grant in project_grants(project):
+        path = Path(grant["path"])
+        if path.is_dir() and path.resolve() == path:
+            safe_grant(path, home)
+            mounts.add(path, path, grant["mode"], "allowed_folder")
+    if (project / ".git").is_file():
+        for name in _git(project, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"):
+            path = Path(name).resolve()
+            safe_grant(path, home)
+            mounts.add(path, path, "write", "worktree_git")
+
+    for name in SYSTEM_PATHS:
+        path = Path(name)
+        if path.exists():
+            mounts.add(path, path, "read", "system")
+    for path, name in [(home / item, name) for item, name in DEV_TOOLS.items()] + [(Path("/opt/homebrew"), "Homebrew")]:
+        if path.is_dir():
+            if name != "Homebrew":
+                safe_grant(path.resolve(), home)
+            mounts.add(path, path, "read", "dev_tools", name=name)
+    mounts.add(harness_state, harness_state, "write", "harness_state_mac")
+    for part in CLAUDE_RO:
+        path = harness_state / part
+        if path.exists() and path.resolve().is_relative_to(harness_state):
+            mounts.add(path, path, "read", "harness_state_mac")
+    for path in (command_path, binary):
+        mounts.add(path, path, "read", "harness_program")
+    mounts.add(cache, cache, "write", "aqt_cache")
+    mounts.add(temp, temp, "write_temp", "box_home_tmp")
+    mounts.add(members.read_only, members.read_only, "read", "aqt_parts")
+    hook_bin = _hook_commands(mounts, temp.parent)
+    # Use the recorder's public CA bundle for TLS passthrough. It works without
+    # a keychain service and stays current when the recorder is updated.
+    bundle = Path(certifi.where()).resolve()
+    mounts.add(bundle, bundle, "read", "aqt_parts")
+
+    read_only = [Path(mount.source) for mount in mounts.entries.values() if mount.mode == "read"]
+    writable = [Path(mount.source) for mount in mounts.entries.values() if mount.mode.startswith("write")]
+    hidden = [home / name for names in MACOS_PRIVATE_HOME.values() for name in names]
+    hidden += [home / ".ssh", home / ".gnupg", Path("/Library/Keychains"), log.directory]
+    terminal = Path(os.ttyname(0)) if os.isatty(0) else None
+    access = SeatbeltAccess(read_only, writable, read_only, hidden, temp, hook, SERVICES, terminal)
+
+    env = {key: os.environ[key] for key in LOCAL_ENV if key in os.environ}
+    proxy = f"http://127.0.0.1:{port}"
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        env[key] = env[key.lower()] = proxy
+    env.update(HOME=str(home), TMPDIR=str(temp), SHELL="/bin/bash", PATH=str(hook_bin) + os.pathsep + _paths(mounts),
+               XDG_CACHE_HOME=str(cache / "xdg"), npm_config_cache=str(cache / "npm"), UV_CACHE_DIR=str(cache / "uv"),
+               CARGO_HOME=str(cache / "cargo"), UV_LINK_MODE="copy",
+               AQT_ACTIVITY_HOOK_SOCKET=str(hook), AQT_AGENT_SESSION=log.directory.name,
+               AQT_SESSION_ID=log.directory.name, AQT_EGRESS_SESSION=log.directory.name,
+               DISABLE_AUTOUPDATER="1", NODE_USE_ENV_PROXY="1", GIT_CONFIG_GLOBAL="/dev/null",
+               GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="2",
+               GIT_CONFIG_KEY_0="credential.helper", GIT_CONFIG_VALUE_0="",
+               GIT_CONFIG_KEY_1="commit.gpgSign", GIT_CONFIG_VALUE_1="false")
+    env.update(dict.fromkeys(CA_VARIABLES, str(bundle)))
+
+    version = next((part for part in reversed(binary.parts) if re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", part)), None)
+    command = [str(binary), "--strict-mcp-config", "--settings", '{"sandbox":{"enabled":false}}']
+    mounts.notes.extend(["local_sockets_inside", "no_ssh_or_git_login",
+                         {"code": "files_checked_every_n", "args": {"n": int(RUNNING_RESCAN)}},
+                         "cache_dependencies_checked_at_start_end"])
+    return command, access, env, mounts, version
+
+
+class Files:
+    def __init__(self, log: SessionLog, roots: dict, coverage: dict):
+        self.log, self.roots, self.coverage = log, roots, coverage
+        self.before = self.running = None
+        self.visible = {}
+
+    async def scan(self, phase: str, *, t: str | None = None) -> None:
+        fresh, complete = await asyncio.to_thread(manifest, self.roots, interim=phase == "rescan")
+        if phase == "start" and complete:
+            self.before, self.running = fresh, interim_baseline(fresh, self.roots)
+            return
+        if not complete:
+            level = "off" if phase == "start" else "sampled"
+            if self.coverage["files"] == "all":
+                self.coverage["files"] = level
+                if phase != "start":
+                    self.failed(phase)
+            return
+        earlier = self.running if phase == "rescan" else self.before
+        if earlier is None:
+            return
+        changed = {}
+        for row in file_changes(earlier, fresh, self.roots):
+            key = row["root"], row["path"]
+            if key in self.visible:
+                seq, old = self.visible[key]
+                if old != row:
+                    self.log.update(seq, t=t or stamp(), **row)
+            else:
+                seq = self.log.emit("file", t=t or stamp(), **row)
+            changed[key] = seq, row
+        for key in self.visible.keys() - changed.keys():
+            self.log.update(self.visible[key][0], reverted=True)
+        self.visible = changed
+
+    def failed(self, phase: str) -> None:
+        self.log.emit("session", what="source-off", detail_code="file_snapshot_failed", detail_args={"phase": phase})
+
+
+async def observe(log, project, harness, control, members, root, proxy_listener, hook_listener, guard) -> int:
+    from aqt_egress.attribution import MacBox
+    from aqt_egress.box import SEATBELT_GATE, BoxProcess
+    from aqt_egress.proxy import Egress, host_addresses, make_master, serve_listeners
+    from aqt_egress.settings import Settings
+    from .activity_box import RUNNING_RESCAN, Connections
+
+    port = proxy_listener.getsockname()[1]
+    command, access, env, mounts, version = prepare(log, project, root / "tmp", Path(hook_listener.getsockname()),
+                                                   members, port)
+    coverage = {"programs": "sampled", "connections": "all", "files": "all"}
+    files = Files(log, mounts.roots(), coverage)
+    reports = ToolReports(log)
+    addon = Egress(session=log.directory.name, session_record=None, writer=Connections(log, via="recorder"),
+                   settings=Settings(excerpt_chars=0), key=os.urandom(32),
+                   own_addresses=await asyncio.to_thread(host_addresses), passthrough_tls=True)
+    master = make_master(platform.ensure_private_dir(log.directory / "proxy"), addon)
+    proxy_task = asyncio.create_task(master.run())
+    box = programs = start_record = scan_task = None
+    servers = []
+    reason = "tracer_lost"
+    result = None
+
+    async def rescan():
+        while True:
+            await asyncio.sleep(RUNNING_RESCAN)
+            level = coverage["files"]
+            await files.scan("rescan")
+            if coverage["files"] != level:
+                log.save({**log.metadata(), "coverage": coverage})
+            reports.link()
+            addon.refresh_addresses(await asyncio.to_thread(host_addresses))
+
+    try:
+        box = BoxProcess(command, project=project, public={}, env=env, port=port,
+                         profile_path=log.directory / "box.sb", seatbelt_access=access)
+        control.process = box.process
+        deadline = time.monotonic() + 4
+        while not members.contains(box.init_pid):
+            if box.process.poll() is not None or time.monotonic() >= deadline:
+                raise ActivityProblem("activity_box_unavailable")
+            await asyncio.sleep(0.01)
+        programs = Programs(log, members, box.init_pid, SEATBELT_GATE)
+        addon.attribute = MacBox(box.init_pid).attribute
+        servers.extend(await serve_listeners(master, addon, {"proxy": proxy_listener}))
+        servers.append(await serve_hooks(hook_listener, log.directory, on_hook=reports.hook, allow_peer=members.peer))
+        await files.scan("start")
+        if control.stopped_at is not None:
+            raise ActivityProblem("activity_start")
+        start_record = await asyncio.to_thread(log.start, {
+            "id": log.directory.name, "project": str(project), "harness": harness, "harness_version": version,
+            "platform": "macos", "contained": True, "services": list(access.services),
+            "started": stamp(), "ended": None, "state": "running", "observed": "partial",
+            "coverage": coverage, "grants": mounts.grants(), "notes": mounts.notes,
+            "counts": dict.fromkeys(coverage, 0), "end_reason": None,
+        })
+        if coverage["files"] == "off":
+            files.failed("start")
+        box.release()
+        control.reply(ready=True)
+        scan_task = asyncio.create_task(rescan())
+        while box.process.poll() is None:
+            if guard.poll() is not None:
+                break
+            if proxy_task.done():
+                coverage["connections"] = "off"
+                log.emit("session", what="source-off", detail_code="network_recorder_lost", detail_args={})
+                break
+            await asyncio.to_thread(programs.sample, POLL_SECONDS)
+        result = box.process.poll()
+        if result is not None:
+            reason = "stopped" if control.stopped_at is not None else "harness_exited"
+            programs.sample()
+    finally:
+        if box:
+            box.kill()
+            await asyncio.to_thread(members.reap)
+        ended = stamp()
+        if programs:
+            programs.finish(ended, result)
+            programs.close()
+        if scan_task:
+            scan_task.cancel()
+            await asyncio.gather(scan_task, return_exceptions=True)
+        reports.sealed = True
+        for server in servers:
+            server.close()
+        for _ in range(10):
+            if not addon.conns:
+                break
+            await asyncio.sleep(0.025)
+        if coverage["connections"] == "all" and (addon.counts["hook_errors"] or addon.conns):
+            coverage["connections"] = "sampled"
+        master.shutdown()
+        proxy_task.cancel()
+        await asyncio.gather(proxy_task, return_exceptions=True)
+        if log.header.is_file():
+            await files.scan("end", t=ended)
+            reports.link()
+            log.finish("lost" if reason == "tracer_lost" else "ended", reason, ended, coverage,
+                       start_record=start_record)
+    return result if reason == "harness_exited" else int(reason != "stopped")
+
+
+def run(log: SessionLog, project: Path, harness: str, startup: socket.socket) -> int:
+    from aqt_egress.run import host_listener
+    from .activity_box import Control
+
+    check_tools()
+    with tempfile.TemporaryDirectory(prefix="aqta-", dir="/private/tmp") as runtime, \
+            control_listener(log.directory.name) as listener, socket.socket(socket.AF_UNIX) as hook:
+        root = Path(runtime)
+        temp = root / "tmp"
+        temp.mkdir(mode=0o700)
+        markers = [temp / secrets.token_hex(8) for _ in range(2)]
+        for marker in markers:
+            marker.touch(mode=0o600)
+        members = Members(*markers)
+        hook.bind(str(root / "hook.sock"))
+        hook.listen()
+        control = Control(listener, startup)
+        _, sockets = host_listener()
+        with sockets["proxy"] as proxy:
+            try:
+                with watchdog(members, log.launcher_fd, root, control_address(log.directory.name), system_env()) as guard:
+                    return asyncio.run(observe(log, project, harness, control, members, root, proxy, hook, guard))
+            finally:
+                log.clear_runtime()
+                (log.directory / "Start.command").unlink(missing_ok=True)

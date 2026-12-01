@@ -242,7 +242,7 @@ class Core:
             return Response(200, {**build(self), "project_count": sum(p.is_dir() for p in self.config.projects),
                                   "running_sessions": self.activity.running()})
         if route == ("GET", "sessions"):
-            if not (platform.IS_LINUX or platform.IS_WINDOWS):
+            if not (platform.IS_LINUX or platform.IS_WINDOWS or platform.IS_MACOS):
                 raise ActivityProblem("activity_linux", 501)
             return Response(200, {"sessions": self.activity.list()})
         if req.method == "GET" and len(parts) in (2, 3) and parts[0] == "sessions":
@@ -490,7 +490,13 @@ class Core:
                     raise ActivityProblem("activity_observe_shell", 501)
                 return unavailable(None) if req.method == "GET" else self._session_change(req, unavailable)
             from .activity_wrappers import observe_status, set_observe
-            return Response(200, observe_status()) if req.method == "GET" else self._session_change(req, set_observe)
+
+            def linux_only(body=None):
+                if not platform.IS_LINUX:
+                    raise ActivityProblem("activity_observe_shell", 501)
+                return observe_status() if body is None else set_observe(body)
+
+            return Response(200, linux_only()) if req.method == "GET" else self._session_change(req, linux_only)
         if route == ("GET", "settings", "autostart"):
             return Response(200, {"on": False, "available": False})
         if route == ("POST", "settings", "autostart"):

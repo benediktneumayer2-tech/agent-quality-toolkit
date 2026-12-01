@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import threading
@@ -61,6 +60,7 @@ MESSAGES = {
     "activity_socket_scan": ("AQT could not check a folder for local sockets.",
                              "AQT konnte einen Ordner nicht auf lokale Sockets prüfen."),
     "activity_harness_choice": ("Choose Claude Code or Codex.", "Wähle Claude Code oder Codex."),
+    "activity_harness_macos": ("Choose Claude Code on macOS.", "Wähle Claude Code unter macOS."),
     "activity_read_only": ("Observed sessions cannot be changed in read-only mode.",
                            "Im schreibgeschützten Modus können beobachtete Sitzungen nicht geändert werden."),
     "activity_events_query": ("Check the event cursor, page size, and source filter.",
@@ -135,12 +135,12 @@ class SessionLog:
         self.raw_trace = directory / "trace.raw"
         self.lock = threading.Lock()
         self.seq = 0
+        self.launcher_fd: int | None = None
         self._journal_fd: int | None = None
 
     @contextmanager
     def claim(self, *, create: bool = True):
-        # This file is retained across restarts. A dead launcher releases the
-        # OS lock automatically, so recovery needs neither PID guesses nor timeouts.
+        # macOS passes the lock to the process that cleans up after an interrupted launcher.
         fd = platform.open_nofollow(self.directory / "launcher.lock", os.O_CREAT | os.O_RDWR if create else os.O_RDONLY)
         try:
             try:
@@ -150,12 +150,14 @@ class SessionLog:
             else:
                 if create:
                     self._journal_fd = platform.open_nofollow(self.events, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+                    self.launcher_fd = fd
                 try:
                     yield True
                 finally:
                     if self._journal_fd is not None:
                         os.close(self._journal_fd)
                         self._journal_fd = None
+                        self.launcher_fd = None
         finally:
             os.close(fd)
 
@@ -268,11 +270,16 @@ class SessionLog:
         digest = session["log_hash"]
         record = new_record("activity.session", ACTOR, action,
                             subject={"kind": "activity.session", "ref": session["id"], "sha256": digest},
-                            data={key: session[key] for key in ("id", "project", "harness", "state", "log_hash",
-                                                               "started", "ended", "end_reason")},
+                            data={**{key: session[key] for key in ("id", "project", "harness", "state", "log_hash",
+                                                                  "started", "ended", "end_reason")},
+                                  **self.platform_fields(session)},
                             links=[{"rel": "session", "ref": start_record}] if start_record else None)
         open_sink().append(record)
         return record["id"]
+
+    @staticmethod
+    def platform_fields(session: dict) -> dict:
+        return _observation_fields(session)
 
     def recover(self) -> None:
         if not self.header.is_file() or self.metadata()["state"] != "running":
@@ -392,14 +399,32 @@ def observation(coverage: dict, late_sockets=None) -> str:
 
 
 def control_address(session: str, *, startup: bool = False) -> str:
+    if platform.IS_MACOS:
+        runtime = platform.runtime_base()
+        if runtime is None or len(os.fsencode(runtime)) > 63:
+            runtime = platform.runtime_base({})
+        digest = hashlib.sha256(os.fsencode(folder()) + b"\0" + session.encode("ascii")).hexdigest()[:20]
+        name = f"act-{'start' if startup else 'stop'}-{digest}.sock"
+        return str(platform.ensure_private_dir(runtime / "aqt") / name)
     # Linux abstract sockets leave no file on crash. The boxed agent has a
     # separate network namespace, and the launcher checks peer credentials.
     return "\0aqt-" + ("start-" if startup else "stop-") + hashlib.sha256(session.encode("ascii")).hexdigest()
 
 
 def local_peer(sock: socket.socket) -> bool:
-    _, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
-    return uid == os.getuid()
+    return platform.peer_credentials(sock).uid == platform.user_id()
+
+
+@contextmanager
+def control_listener(session: str, *, startup: bool = False):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        address = control_address(session, startup=startup)
+        listener.bind(address)
+        try:
+            yield listener
+        finally:
+            if platform.IS_MACOS:
+                Path(address).unlink(missing_ok=True)
 
 
 def system_env() -> dict:
@@ -417,6 +442,15 @@ def system_env() -> dict:
             env["LD_LIBRARY_PATH"] = original
         for key in [key for key in env if key.startswith("_PYI_")]:
             del env[key]
+        if platform.IS_MACOS:
+            for key in list(env):
+                if key.startswith(("DYLD_", "GTK_", "GIO_", "GI_")) or key in ("PYTHONHOME", "PYTHONPATH",
+                                                                             "PYTHONDONTWRITEBYTECODE"):
+                    env.pop(key)
+            bundle = next((path for path in Path(sys.executable).parents if path.suffix == ".app"), None)
+            if bundle and "PATH" in env:
+                env["PATH"] = os.pathsep.join(part for part in env["PATH"].split(os.pathsep)
+                                             if part and not Path(part).is_relative_to(bundle))
         appdir = env.get("APPDIR")
         if appdir and env.get("APPIMAGE"):
             mount = os.path.normpath(appdir)
@@ -436,6 +470,9 @@ def system_env() -> dict:
 
 
 def launch_terminal(command: list[str], project: Path):
+    if platform.IS_MACOS:
+        from .activity_macos import launch_terminal as launch_mac_terminal
+        return launch_mac_terminal(command, project)
     from aqt_egress.netns import system_tool
 
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
@@ -607,10 +644,12 @@ class Sessions:
         return states
 
     def start(self, project, harness, connected, *, observe: bool = True) -> str:
-        if not (platform.IS_LINUX or platform.IS_WINDOWS):
+        if not (platform.IS_LINUX or platform.IS_WINDOWS or platform.IS_MACOS):
             raise ActivityProblem("activity_linux", 501)
         if harness not in ("claude", "codex"):
             raise ActivityProblem("activity_harness_choice", 400)
+        if platform.IS_MACOS and harness != "claude":
+            raise ActivityProblem("activity_harness_macos", 501)
         from .activity_grants import connected_project
         selected = connected_project(project, connected)
         if platform.IS_WINDOWS:
@@ -619,9 +658,12 @@ class Sessions:
             from .activity_windows import start
             return start(selected, observe=observe)
         try:
-            from .activity_box import check_tools
             if observe:
                 from .box_setup import box_status
+                if platform.IS_MACOS:
+                    from .activity_macos import check_tools
+                else:
+                    from .activity_box import check_tools
                 check_tools()
                 if not box_status()["available"]:
                     raise ActivityProblem("activity_box_unavailable")
@@ -632,8 +674,7 @@ class Sessions:
         command = [*launcher(), session, str(selected), harness]
         if not observe:
             command.append("--unobserved")
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-            listener.bind(control_address(session, startup=True))
+        with control_listener(session, startup=True) as listener:
             listener.listen(1)
             listener.settimeout(30 if getattr(sys, "frozen", False) and os.environ.get("APPIMAGE") else 12)
             try:

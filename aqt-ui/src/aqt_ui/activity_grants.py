@@ -31,13 +31,18 @@ PRIVATE_HOME = {
                      ".cargo/credentials", ".cargo/credentials.toml"),
     "contains_secrets": (".config", ".gitconfig", ".claude", ".claude.json", ".codex", ".local/share/claude", *CACHE_PATHS),
 }
+MACOS_PRIVATE_HOME = {
+    "keyring": ("Library/Keychains",),
+    "browser_profile": ("Library/Safari", "Library/Application Support/Google/Chrome",
+                        "Library/Application Support/Firefox", "Library/Application Support/Chromium"),
+}
 # ss -Hxae: netid, state, queues, the socket's path, its number, the peer, then "ino:" (the inode of the
 # socket file) for sockets bound to a path. Paths may contain spaces.
 SS_LINE = re.compile(r"^\S+\s+\S+\s+\d+\s+\d+\s+(.+?)\s+\d+\s+\S+\s+\d+\s.*?\bino:(\d+)\b")
 # read-only system and program folders: sockets there are masked from the host's socket list, not by a walk
 LISTED_ONLY = ("system", "dev_tools", "harness_program")
 WRITABLE_PLACES = {
-    "project": "project", "worktree_git": "worktree_git", "harness_state": "harness",
+    "project": "project", "worktree_git": "worktree_git", "harness_state": "harness", "harness_state_mac": "harness",
     "aqt_cache": "cache", "box_home_tmp": "temp", "allowed_folder": "allowed",
 }
 
@@ -63,7 +68,7 @@ def _grant_refusal(path: Path, home: Path, *, harness: str | None = None) -> str
     if path == home or path in home.parents:
         return "home_folder"
     contains_private = False
-    for reason, names in PRIVATE_HOME.items():
+    for reason, names in (*PRIVATE_HOME.items(), *(MACOS_PRIVATE_HOME.items() if platform.IS_MACOS else ())):
         for name in names:
             if name == harness:
                 continue
@@ -80,6 +85,10 @@ def _grant_refusal(path: Path, home: Path, *, harness: str | None = None) -> str
     # A Windows pipe is outside the filesystem. Resolving it can open an instance on the live writer.
     if not platform.is_pipe(trail.socket_path):
         protected.append(trail.socket_path.absolute())
+    if platform.IS_MACOS:
+        if path == Path("/private/tmp"):
+            return "contains_secrets"
+        protected += [Path(name) for name in ("/System", "/Library/Keychains", "/private/etc", "/private/var/run")]
     sink, _, location = os.environ.get("AQT_SINK", "").partition(":")
     if location and sink in ("file", "unix") and not platform.is_pipe(location):
         protected.append(Path(location).expanduser().absolute())
