@@ -2180,7 +2180,7 @@ const EVENT_WORDS = {
   "validate.run": "Validation run", "validate.report": "Validation report", "validate.qualification": "Qualification",
   "validate.requalification": "Requalification needed", "egress.session": "Outbound session", "egress.request": "Outbound request",
   "ui.review_params.kept": "Review values kept", "ui.review_params.reset": "Built-in review values restored",
-  "ui.test_mode.off": "Test mode switched off", "activity.session": "Observed session",
+  "ui.test_mode.off": "Test mode switched off", "activity.session": "Observed session", "ui.session.seen": "Session marked as seen",
 };
 const EVENT_ACTIONS = { "service.start": "Background service started", "service.stop": "Background service stopped", "clock.jump": "Clock jump noted" };
 function eventWords(r) {
@@ -4489,10 +4489,33 @@ function drawSummary() {
       h("span", { text: `${o.level === "none" ? t("Agent session") : t("Observed session")} · ${dayTime(s.started)}` })),
     h("h1", { class: "sentence", id: "case-sentence", tabindex: "-1", text: sessionTitle(s) }),
     statePart(s, state),
+    seenPart(s),
     observedScreen(s, o),
     o.level === "none" ? null : boxPart(s, o),
     detailsPart(s, o));
   if (focus) box.querySelector(`[data-focus="${focus}"]`)?.focus({ preventScroll: true });
+}
+// A lost observation (Needs you) or a session that was not observed (For later) leaves the queue once a person marked it
+// as seen; it stays under Records › Sessions, and the mark is recorded under the person's ID.
+function seenPart(s) {
+  if (!(S.overview && S.overview.needs || []).some((n) => n.id === `activity:${s.id}`)) return null;
+  const can = !!(S.mode && S.mode.decisions);
+  const out = h("div", { "aria-live": "polite" });
+  const key = wideKey(t("Mark as seen"), "check", async () => {
+    const { status, data } = await post(sessionApi(s.id, "/seen"), {});
+    if (status >= 200 && status < 300 && data && data.ok !== false) {
+      toast(t("Marked as seen. The session stays under Records › Sessions."));
+      await refresh().catch(() => null);
+      drawSummary();
+      return;
+    }
+    put(clear(out), h("p", { class: "result refused", text: `${t("Not done:")} ${refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}` }));
+  });
+  key.dataset.focus = "seen";
+  key.disabled = !can;
+  return h("div", { class: "module act-seen" }, key,
+    h("p", { class: "conseq", text: t("It leaves Needs you; the session stays under Records › Sessions. Recorded under your ID.") }),
+    can ? null : h("p", { class: "rev" }, icon("lock", "s"), h("span", { text: t("Read-only: open AQT yourself to mark it.") })), out);
 }
 // The state: running since, ended, or lost, with how long and why; a running session can be stopped.
 function statePart(s, state) {

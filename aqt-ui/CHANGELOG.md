@@ -9,6 +9,8 @@
   the hash AQT wrote to the audit trail, `GET /api/sessions/<id>/check`). Record lists are tables in a Wide window and
   stack into rows below 600 px; a record opens in a sheet. A link to one record selects it whatever list or state it
   is in, and the evidence checks (ALCOA++) show in place. Addresses of 0.3 (`/evidence/...`, `/changes`) keep working.
+  A lost observation or a session that was not observed leaves the queue once a person marks it as seen on its
+  Activity page (`POST /api/sessions/<id>/seen`, recorded as `ui.session.seen`); the session stays listed.
 - **Projects** lists the connected folders with their light; a project's page (`/projects/<n>`) shows what the agents
   get there, its changes, its observed sessions and folders, and **Disconnect** (`POST /api/projects/disconnect`:
   AQT stops listing the folder; nothing in it changes). The **change page** reads like a case, with Plan, Checks,

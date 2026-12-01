@@ -211,3 +211,4 @@ details.diagnostics > .conseq { margin: 8px 0; }
   display: inline-flex; align-items: center; min-height: var(--hit); cursor: pointer; color: var(--accent);
   font-family: var(--font-legend); font-variant-caps: all-small-caps; letter-spacing: var(--legend-tracking); font-weight: 600; font-size: var(--fs-legend);
 }
+.act-seen { margin-top: 10px; }

@@ -77,6 +77,8 @@ MESSAGES = {
     "activity_stop_outside": ("Stop this session in the terminal where it was started.",
                               "Beende diese Sitzung in dem Terminal, in dem sie gestartet wurde."),
     "activity_start": ("AQT could not start the observed session.", "AQT konnte die beobachtete Sitzung nicht starten."),
+    "activity_seen": ("Only a lost or unobserved session can be marked as seen.",
+                      "Nur eine verlorene oder nicht beobachtete Sitzung kann als gesehen markiert werden."),
 }
 
 COUNT_KEYS = (*COVERAGE, "tools", "unmatched", "runs_later")
@@ -508,6 +510,44 @@ class Sessions:
         else:
             out["state"] = "match" if out["recorded_hash"] == digest else "differs"
         return out
+
+    @staticmethod
+    def _seen_file() -> Path:
+        return folder() / "seen.json"
+
+    def seen(self) -> set[str]:
+        """Sessions a person marked as seen: a lost observation or a session that was not observed leaves the queue."""
+        try:
+            data = json.loads(self._seen_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        return set(data) if isinstance(data, dict) else set()
+
+    def mark_seen(self, session: str) -> dict:
+        """POST /api/sessions/<id>/seen: the person looked at a session whose observation was lost or that was not
+        observed. It leaves Needs you and stays in the list; ``ui.session.seen`` records who looked, when."""
+        from .views.trail import TrailView
+        view = self.view(session)
+        if view["state"] != "lost" and view.get("observed") != "none":
+            raise ActivityProblem("activity_seen", 409)
+        person = TrailView._desk_person()
+        seen = {}
+        try:
+            seen = json.loads(self._seen_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            seen = {}
+        if not isinstance(seen, dict):
+            seen = {}
+        record = new_record("ui.session.seen", person, "seen", subject={"kind": "activity.session", "ref": view["id"]},
+                            reason="looked at the session in AQT",
+                            data={key: view.get(key) for key in ("id", "project", "harness", "state", "observed", "origin")})
+        stored = open_sink().append(record)
+        seen[view["id"]] = {"time": stored.get("time"), "record": stored.get("id")}
+        platform.ensure_private_dir(folder())
+        temp = self._seen_file().with_suffix(".tmp")
+        _write_private(temp, json.dumps(seen, indent=2).encode())
+        os.replace(temp, self._seen_file())
+        return {"ok": True, "record_id": stored.get("id"), "time": stored.get("time")}
 
     def page(self, session: str, query: dict) -> dict:
         log = self.get(session)

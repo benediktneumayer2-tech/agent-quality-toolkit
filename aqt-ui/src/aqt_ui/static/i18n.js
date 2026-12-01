@@ -1519,6 +1519,10 @@ export const DE = {
   "Show the command": "Befehl zeigen", "Disconnect a project": "Ein Projekt trennen",
   // S5: Projects, Records, Settings, Help and the change page
   "Machines": "Rechner", "counts": "zählt", "Ready": "Bereit", "Name": "Name", "Seq": "Seq",
+  "Mark as seen": "Als gesehen markieren", "Session marked as seen": "Sitzung als gesehen markiert",
+  "Marked as seen. The session stays under Records › Sessions.": "Als gesehen markiert. Die Sitzung bleibt unter Nachweise › Sitzungen.",
+  "It leaves Needs you; the session stays under Records › Sessions. Recorded under your ID.": "Sie verlässt Braucht dich; die Sitzung bleibt unter Nachweise › Sitzungen. Unter deiner ID aufgezeichnet.",
+  "Read-only: open AQT yourself to mark it.": "Nur lesen: Öffne AQT selbst, um sie zu markieren.",
   "Test mode: time stamps from a test service count. Never for real use.": "Testmodus: Zeitstempel eines Testdienstes zählen. Nie für den echten Einsatz.",
   "These values of the log review differ from the built-in ones: {list}. A review signs them; check that you set them on purpose.": "Diese Werte der Protokolldurchsicht weichen von den eingebauten ab: {list}. Eine Durchsicht unterschreibt sie mit; prüfe, ob du sie mit Absicht gesetzt hast.",
   "Every record, whether the log verifies, and its regular review.": "Jeder Eintrag, ob das Protokoll die Prüfung besteht, und seine regelmäßige Durchsicht.",

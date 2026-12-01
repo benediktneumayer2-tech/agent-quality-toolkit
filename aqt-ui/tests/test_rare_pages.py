@@ -103,3 +103,33 @@ def test_the_log_check_compares_the_session_log_with_the_trail(trail, ui_factory
         journal.write(b'{"seq": 99, "source": "program", "argv": ["added later"]}\n')
     assert client.get(f"/api/sessions/{sid}/check")[1]["state"] == "differs"
     assert client.get("/api/sessions/s-nothing-here/check")[0] == 404
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="observed sessions are recorded on Linux")
+def test_a_lost_observation_leaves_the_queue_once_marked_as_seen(trail, signer, ui_factory):
+    from aqt_ui.activity import SessionLog, new_session
+    ids = {}
+    for state, reason in (("lost", "tracer_lost"), ("ended", "harness_exited")):
+        sid, directory = new_session()
+        log = SessionLog(directory)
+        session = {"id": sid, "project": "/nowhere/shop", "harness": "claude", "started": "2026-12-01T10:00:00+00:00",
+                   "ended": None, "state": "running", "observed": "full", "coverage": {}, "grants": [], "notes": [],
+                   "counts": {}, "log_hash": None, "end_reason": None}
+        with log.claim():
+            log.save(session)
+            log.start(session)
+            log.finish(state, reason, "2026-12-01T10:01:00+00:00", {"programs": "all", "connections": "all", "files": "all"})
+        ids[state] = sid
+    client = ui_factory()
+    client.login()
+    queue = lambda: {n["id"] for n in client.get("/api/overview")[1]["needs"]}       # noqa: E731
+    assert f"activity:{ids['lost']}" in queue()
+    for refusing in refusing_clients(ui_factory):
+        assert refusing.post(f"/api/sessions/{ids['lost']}/seen", {})[0] == 403
+    assert client.post(f"/api/sessions/{ids['ended']}/seen", {})[0] == 409      # nothing to mark: fully observed, ended
+    status, data, _ = client.post(f"/api/sessions/{ids['lost']}/seen", {})
+    assert status == 200 and data["ok"], data
+    record = next(r for r in trail_records(trail) if r["id"] == data["record_id"])
+    assert record["type"] == "ui.session.seen" and record["actor"]["id"] == SIGNER and record["subject"]["ref"] == ids["lost"]
+    assert f"activity:{ids['lost']}" not in queue()
+    assert ids["lost"] in {s["id"] for s in client.get("/api/sessions")[1]["sessions"]}     # still listed

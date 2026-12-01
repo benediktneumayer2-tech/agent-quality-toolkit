@@ -259,6 +259,8 @@ class Core:
             return self._session_change(req, start)
         if req.method == "POST" and len(parts) == 3 and parts[0] == "sessions" and parts[2] == "stop":
             return self._session_change(req, lambda _body: self.activity.stop(parts[1]))
+        if req.method == "POST" and len(parts) == 3 and parts[0] == "sessions" and parts[2] == "seen":
+            return self._session_change(req, lambda _body: self.activity.mark_seen(parts[1]))
         if route == ("POST", "trail", "verify"):
             started = self.trail.verify_now()
             return Response(202, {"ok": True, "started": started})

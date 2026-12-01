@@ -297,7 +297,10 @@ def build(app) -> dict:
     # A lost observation needs attention. The Activity page shows the end of its coverage.
     activity = getattr(app, "activity", None)
     if activity is not None:
+        seen = activity.seen()
         for session in activity.list():
+            if session["id"] in seen:
+                continue                       # a person looked at it; it stays under Records › Sessions
             if session["state"] == "lost" and session.get("observed") != "none":
                 needs.append(item("high", "activity", "Observation interrupted",
                                   "Open Activity to see where observation stopped.",
