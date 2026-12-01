@@ -171,6 +171,7 @@ def test_accept_investigate_and_close_without_an_action_in_webkit(env, lang):
     ("investigated", None, ["done", "person", "open", "open", "open"]),
     ("actions", {"state": "planned"}, ["done", "evidence", "open", "open", "open"]),
     ("actions", {"state": "implemented"}, ["done", "done", "person", "open", "open"]),
+    ("actions", {"state": "implemented", "implementer": "human:qm"}, ["done", "done", "other", "open", "open"]),
     ("actions", {"state": "implemented", "approved": True, "result": "pending"}, ["done", "done", "done", "evidence", "open"]),
     ("actions", {"state": "implemented", "approved": True, "result": "not-effective"}, ["done", "done", "done", "person", "open"]),
     ("actions", {"state": "approved", "approved": True, "result": "effective"}, ["done", "done", "done", "done", "person"]),
@@ -180,9 +181,10 @@ def test_accept_investigate_and_close_without_an_action_in_webkit(env, lang):
 def test_the_five_steps_of_a_deviation(dev_state, action, expected):
     from aqt_ui.views.capa import steps
     actions = [] if action is None else [{"state": action["state"], "approval": {"approved": action.get("approved", False)},
-                                          "effect": {"result": action.get("result")}}]
+                                          "effect": {"result": action.get("result")},
+                                          "implementer": action.get("implementer", "agent:claude-code:s-1")}]
     got = steps({"deviation": {"state": dev_state}, "actions": actions})
     assert [s["state"] for s in got] == expected
     current = [s["id"] for s in got if s["current"]]
-    waiting = [s["id"] for s in got if s["state"] in ("person", "evidence")]
+    waiting = [s["id"] for s in got if s["state"] in ("person", "other", "evidence")]
     assert current == waiting[:1]                       # the first step that waits is the current one

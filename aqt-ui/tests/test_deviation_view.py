@@ -46,10 +46,11 @@ STATES = {
     "action-critical": ("investigated", ("done", "person", "open", "open", "open"), [], {"can_close_without_action": False}, "options",
                         ["Plan a corrective action", "Copy for the agent"], ["Korrekturmaßnahme planen", "Für den Agenten kopieren"]),
     "planned": ("actions", ("done", "evidence", "open", "open", "open"), [PLANNED], {}, "options",
-                [COPY[0], DID[0], CANCEL[0]], [COPY[1], DID[1], CANCEL[1]]),
+                [COPY[0], DID[0], CANCEL[0], "Check again"], [COPY[1], DID[1], CANCEL[1], "Erneut prüfen"]),
     "approval": ("actions", ("done", "done", "person", "open", "open"), [IMPLEMENTED], {}, "options",
                  ["Approve corrective action CAPA-0001-1"], ["Korrekturmaßnahme CAPA-0001-1 genehmigen"]),
-    "approval-own": ("actions", ("done", "done", "person", "open", "open"), [{**IMPLEMENTED, "implementer": "human:demo"}], {}, "options", [], []),
+    "approval-own": ("actions", ("done", "done", "other", "open", "open"), [{**IMPLEMENTED, "implementer": "human:demo"}], {}, "options",
+                     [CANCEL[0], COPY[0]], [CANCEL[1], COPY[1]]),
     "effect": ("actions", ("done", "done", "done", "evidence", "open"),
                [{**APPROVED, "effect": {"result": "pending", "reasons": ["0/20 agent sessions observed"],
                                         "reason_codes": [{"code": "capa.effectiveness.sessions", "args": {"n": 0, "needed": 20}}]}}], {}, "todo",
@@ -125,6 +126,8 @@ def test_the_deviation_page_has_the_case_anatomy_and_one_next_step(app_module, s
         if state == "approval-own":                    # the only person implemented it: no approval, the sentence says why
             assert not any("Approve" in c or "genehmigen" in c for c in rendered["choices"])
             assert any(w.startswith(("Only the person who implemented", "Nur die Person, die")) for w in rendered["words"]), rendered["words"]
+            assert any(w.startswith(("The way out: cancel this action", "Der Ausweg: Storniere")) for w in rendered["words"])
+            assert ("Waits for another person" if lang == "en" else "Wartet auf einen anderen Menschen") in rendered["words"]
         assert "[object Object]" not in rendered["words"]
 
     def words(lang):

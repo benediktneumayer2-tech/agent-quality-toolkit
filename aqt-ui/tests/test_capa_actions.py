@@ -211,6 +211,7 @@ def test_an_implementation_recorded_by_the_only_person_is_not_approved_by_them(i
     data = shown(client, dev)
     implemented = data["actions"][0]
     assert implemented["implementer"] == SIGNER and [s["id"] for s in data["signers"]] == [SIGNER]   # the only person
+    assert states(data) == ["done", "done", "other", "open", "open"]             # waits for another person
     status, result, _ = client.post(f"/api/capa/actions/{action}/approve",
                                     body(reason="mine", expected_hash=implemented["implemented_hash"]))
     assert status == 400 and result["message_code"] == "ui.capa.own_implementation", result

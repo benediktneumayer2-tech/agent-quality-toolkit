@@ -40,8 +40,10 @@ def version_of(shown: dict) -> str | None:
 
 def steps(shown: dict) -> list[dict]:
     """Investigation -> Action -> Approval -> Effect -> Closed, each ``done``, ``person`` (waits for a person),
+    ``other`` (waits for a person other than the one it would name: the approval of an action a person implemented),
     ``evidence`` (waits for the agent's work or for time to pass), ``open`` (not reached) or ``skipped`` (a deviation
-    closed without a corrective action needs none). The first ``person`` or ``evidence`` step is the current one."""
+    closed without a corrective action needs none). The first ``person``, ``other`` or ``evidence`` step is the
+    current one."""
     dev = shown["deviation"]
     closed = dev["state"] == "closed"
     investigated = dev["state"] != "open"
@@ -62,12 +64,13 @@ def steps(shown: dict) -> list[dict]:
         implemented = last["state"] in ("implemented", "approved")
         approved = bool((last.get("approval") or {}).get("approved"))
         result = (last.get("effect") or {}).get("result") if approved else None
+        own = str(last.get("implementer") or "").startswith("human:")      # a person implemented it: another approves
         state.update(action="done" if implemented else "evidence",
-                     approval="done" if approved else "person" if implemented else "open",
+                     approval="done" if approved else ("other" if own else "person") if implemented else "open",
                      effect="done" if result == "effective" else "person" if result == "not-effective"
                      else "evidence" if approved else "open")
     state["closed"] = "done" if closed else "person" if state["effect"] == "done" else "open"
-    current = next((name for name in STEPS if state[name] in ("person", "evidence")), None)
+    current = next((name for name in STEPS if state[name] in ("person", "other", "evidence")), None)
     return [{"id": name, "state": state[name], "current": name == current} for name in STEPS]
 
 

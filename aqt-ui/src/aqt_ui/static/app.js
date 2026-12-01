@@ -1977,8 +1977,8 @@ function gateFixes(p) {
 // version, sign the release, or a request for the agent and Evaluate again). Paths, hashes and commands under Details.
 const STEP_LABELS = { plan: "Plan", checks: "Checks", review: "Review", gate: "Gate", release: "Release" };
 const stepLabel = (id) => (LANG === "de" && STEPS_DE[id]) || STEP_LABELS[id];
-const STEP_STATES = { done: "Done", person: "Waits for you", evidence: "Waits for evidence", open: "Open", skipped: "not needed" };
-const STEP_TONE = { done: "finished", person: "blocked", evidence: "working", open: "off", skipped: "off" };
+const STEP_STATES = { done: "Done", person: "Waits for you", other: "Waits for another person", evidence: "Waits for evidence", open: "Open", skipped: "not needed" };
+const STEP_TONE = { done: "finished", person: "blocked", other: "blocked", evidence: "working", open: "off", skipped: "off" };
 function stepLine(step, p) {
   const a = p.approval || {};
   const release = p.release || {};
@@ -3462,6 +3462,19 @@ function actionOptions(d, a, { onDone, onStale, again }) {
     submit: (choice, values) => post(`/api/capa/actions/${encodeURIComponent(a.action_id)}/${choice.id}`,
       { ...values, version: d.version, ...(choice.id === "implement" ? { expected_sha256: a.current_sha256 } : {}) }) });
 }
+function cancelPanel(d, a, { onDone, onStale }) {
+  return decisionPanel({ bare: true, signers: d.signers, onDone, note: t(CAPA_NOTE),
+    actions: [{ id: "cancel", label: t("Cancel this action"), icon: "x", danger: true, unsigned: true, legend: t("You record"), meaning: null, record: "capa.action", onStale,
+      signs: t("the cancellation of {action}", { action: a.action_id }), button: t("CANCEL THE ACTION"),
+      consequence: t("The action is cancelled with your reason; the deviation waits for another plan, or for closing without one."),
+      reversible: ["lock", t("Final for this action; a new plan is a new action.")] }],
+    subject: { label: t("action {id} ({path})", { id: a.action_id, path: a.path }), summary: a.description },
+    submit: (choice, values) => post(`/api/capa/actions/${encodeURIComponent(a.action_id)}/cancel`, { ...values, version: d.version }) });
+}
+function redoPrompt(d, a) {
+  return t("I cancel the corrective action {action} of deviation {dev}: I made its change in {path} myself, and nobody else can approve it. Please undo that change, plan it again with aqt capa action plan {dev} --kind corrective --target {path} --description \"{what}\", make the change and record it with aqt capa action implement <action>. I approve it in AQT.",
+    { action: a.action_id, dev: d.deviation.dev_id, path: a.path, what: a.description });
+}
 // The sentence, why it matters, block 4 and the terminal commands for the step that waits.
 function deviationStep(d, { onDone, onStale, stale, again }) {
   const dev = d.deviation;
@@ -3498,16 +3511,27 @@ function deviationStep(d, { onDone, onStale, stale, again }) {
   if (current.id === "action") {
     const prompt = implementPrompt(last);
     return { sentence: t("Corrective action {action} waits for the change to its file.", words), why: t("The agent changes the file and records the change; a person approves it after."),
-      legend: t("Your options"), prompt, options: [actionOptions(d, last, { onDone, onStale })],
+      legend: t("Your options"), prompt, options: [actionOptions(d, last, { onDone, onStale }), todo(againRow(again))],
       commands: [[t("Record the change after editing the file:"), `aqt capa action implement ${sq(last.action_id)}`],
         [t("Cancel the action:"), `aqt capa action cancel ${sq(last.action_id)} --reason "…"`]] };
   }
   if (current.id === "approval") {
     const others = (d.signers || []).some((x) => x.id !== last.implementer);
+    if (!others && String(last.implementer || "").startsWith("human:")) {
+      // the only registered person implemented it: nobody can approve; the way out is cancelling it and letting the agent redo it
+      const prompt = redoPrompt(d, last);
+      return { sentence: t("Corrective action {action} waits for the approval of a person other than its implementer.", words),
+        why: t("Another person than the one who made the change approves it; its effect is checked from then on."),
+        legend: t("Your options"), prompt,
+        options: [h("p", { class: "off", text: t("Only the person who implemented the action is registered; approval needs another person.") }),
+          h("p", { class: "conseq", text: t("The way out: cancel this action, then let the agent redo the change and record it. You approve the agent's change.") }),
+          cancelPanel(d, last, { onDone, onStale }), todo(agentRow(prompt))],
+        commands: [[t("Cancel the action:"), `aqt capa action cancel ${sq(last.action_id)} --reason "…"`]] };
+    }
     return { sentence: others ? t("Corrective action {action} waits for your approval.", words)
       : t("Corrective action {action} waits for the approval of a person other than its implementer.", words),
     why: t("Another person than the one who made the change approves it; its effect is checked from then on."),
-      legend: t("Your options"), options: [approvalPanel(d, last, { onDone })], commands: [[t("Approve:"), `aqt capa action approve ${sq(last.action_id)} --reason "…"`]] };
+    legend: t("Your options"), options: [approvalPanel(d, last, { onDone })], commands: [[t("Approve:"), `aqt capa action approve ${sq(last.action_id)} --reason "…"`]] };
   }
   if (current.id === "effect" && current.state === "person") {
     const prompt = actionPrompt(d, true);

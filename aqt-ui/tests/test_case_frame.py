@@ -48,7 +48,7 @@ CHOICES = {"root_categories": ["instructions", "missing-context", "tool", "model
 def deviation_fixture(state="open", steps=("person", "open", "open", "open", "open"), **extra):
     """GET /api/capa/<dev> of a deviation: its five steps, AQT's records of the event, the core's choices."""
     names = ("investigation", "action", "approval", "effect", "closed")
-    current = next((name for name, st in zip(names, steps) if st in ("person", "evidence")), None)
+    current = next((name for name, st in zip(names, steps) if st in ("person", "other", "evidence")), None)
     return {"deviation": {"dev_id": "DEV-0001", "title": EVIDENCE, "state": state, "severity": "minor", "category": "instructions",
                           "opened_at": TIME, "opened_by": "human:demo", "due": TIME, "basis": None},
             "event": {"rule": "refused", "title": "Refused attempt: approve by agent:fixture (agent_context)", "source_type": "signoff.refused",
