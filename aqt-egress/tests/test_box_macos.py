@@ -211,17 +211,25 @@ print("read the terminal", flush=True)
 while True:
     signal.pause()
 """
-    command = [sys.executable, "-m", "aqt_egress.cli", "run", "--project", str(env), "--",
-               sys.executable, "-c", program]
-    attach = ("import fcntl, os, sys, termios\n"
-              "fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
-              "os.execv(sys.argv[1], sys.argv[1:])")
+    launcher = """\
+import fcntl
+import termios
+
+from aqt_egress import run
+from aqt_egress.cli import main
+
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+# Use a fixed address so the terminal test can start independently of the runner's DNS.
+run.host_addresses = lambda: {"127.0.0.1"}
+raise SystemExit(main())
+"""
+    command = [sys.executable, "-c", launcher, "run", "--project", str(env), "--", sys.executable, "-c", program]
     output = env / "terminal.log"
     master, slave = pty.openpty()
     try:
         with output.open("wb") as stream:
-            process = subprocess.Popen([sys.executable, "-c", attach, *command], cwd=env,
-                                       stdin=slave, stdout=stream, stderr=stream, start_new_session=True)
+            process = subprocess.Popen(command, cwd=env, stdin=slave, stdout=stream, stderr=stream,
+                                       start_new_session=True)
         try:
             wait_for_terminal_output(process, output, "terminal ready")
             os.write(master, b"line of input\n")
