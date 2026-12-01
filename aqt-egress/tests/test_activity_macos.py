@@ -215,11 +215,13 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             assert platform.process_environ(detached) == {}
 
             rows = programs(route)
-            [fetch] = [row for row in rows if row["exe"] == "/usr/bin/curl"]
-            assert "https://example.com/" in fetch["argv"] and fetch["cwd"] == str(project)
+            fetches = [row for row in rows if row["exe"] == "/usr/bin/curl" and "https://example.com/" in row["argv"]]
+            assert any(row["cwd"] == str(project) for row in fetches)
+            assert len({(row["pid"], tuple(row["argv"])) for row in fetches}) == len(fetches)
             assert any(row["exe"] == "/bin/sleep" and row["argv"][-1:] == ["2"] for row in rows)
-            job = next(row for row in rows if row["pid"] == detached and row["exe"] == "/bin/sleep")
-            assert job["ended"] is None and job["detached"] and not job["exit_known"]
+            job = next(row for row in rows if row["pid"] == detached and row["exe"] == "/bin/sleep"
+                       and row["ended"] is None)
+            assert job["detached"] and not job["exit_known"]
 
             assert serve(core, io.BytesIO(), io.BytesIO()) == 0
             core.recorder.close()

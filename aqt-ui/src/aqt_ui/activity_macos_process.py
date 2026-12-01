@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from aqt_evidence import platform
@@ -73,13 +74,21 @@ def working_directory(pid: int) -> str | None:
     return os.fsdecode(buffer.raw[offset:].split(b"\0", 1)[0]) or None
 
 
+@dataclass
+class Program:
+    started: int | None
+    seq: int
+    executable: str
+    argv: list[str]
+    background: bool
+
+
 class Programs:
     def __init__(self, log, members: Members, root: int, gate: str):
         self.log, self.members, self.root, self.gate = log, members, root, gate
         self.queue = select.kqueue()
         self.watched: dict[int, int | None] = {}
-        self.active: dict[int, tuple[int | None, int]] = {}
-        self.background: set[int] = set()
+        self.active: dict[int, Program] = {}
         self.harness = None
         self.terminal_session = os.getsid(root)
         self._watch(root, platform.process_info(root).start_time)
@@ -101,41 +110,45 @@ class Programs:
         now = stamp()
         for pid in self.watched.keys() - running.keys():
             del self.watched[pid]
-        for pid, (started, seq) in list(self.active.items()):
+        for pid, program in list(self.active.items()):
             info = running.get(pid)
-            if info is None or info.start_time != started or (pid in execs and pid != self.root):
-                self.log.update(seq, ended=now)
+            if info is None or info.start_time != program.started:
+                self.log.update(program.seq, ended=now)
                 del self.active[pid]
         for pid, info in running.items():
             self._watch(pid, info.start_time)
             harness = pid == self.root
             detached = not harness and info.session not in (None, self.terminal_session)
             background = not harness and info.ppid not in running
-            if pid in self.active:
-                seq = self.active[pid][1]
-                if background and seq not in self.background:
-                    self.log.update(seq, background=True)
-                    self.background.add(seq)
-                continue
+            previous = self.active.get(pid)
+            if previous:
+                if background and not previous.background:
+                    self.log.update(previous.seq, background=True)
+                    previous.background = True
+                if pid not in execs:
+                    continue
             if harness and self.harness is not None:
                 continue
             exe, argv = platform.process_exe(pid), platform.process_cmdline(pid)
             if not exe or not argv or (harness and self.gate in argv[3:4]):
                 continue
+            if previous:
+                # The exec notification can arrive after this image was sampled.
+                if (exe, argv) == (previous.executable, previous.argv):
+                    continue
+                self.log.update(previous.seq, ended=now)
             seq = self.log.emit("program", t=now, pid=pid, ppid=info.ppid, exe=exe, argv=argv,
                                 cwd=working_directory(pid), harness=harness, exit=None, exit_known=False,
                                 ended=None, detached=detached, background=background,
                                 **({"aqt_hook": True} if _aqt_hook(exe, argv) else {}))
-            self.active[pid] = info.start_time, seq
-            if background:
-                self.background.add(seq)
+            self.active[pid] = Program(info.start_time, seq, exe, argv, background)
             if harness:
                 self.harness = seq
 
     def finish(self, ended: str, result: int | None) -> None:
-        for pid, (_, seq) in self.active.items():
+        for pid, program in self.active.items():
             if pid != self.root:
-                self.log.update(seq, ended=ended, ended_by="box")
+                self.log.update(program.seq, ended=ended, ended_by="box")
         if self.harness is not None:
             self.log.update(self.harness, ended=ended, exit=result, exit_known=result is not None)
 
