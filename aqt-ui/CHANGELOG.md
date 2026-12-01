@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A person **confirms a manual check in the app**: the gate case with MANUAL_VERIFY_REQUIRED and the Checks step of
+  the change page show one item at a time (what the plan says, where it stands and what the agent wrote, shown as
+  data) with *I checked it: confirm* and *It does not hold: ask for changes*. Confirming writes the record of
+  `aqt-change attest` under the signer whose key the passphrase unlocked (`POST /api/change/<project>/<plan>/attest`),
+  bound to the plan version shown; the gate is evaluated again. The pad says *You confirm*, not *You sign*, for a
+  record that carries no signature (also for CAPA decisions). `aqt-change attest` takes an optional actor and finds
+  the plan by its full path.
+- "Copy for the agent" on an overdue investigation or an expiring qualification asks the agent for the texts, never
+  for a command line; block 4 says that recording the step needs a terminal for now, and the requalification command
+  names the AI reviewer's run where the subject is one. Disconnect says what stays in the folder and how to remove it.
 - *More* holds Activity, Projects, Records, Settings and Help, each with one sentence saying when you go there; every
   part of Records is one click from *More*. **Records** (`/records/<part>`) replaces Evidence and the Changes page:
   audit trail (with its state, *Verify again* and the review), held pages and trusted sources, agent actions,
