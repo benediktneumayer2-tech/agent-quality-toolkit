@@ -81,7 +81,10 @@ def test_the_fixture_has_the_a2_fields_and_nothing_private():
     text = json.dumps(fake_data(NOW))
     assert not re.search(r"[\w.+-]+@[A-Za-z][\w-]*\.[A-Za-z]{2,}", text.replace("git@github.com", ""))     # no e-mail address
     for path in re.findall(r'"(/[^"]*)"', text):
-        assert path.startswith(("/home/you", "/tmp/", "/usr", "/etc", "/opt", "/run/aqt-activity", "/bin/", "/dev/null")), path
+        if re.fullmatch(r"/[a-z]{1,8}", path):          # a Windows command switch (cmd /c, schtasks /create)
+            continue
+        assert path.startswith(("/home/you", "/tmp/", "/usr", "/etc", "/opt", "/run/aqt-activity", "/bin/", "/dev/null",
+                                 "/Users/you/", "/private/var/folders/xy/")), path          # the last two: the macOS session
 
 
 # -- the two lanes ----------------------------------------------------------------------------------------------------

@@ -1,9 +1,10 @@
 // Run the front end's router on one page with JSON responses and a small DOM: what the page shows outside Details,
-// which list row is selected, which settings rows say what they do. stdin: { path, responses, overview, setup, sessions, lang }.
+// which list row is selected, which settings rows say what they do.
+// stdin: { path, responses, overview, setup, sessions, lang, platform, projects } (platform: what the core runs on).
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const { path, responses, overview, setup, sessions, lang } = JSON.parse(readFileSync(0, "utf8"));
+const { path, responses, overview, setup, sessions, lang, platform, projects } = JSON.parse(readFileSync(0, "utf8"));
 const moduleUrl = pathToFileURL(process.argv[2]);
 const noOp = () => {};
 
@@ -107,7 +108,8 @@ globalThis.fetch = async (url) => {
 
 moduleUrl.searchParams.set("lang", lang);
 const { S, route } = await import(moduleUrl.href);
-Object.assign(S, { overview, mode: { decisions: true }, setup, sessions: sessions ?? null, installed: { aqt_signoff: true, aqt_capa: true }, setupState: { step: "done", done: [], resume: false } });
+Object.assign(S, { overview, mode: { decisions: true }, setup, sessions: sessions ?? null, installed: { aqt_signoff: true, aqt_capa: true }, setupState: { step: "done", done: [], resume: false },
+  platform: platform ?? null, ...(projects ? { projects } : {}) });
 await route();
 await new Promise((resolve) => setTimeout(resolve, 50));
 

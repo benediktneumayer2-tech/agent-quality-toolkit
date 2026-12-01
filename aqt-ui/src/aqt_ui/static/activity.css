@@ -53,7 +53,7 @@
   font-weight: 600; font-size: var(--fs-legend-sub); color: var(--text-1);
 }
 .act-lamp-cov, .act-lamp-count { font: 400 calc(12.5px * var(--density))/1.2 var(--font-mono); font-feature-settings: "tnum"; color: var(--text-2); }
-.act-lamp-cov.sampled { color: var(--warn); }
+.act-lamp-cov.sampled, .act-lamp-cov.limited { color: var(--warn); }
 .act-lamp-count { text-align: right; color: var(--text-1); }
 .act-limits { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
 .act-limits li { display: flex; gap: 7px; align-items: flex-start; font: var(--type-body-s); color: var(--warn); }
@@ -62,6 +62,7 @@
 .act-unstored-text .ic { width: var(--icon-s); height: var(--icon-s); margin-top: 2px; flex: none; }
 .act-not-shown { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); font: var(--type-body-s); color: var(--text-2); }
 .act-not-shown strong { font-weight: 600; color: var(--text-1); }
+.act-not-shown.act-not-shown-more { margin-top: 6px; padding-top: 0; border-top: 0; }      /* macOS, Windows: what the platform adds */
 .act-observed.none .act-title { color: var(--warn); }
 
 /* ---- what the box allowed: a body plate (the agent's permissions, not evidence) ---------------------------- */
@@ -81,6 +82,7 @@
 .act-details .after { padding: 10px 0 0; }
 .act-details .after .tbtn { margin: 0 -8px; }
 .act-how { margin: 0; padding-left: 18px; font: var(--type-body-s); }
+.act-services { margin: 6px 0 0; padding-left: 18px; font: var(--type-body-s); }
 .act-how li + li { margin-top: 4px; }
 
 /* ---- the rows: a filter by source, then one row per event, oldest first --------------------------------- */
@@ -350,6 +352,12 @@ div.act-line { grid-template-columns: 4.6em 18px minmax(0, 1fr); cursor: default
 .act-allowed-all .act-folder-name { font-size: var(--fs-body-m); }
 .act-allowed-all .tbtn { margin-left: auto; }
 
+/* larger text: a lamp's coverage word goes under its label, the count stays on the right */
+:root[data-text] .act-lamp { grid-template-columns: var(--led-size) minmax(0, 1fr) auto; row-gap: 2px; }
+:root[data-text] .act-lamp-label { grid-column: 2; grid-row: 1; }
+:root[data-text] .act-lamp-count { grid-column: 3; grid-row: 1; }
+:root[data-text] .act-lamp-cov { grid-column: 2; grid-row: 2; }
+
 /* Slim: an opened row uses the whole width (a diff or a command needs it more than the time column does) */
 @media (max-width: 520px) {
   .act-open { padding-left: 6px; }
@@ -366,3 +374,13 @@ div.act-line { grid-template-columns: 4.6em 18px minmax(0, 1fr); cursor: default
   .act-log { margin-top: 0; }
   .act-log > .legend:first-child { min-height: 24px; }
 }
+
+/* larger text: a row's time and glyph on the first line, what happened on the next, how it ended below it */
+:root[data-text] .act-line { grid-template-columns: 18px minmax(0, 1fr) 14px; row-gap: 2px; }
+:root[data-text] div.act-line { grid-template-columns: 18px minmax(0, 1fr); }
+:root[data-text] .act-line > .act-glyph { grid-column: 1; grid-row: 1; }
+:root[data-text] .act-line > .act-time { grid-column: 2; grid-row: 1; }
+:root[data-text] .act-line > .act-chev { grid-column: 3; grid-row: 1; }
+:root[data-text] .act-line > .act-main { grid-column: 2 / -1; grid-row: 2; }
+:root[data-text] .act-line > .act-end { grid-column: 2 / -1; grid-row: 3; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; align-items: baseline; gap: 2px 12px; }
+:root[data-text] .act-open, :root[data-text] .act-row.member .act-open { padding-left: 6px; }
