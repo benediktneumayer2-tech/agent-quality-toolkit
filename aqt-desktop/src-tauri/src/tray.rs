@@ -10,12 +10,13 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-use crate::notify::{self, Pause, Target, TrayView};
+use crate::notify::{self, Language, Pause, Target, TrayView};
 use crate::tray_icons::{TrayState, TEMPLATE};
 use crate::{desktop, window};
 
 const TRAY: &str = "main";
 const CASE_PREFIX: &str = "tray-case:";
+const PAUSE_ID: &str = "tray-pause";
 static HAS_TRAY: AtomicBool = AtomicBool::new(false);
 
 pub fn has_tray() -> bool {
@@ -95,6 +96,7 @@ struct Items {
     headline: MenuItem<Wry>,
     later: MenuItem<Wry>,
     on_top: CheckMenuItem<Wry>,
+    #[cfg(not(target_os = "linux"))]
     pause: Submenu<Wry>,
     hour: MenuItem<Wry>,
     tomorrow: MenuItem<Wry>,
@@ -115,8 +117,7 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     let hour = item("tray-hour")?;
     let tomorrow = item("tray-tomorrow")?;
     let resume = item("tray-resume")?;
-    let pause = Submenu::with_id_and_items(app, "tray-pause",
-        view.lang.text("Pause notifications", "Benachrichtigungen pausieren"), true, &[&hour, &tomorrow, &resume])?;
+    let pause = Submenu::with_id_and_items(app, PAUSE_ID, pause_label(view.lang), true, &[&hour, &tomorrow, &resume])?;
     let quit = item("tray-quit")?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit_separator = PredefinedMenuItem::separator(app)?;
@@ -137,9 +138,46 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
         }
     });
     builder.build(app)?;
-    app.manage(Items { menu, open, headline, later, on_top, pause, hour, tomorrow, resume, quit,
+    app.manage(Items { menu, open, headline, later, on_top, hour, tomorrow, resume, quit,
+        #[cfg(not(target_os = "linux"))]
+        pause,
         cases: Mutex::new(Vec::new()), shown: Mutex::new(None) });
     refresh(app);
+    Ok(())
+}
+
+fn pause_label(language: Language) -> &'static str {
+    language.text("Pause notifications", "Benachrichtigungen pausieren")
+}
+
+#[cfg(target_os = "linux")]
+fn changed_pause_label(current: &str, language: Language) -> Option<&'static str> {
+    let label = pause_label(language);
+    (current != label).then_some(label)
+}
+
+#[cfg(target_os = "linux")]
+fn refresh_pause_submenu(app: &AppHandle, items: &Items, language: Language) -> tauri::Result<()> {
+    let entries = items.menu.items()?;
+    let Some((index, current)) = entries.iter().enumerate().find_map(|(index, item)| {
+        item.as_submenu()
+            .filter(|submenu| submenu.id().as_ref() == PAUSE_ID)
+            .map(|submenu| (index, submenu))
+    }) else {
+        return Ok(());
+    };
+    let Some(label) = changed_pause_label(&current.text()?, language) else {
+        return Ok(());
+    };
+    let replacement = Submenu::with_id_and_items(
+        app, PAUSE_ID, label, true, &[&items.hour, &items.tomorrow, &items.resume],
+    )?;
+    // Ayatana's D-Bus menu keeps the old submenu label after set_text. A new GTK item exports the new label.
+    items.menu.remove(current)?;
+    if let Err(error) = items.menu.insert(&replacement, index) {
+        let _ = items.menu.insert(current, index);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -245,11 +283,16 @@ pub fn refresh(app: &AppHandle) {
         let _ = items.later.set_text(words("For later ({n})", "Für später ({n})").replace("{n}", &view.later.to_string()));
         let _ = items.later.set_enabled(view.later > 0);
         let _ = items.on_top.set_text(words("Keep on top", "Im Vordergrund halten"));
-        let _ = items.pause.set_text(words("Pause notifications", "Benachrichtigungen pausieren"));
+        #[cfg(not(target_os = "linux"))]
+        let _ = items.pause.set_text(pause_label(view.lang));
         let _ = items.hour.set_text(words("1 hour", "1 Stunde"));
         let _ = items.tomorrow.set_text(words("Until tomorrow", "Bis morgen"));
         let _ = items.resume.set_text(words("Resume notifications", "Benachrichtigungen fortsetzen"));
         let _ = items.resume.set_enabled(view.pause_until.is_some());
+        #[cfg(target_os = "linux")]
+        if let Err(error) = refresh_pause_submenu(app, &items, view.lang) {
+            eprintln!("[aqt desktop] could not update the tray pause submenu: {error}");
+        }
         let _ = items.quit.set_text(words("Quit AQT", "AQT beenden"));
         *shown = Some(view);
     }
@@ -268,5 +311,20 @@ fn headline(view: &TrayView) -> String {
         TrayState::Quiet => words("Nothing needs you", "Nichts braucht dich").into(),
         TrayState::Unreachable => words("Machine unreachable", "Rechner nicht erreichbar").into(),
         TrayState::ReadOnly => words("Read-only", "Schreibgeschützt").into(),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pause_submenu_label_changes_with_language() {
+        let english = "Pause notifications";
+        let german = "Benachrichtigungen pausieren";
+        assert_eq!(changed_pause_label(english, Language::English), None);
+        assert_eq!(changed_pause_label(english, Language::German), Some(german));
+        assert_eq!(changed_pause_label(german, Language::German), None);
+        assert_eq!(changed_pause_label(german, Language::English), Some(english));
     }
 }
