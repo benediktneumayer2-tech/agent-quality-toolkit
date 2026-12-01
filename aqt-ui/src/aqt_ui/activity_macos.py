@@ -8,11 +8,13 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
 
@@ -22,7 +24,7 @@ from .activity import ActivityProblem, SessionLog, control_address, control_list
 from .activity_events import file_changes, interim_baseline, manifest, stamp
 from .activity_grants import DEV_TOOLS, MACOS_PRIVATE_HOME, Mounts, project_grants, safe_grant
 from .activity_hooks import serve_hooks, write_shim
-from .activity_macos_process import POLL_SECONDS, Members, Programs, watchdog
+from .activity_macos_process import POLL_SECONDS, Programs, session_members, watchdog
 from .activity_reports import ToolReports
 
 SERVICES: tuple[str, ...] = ()
@@ -35,15 +37,7 @@ def check_tools() -> None:
         raise ActivityProblem("activity_egress")
 
 
-@lru_cache(maxsize=1)
-def _seatbelt_problem() -> str | None:
-    if reason := seatbelt.unavailable():
-        return reason
-    try:
-        Members(Path("/"), Path("/"))
-    except (OSError, AttributeError, ValueError):
-        return "Seatbelt process membership is unavailable"
-    return None
+_seatbelt_problem = lru_cache(maxsize=1)(seatbelt.unavailable)
 
 
 def box_status() -> dict:
@@ -107,7 +101,7 @@ def _hook_commands(mounts: Mounts, root: Path) -> Path:
     return hook_bin
 
 
-def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, members: Members,
+def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, read_only_marker: Path,
             port: int) -> tuple:
     import certifi
 
@@ -154,11 +148,12 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, members: Mem
         mounts.add(path, path, "read", "harness_program")
     mounts.add(cache, cache, "write", "aqt_cache")
     mounts.add(temp, temp, "write_temp", "box_home_tmp")
-    mounts.add(members.read_only, members.read_only, "read", "aqt_parts")
+    mounts.add(read_only_marker, read_only_marker, "read", "aqt_parts")
     hook_bin = _hook_commands(mounts, temp.parent)
     # Use the recorder's public CA bundle for TLS passthrough. It works without
     # a keychain service and stays current when the recorder is updated.
-    bundle = Path(certifi.where()).resolve()
+    bundle = temp.parent / "ca-bundle.pem"
+    shutil.copyfile(certifi.where(), bundle)
     mounts.add(bundle, bundle, "read", "aqt_parts")
 
     read_only = [Path(mount.source) for mount in mounts.entries.values() if mount.mode == "read"]
@@ -172,7 +167,8 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, members: Mem
     proxy = f"http://127.0.0.1:{port}"
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         env[key] = env[key.lower()] = proxy
-    env.update(HOME=str(home), TMPDIR=str(temp), SHELL="/bin/bash", PATH=str(hook_bin) + os.pathsep + _paths(mounts),
+    path = _paths(mounts, system_env().get("PATH", os.defpath))
+    env.update(HOME=str(home), TMPDIR=str(temp), SHELL="/bin/bash", PATH=str(hook_bin) + os.pathsep + path,
                XDG_CACHE_HOME=str(cache / "xdg"), npm_config_cache=str(cache / "npm"), UV_CACHE_DIR=str(cache / "uv"),
                CARGO_HOME=str(cache / "cargo"), UV_LINK_MODE="copy",
                AQT_ACTIVITY_HOOK_SOCKET=str(hook), AQT_AGENT_SESSION=log.directory.name,
@@ -186,6 +182,9 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, members: Mem
     version = next((part for part in reversed(binary.parts) if re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", part)), None)
     command = [str(binary), "--strict-mcp-config", "--settings", '{"sandbox":{"enabled":false}}']
     mounts.notes.extend(["local_sockets_inside", "no_ssh_or_git_login",
+                         {"code": "macos_lan_same_port",
+                          "text": "The box can reach another program listening on one of this Mac's IPv4 network "
+                                  "addresses at the same port number as AQT's recorder."},
                          {"code": "files_checked_every_n", "args": {"n": int(RUNNING_RESCAN)}},
                          "cache_dependencies_checked_at_start_end"])
     return command, access, env, mounts, version
@@ -230,7 +229,7 @@ class Files:
         self.log.emit("session", what="source-off", detail_code="file_snapshot_failed", detail_args={"phase": phase})
 
 
-async def observe(log, project, harness, control, members, root, proxy_listener, hook_listener, guard) -> int:
+async def observe(log, project, harness, control, markers, root, proxy_listener, hook_listener, cleanup) -> int:
     from aqt_egress.attribution import MacBox
     from aqt_egress.box import SEATBELT_GATE, BoxProcess
     from aqt_egress.proxy import Egress, host_addresses, make_master, serve_listeners
@@ -239,7 +238,7 @@ async def observe(log, project, harness, control, members, root, proxy_listener,
 
     port = proxy_listener.getsockname()[1]
     command, access, env, mounts, version = prepare(log, project, root / "tmp", Path(hook_listener.getsockname()),
-                                                   members, port)
+                                                   markers[1], port)
     coverage = {"programs": "sampled", "connections": "all", "files": "all"}
     files = Files(log, mounts.roots(), coverage)
     reports = ToolReports(log)
@@ -248,7 +247,7 @@ async def observe(log, project, harness, control, members, root, proxy_listener,
                    own_addresses=await asyncio.to_thread(host_addresses), passthrough_tls=True)
     master = make_master(platform.ensure_private_dir(log.directory / "proxy"), addon)
     proxy_task = asyncio.create_task(master.run())
-    box = programs = start_record = scan_task = None
+    box = members = programs = start_record = scan_task = None
     servers = []
     reason = "tracer_lost"
     result = None
@@ -268,11 +267,21 @@ async def observe(log, project, harness, control, members, root, proxy_listener,
                          profile_path=log.directory / "box.sb", seatbelt_access=access)
         control.process = box.process
         deadline = time.monotonic() + 4
-        while not members.contains(box.init_pid):
+        while True:
+            argv = platform.process_cmdline(box.init_pid) or []
+            if argv[3:4] == [SEATBELT_GATE]:
+                root_info = platform.process_info(box.init_pid)
+                if root_info is not None and root_info.start_time is not None:
+                    break
             if box.process.poll() is not None or time.monotonic() >= deadline:
                 raise ActivityProblem("activity_box_unavailable")
             await asyncio.sleep(0.01)
-        programs = Programs(log, members, box.init_pid, SEATBELT_GATE)
+        # sandbox-exec has exec'd the waiting shell, so the profile is active
+        # even when the private membership API can no longer identify it.
+        members = session_members(markers, root_info, log.directory.name)
+        guard = cleanup.enter_context(watchdog(members, markers, root_info, log.directory.name, log.launcher_fd,
+                                               root, control_address(log.directory.name), system_env()))
+        programs = Programs(log, members, root_info, SEATBELT_GATE)
         addon.attribute = MacBox(box.init_pid).attribute
         servers.extend(await serve_listeners(master, addon, {"proxy": proxy_listener}))
         servers.append(await serve_hooks(hook_listener, log.directory, on_hook=reports.hook, allow_peer=members.peer))
@@ -282,12 +291,14 @@ async def observe(log, project, harness, control, members, root, proxy_listener,
         start_record = await asyncio.to_thread(log.start, {
             "id": log.directory.name, "project": str(project), "harness": harness, "harness_version": version,
             "platform": "macos", "contained": True, "services": list(access.services),
+            "membership": members.mode, "programs_sample": programs.measurement(),
             "started": stamp(), "ended": None, "state": "running", "observed": "partial",
             "coverage": coverage, "grants": mounts.grants(), "notes": mounts.notes,
             "counts": dict.fromkeys(coverage, 0), "end_reason": None,
         })
         if coverage["files"] == "off":
             files.failed("start")
+        programs.sample()
         box.release()
         control.reply(ready=True)
         scan_task = asyncio.create_task(rescan())
@@ -299,6 +310,7 @@ async def observe(log, project, harness, control, members, root, proxy_listener,
                 log.emit("session", what="source-off", detail_code="network_recorder_lost", detail_args={})
                 break
             await asyncio.to_thread(programs.sample, POLL_SECONDS)
+            log.save({**log.metadata(), "programs_sample": programs.measurement()})
         result = box.process.poll()
         if result is not None:
             reason = "stopped" if control.stopped_at is not None else "harness_exited"
@@ -306,6 +318,7 @@ async def observe(log, project, harness, control, members, root, proxy_listener,
     finally:
         if box:
             box.kill()
+        if members:
             await asyncio.to_thread(members.reap)
         ended = stamp()
         if programs:
@@ -329,6 +342,7 @@ async def observe(log, project, harness, control, members, root, proxy_listener,
         if log.header.is_file():
             await files.scan("end", t=ended)
             reports.link()
+            log.save({**log.metadata(), "programs_sample": programs.measurement()})
             log.finish("lost" if reason == "tracer_lost" else "ended", reason, ended, coverage,
                        start_record=start_record)
     return result if reason == "harness_exited" else int(reason != "stopped")
@@ -344,18 +358,16 @@ def run(log: SessionLog, project: Path, harness: str, startup: socket.socket) ->
         root = Path(runtime)
         temp = root / "tmp"
         temp.mkdir(mode=0o700)
-        markers = [temp / secrets.token_hex(8) for _ in range(2)]
+        markers = temp / secrets.token_hex(8), temp / secrets.token_hex(8)
         for marker in markers:
             marker.touch(mode=0o600)
-        members = Members(*markers)
         hook.bind(str(root / "hook.sock"))
         hook.listen()
         control = Control(listener, startup)
         _, sockets = host_listener()
-        with sockets["proxy"] as proxy:
+        with sockets["proxy"] as proxy, ExitStack() as cleanup:
             try:
-                with watchdog(members, log.launcher_fd, root, control_address(log.directory.name), system_env()) as guard:
-                    return asyncio.run(observe(log, project, harness, control, members, root, proxy, hook, guard))
+                return asyncio.run(observe(log, project, harness, control, markers, root, proxy, hook, cleanup))
             finally:
                 log.clear_runtime()
                 (log.directory / "Start.command").unlink(missing_ok=True)

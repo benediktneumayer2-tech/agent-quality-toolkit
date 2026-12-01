@@ -78,8 +78,10 @@ def _git(project: Path, *args: str) -> list[str]:
     return []
 
 
-def _paths(mounts: Mounts) -> str:
-    return os.pathsep.join(entry for entry in dict.fromkeys(os.environ.get("PATH", os.defpath).split(os.pathsep))
+def _paths(mounts: Mounts, path: str | None = None) -> str:
+    if path is None:
+        path = os.environ.get("PATH", os.defpath)
+    return os.pathsep.join(entry for entry in dict.fromkeys(path.split(os.pathsep))
                            if entry.startswith("/") and mounts.contains_dir(Path(entry)))
 
 

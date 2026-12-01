@@ -22,23 +22,7 @@ from .activity_events import _aqt_hook, stamp
 POLL_SECONDS = 0.10
 
 
-class Members:
-    def __init__(self, writable: Path, read_only: Path):
-        # The paths are siblings with random names. An unconfined process can write
-        # both. Another sandbox generally permits both or neither. Our profile
-        # permits one and denies the other, including after fork, exec or reparenting.
-        lib = ctypes.CDLL("/usr/lib/libsandbox.1.dylib")
-        self.check = lib.sandbox_check
-        self.check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
-        self.path_filter = 1 | ctypes.c_int.in_dll(lib, "SANDBOX_CHECK_NO_REPORT").value
-        self.writable, self.read_only = writable, read_only
-        self.paths = tuple(ctypes.c_char_p(os.fsencode(path)) for path in (writable, read_only))
-
-    def contains(self, pid: int) -> bool:
-        allowed, denied = self.paths
-        return (self.check(pid, b"file-write-data", self.path_filter, allowed) == 0
-                and self.check(pid, b"file-write-data", self.path_filter, denied) == 1)
-
+class ProcessMembership:
     def snapshot(self) -> dict[int, platform.ProcessInfo]:
         from aqt_egress.attribution import _user_pids
 
@@ -63,6 +47,63 @@ class Members:
                 and self.contains(credentials.pid))
 
 
+class Members(ProcessMembership):
+    mode = "sandbox"
+
+    def __init__(self, writable: Path, read_only: Path):
+        # Both markers are writable outside the box. Only the first is writable inside.
+        lib = ctypes.CDLL("/usr/lib/libsandbox.1.dylib")
+        self.check = lib.sandbox_check
+        self.check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        self.path_filter = 1 | ctypes.c_int.in_dll(lib, "SANDBOX_CHECK_NO_REPORT").value
+        self.paths = tuple(ctypes.c_char_p(os.fsencode(path)) for path in (writable, read_only))
+
+    def self_test(self, launcher: int, harness: int) -> bool:
+        return (all(self.check(launcher, b"file-write-data", self.path_filter, path) == 0 for path in self.paths)
+                and self.contains(harness))
+
+    def contains(self, pid: int) -> bool:
+        allowed, denied = self.paths
+        return (self.check(pid, b"file-write-data", self.path_filter, allowed) == 0
+                and self.check(pid, b"file-write-data", self.path_filter, denied) == 1)
+
+
+class TreeMembers(ProcessMembership):
+    mode = "tree"
+
+    def __init__(self, root: int, started: int, session: str):
+        self.root, self.started, self.session = root, started, session
+        self.known = {root: started}
+
+    def contains(self, pid: int) -> bool:
+        while (info := platform.process_info(pid)) is not None:
+            if info.uid != os.getuid() or info.start_time is None or info.start_time < self.started:
+                break
+            if self.known.get(pid) == info.start_time:
+                return True
+            if info.ppid <= 1:
+                # Only check environments of recent processes already reparented to launchd.
+                return (platform.process_environ(pid) or {}).get("AQT_AGENT_SESSION") == self.session
+            pid = info.ppid
+        return False
+
+    def snapshot(self) -> dict[int, platform.ProcessInfo]:
+        processes = super().snapshot()
+        self.known = {info.pid: info.start_time for info in processes.values()}
+        self.known[self.root] = self.started
+        return processes
+
+
+def session_members(markers: tuple[Path, Path], root: platform.ProcessInfo, session: str) -> ProcessMembership:
+    try:
+        members = Members(*markers)
+        if members.self_test(os.getpid(), root.pid):
+            return members
+    except (OSError, AttributeError, ValueError):
+        pass
+    return TreeMembers(root.pid, root.start_time, session)
+
+
 def working_directory(pid: int) -> str | None:
     from aqt_egress.attribution import _proc
 
@@ -84,14 +125,17 @@ class Program:
 
 
 class Programs:
-    def __init__(self, log, members: Members, root: int, gate: str):
-        self.log, self.members, self.root, self.gate = log, members, root, gate
+    def __init__(self, log, members: ProcessMembership, root: platform.ProcessInfo, gate: str):
+        self.log, self.members, self.root, self.gate = log, members, root.pid, gate
         self.queue = select.kqueue()
         self.watched: dict[int, int | None] = {}
         self.active: dict[int, Program] = {}
         self.harness = None
-        self.terminal_session = os.getsid(root)
-        self._watch(root, platform.process_info(root).start_time)
+        self.terminal_session = root.session
+        self.last_look: tuple[float, float] | None = None
+        self.looks = 0
+        self.max_gap_s = 0.0
+        self._watch(root.pid, root.start_time)
 
     def _watch(self, pid: int, started: int | None) -> None:
         if pid in self.watched and self.watched[pid] == started:
@@ -106,6 +150,7 @@ class Programs:
     def sample(self, timeout: float = 0) -> None:
         notes = self.queue.control(None, 256, timeout)
         execs = {event.ident for event in notes if event.fflags & select.KQ_NOTE_EXEC}
+        start = time.monotonic()
         running = self.members.snapshot()
         now = stamp()
         for pid in self.watched.keys() - running.keys():
@@ -144,6 +189,16 @@ class Programs:
             self.active[pid] = Program(info.start_time, seq, exe, argv, background)
             if harness:
                 self.harness = seq
+        # Include reading the executable and arguments in the look. Membership
+        # alone would not ensure a process was still alive when we obtained its row.
+        end = time.monotonic()
+        if self.last_look is not None:
+            self.max_gap_s = max(self.max_gap_s, end - self.last_look[0])
+        self.last_look = start, end
+        self.looks += 1
+
+    def measurement(self) -> dict:
+        return {"looks": self.looks, "max_gap_s": self.max_gap_s}
 
     def finish(self, ended: str, result: int | None) -> None:
         for pid, program in self.active.items():
@@ -157,15 +212,17 @@ class Programs:
 
 
 @contextmanager
-def watchdog(members: Members, lock_fd: int, runtime: Path, control: str, env: dict):
+def watchdog(members: ProcessMembership, markers: tuple[Path, Path], root: platform.ProcessInfo, session: str,
+             lock_fd: int, runtime: Path, control: str, env: dict):
     # The box gets neither end. EOF means the launcher exited, even with SIGKILL.
     # Duplicating the launcher lock keeps the core from recovering the log before
     # the last sandbox member is gone.
     parent, child = socket.socketpair()
     with parent, child:
+        membership = [str(path) for path in markers] if members.mode == "sandbox" else [
+            str(root.pid), str(root.start_time), session]
         command = [sys.executable, "-m", "aqt_ui.activity_macos_process",
-                   str(child.fileno()), str(lock_fd), str(members.writable), str(members.read_only),
-                   str(runtime), control]
+                   str(child.fileno()), str(lock_fd), str(runtime), control, members.mode, *membership]
         watcher = subprocess.Popen(command, env=env, pass_fds=(child.fileno(), lock_fd),
                                    start_new_session=True, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -181,10 +238,14 @@ def watchdog(members: Members, lock_fd: int, runtime: Path, control: str, env: d
 
 
 def main() -> None:
-    fd, lock_fd, writable, read_only, runtime, control = sys.argv[1:]
+    fd, lock_fd, runtime, control, mode, *membership = sys.argv[1:]
     try:
-        members = Members(Path(writable), Path(read_only))
         with socket.socket(fileno=int(fd)) as parent:
+            if mode == "sandbox":
+                members = Members(*map(Path, membership))
+            else:
+                root, started, session = membership
+                members = TreeMembers(int(root), int(started), session)
             parent.sendall(b"1")
             parent.recv(1)
         members.reap()
