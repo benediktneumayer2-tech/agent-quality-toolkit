@@ -65,6 +65,8 @@
 .rec-row[aria-selected="true"] > td { background: var(--selected); }
 .rec-row:focus-visible { outline: var(--focus-w) solid var(--accent); outline-offset: -2px; }
 .rec-table .st { white-space: normal; }
+/* on the selected row's shade a status keeps its glyph and word in the text colour (a red one falls below 4.5:1) */
+.rec-row[aria-selected="true"] .st, .rec-row[aria-selected="true"] .st .ico { color: var(--text-1); }
 @media (max-width: 599px) {
   .rec-table, .rec-table tbody { display: block; }
   .rec-table { padding: 3px; }
@@ -214,3 +216,28 @@ details.diagnostics > .conseq { margin: 8px 0; }
 .act-seen { margin-top: 10px; }
 .step-part .attest-item { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--screen-line); }
 .case-view .attest-item { margin-top: 12px; }
+
+/* ---- a deviation: its five steps (a skipped one is hatched and says "not needed"), the investigation's form ---- */
+.seg.skipped .seg-bar { background: repeating-linear-gradient(135deg, transparent 0 4px, var(--screen-line) 4px 6px); }
+.screen-list.whys { margin: 0; padding-left: 1.3em; }
+.inv-form { margin-top: 12px; padding: 12px; background: var(--module, var(--surface-1)); border: 1px solid var(--border); border-radius: var(--radius-m); }
+.inv-form[hidden] { display: none; }
+.inv-form > .field { display: block; margin: 0 0 16px; }
+.inv-form .field > .legend { display: block; min-height: 0; margin: 0 0 6px; }
+.inv-form .field > .legend::after { display: none; }
+.inv-form .hint { display: block; margin-top: 5px; font: var(--type-body-s); color: var(--text-2); }
+.inv-form .well { display: block; width: 100%; min-height: var(--row); padding: 9px 12px; font: var(--type-body-m); }
+.inv-form textarea.well { min-height: 128px; line-height: 1.45; resize: vertical; }
+.inv-form .field-message { margin-top: 6px; }
+.inv-form .invalid { border-color: var(--err); outline: var(--focus-w) solid var(--err); outline-offset: -1px; }
+.inv-form > .result { margin: 0 0 12px; }
+.factor-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.factor-rows:empty { display: none; }
+.factor-row { display: grid; grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.factors + .hint + .field-message + .tbtn, .factors ~ .tbtn { margin: 6px -8px 0; }
+.form-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.form-keys .key.wide { flex: 1 1 14rem; width: auto; }
+@media (max-width: 599px) {
+  .factor-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .factor-row > input { grid-column: 1 / -1; grid-row: 2; }
+}

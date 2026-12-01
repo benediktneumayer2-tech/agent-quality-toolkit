@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A person **records a deviation's investigation in the app**: Records › Deviations › one deviation is a page with
+  the five steps as a meter (Investigation · Action · Approval · Effect · Closed; a step a deviation skips reads "not
+  needed"), AQT's own records of the event (rule, source record, session, time) and one next-step block. *Record the
+  investigation* opens a form whose fields are `aqt-capa investigate`'s flags, all empty at first (why chain one per
+  line, root cause, its category and the factors from aqt-capa's lists, impact, evidence records); Enter adds a line in
+  the why box and does nothing in a one-line field; typed text is kept per deviation in the page's memory until it is
+  recorded or discarded. The pad says *You record: the investigation of DEV-…* with an optional reason, as the command
+  has. `POST /api/capa/<dev>/investigate` writes the command's record under the signer whose key the passphrase
+  unlocked, bound to the deviation's version (409 when stale); an input outside aqt-capa's rules comes back with its
+  `field`. The *Investigation overdue* case offers the same form for each overdue deviation in turn, and *Copy for the
+  agent* asks for a draft in plain text and for no `aqt capa` command. A deviation's page also holds closing without
+  a corrective action, approving an implemented one and closing on an effective one; the Records sheet links to it.
 - A person **confirms a manual check in the app**: the gate case with MANUAL_VERIFY_REQUIRED and the Checks step of
   the change page show one item at a time (what the plan says, where it stands and what the agent wrote, shown as
   data) with *I checked it: confirm* and *It does not hold: ask for changes*. Confirming writes the record of

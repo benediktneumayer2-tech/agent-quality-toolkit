@@ -18,6 +18,10 @@ from urllib.request import url2pathname
 class ViewProblem(Exception):
     status = 400
 
+    def __init__(self, *args, field: str | None = None):
+        super().__init__(*args)
+        self.field = field          # the input a problem is about, for a form that shows it there
+
 
 class UsageProblem(ViewProblem):
     status = 400

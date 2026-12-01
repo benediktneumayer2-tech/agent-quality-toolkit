@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const { item, overview, responses, setup, readOnly } = JSON.parse(readFileSync(0, "utf8"));
+// path: another page with the case anatomy (a deviation's page) instead of the case of item
+const { item, overview, responses, setup, readOnly, path } = JSON.parse(readFileSync(0, "utf8"));
 const moduleUrl = pathToFileURL(process.argv[2]);
 const noOp = () => {};
 
@@ -51,7 +52,7 @@ async function render(language) {
   globalThis.Node = Element;
   globalThis.window = { addEventListener: noOp, scrollTo: noOp };
   globalThis.localStorage = { getItem: () => language };
-  globalThis.location = new URL("/case/" + encodeURIComponent(item.id), "https://example.invalid");
+  globalThis.location = new URL(path || "/case/" + encodeURIComponent(item.id), "https://example.invalid");
   globalThis.document = {
     activeElement: null, focused: [], addEventListener: noOp,
     createElement: (tag) => new Element(tag),

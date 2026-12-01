@@ -218,6 +218,7 @@ class Core:
         except ViewProblem as error:
             response = problem(error.status, str(error),
                                **({"install": error.install} if isinstance(error, NotInstalled) else {}),
+                               **({"field": error.field} if getattr(error, "field", None) else {}),
                                **coded_fields("message", error))
         except Exception as error:  # noqa: BLE001 - never crash the core; never echo the request
             detail = traceback.format_exc()
@@ -379,6 +380,10 @@ class Core:
             return self._decide(req, lambda body, check: self.capa().approve_action(
                 route[3], expected_hash=str(body.get("expected_hash") or ""), reason=str(body.get("reason") or ""),
                 passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check))
+        if len(route) == 4 and route[:2] == ("POST", "capa") and route[3] == "investigate":
+            return self._decide(req, lambda body, check: self.capa().investigate(
+                route[2], body, passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check,
+                shown_version=str(body.get("version") or "")))
         if len(route) == 4 and route[:2] == ("POST", "capa") and route[3] == "close":
             return self._decide(req, lambda body, check: self.capa().decide(
                 "close", route[2], reason=str(body.get("reason") or ""), passphrase=req.secret or "",

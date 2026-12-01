@@ -315,6 +315,8 @@ DECISIONS = {
     "accept": ("/api/capa/candidates/C-0/accept", {}, "capa.refused"),
     "dismiss": ("/api/capa/candidates/C-0/dismiss", {}, "capa.refused"),
     "close": ("/api/capa/DEV-0001/close", {"version": "rec_x"}, "capa.refused"),
+    "investigate": ("/api/capa/DEV-0001/investigate", {"version": "rec_x", "whys": ["x"], "root_cause": "x",
+                                                        "root_category": "tool"}, "capa.refused"),
     "capa-approve": ("/api/capa/actions/DEV-0001-A1/approve", {"expected_hash": "sha256:x"}, "signoff.refused"),
     "review": ("/api/trail/review/rv_000000000000/sign", {"head": "sha256:x", "dispositions": {"all": "ok"}},
                "trail.refused"),

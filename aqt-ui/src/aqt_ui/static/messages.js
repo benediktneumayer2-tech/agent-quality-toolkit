@@ -380,11 +380,15 @@ export const MESSAGES = {
   "capa.blocked.pending_action": {"en": "{action}: {reasons}", "de": "{action}: {reasons}"},
   // aqt-capa: decision errors
   "capa.error.choice": {"en": "{name} must be one of {choices}", "de": "{name} muss eines von {choices} sein"},
+  "capa.error.factor_text": {"en": "a factor needs a text after its category (CATEGORY:TEXT)", "de": "ein Faktor braucht nach seiner Kategorie einen Text (KATEGORIE:TEXT)"},
+  "capa.error.root_cause_empty": {"en": "the root cause must not be empty", "de": "die Grundursache darf nicht leer sein"},
   "capa.error.sink_refused": {"en": "evidence sink refused the record: {error}", "de": "das Nachweisziel hat den Eintrag abgewiesen: {error}"},
   "capa.error.title_empty": {"en": "title must not be empty", "de": "der Titel darf nicht leer sein"},
   "capa.error.unknown_action": {"en": "unknown action {action}", "de": "unbekannte Maßnahme {action}"},
   "capa.error.unknown_candidate": {"en": "unknown candidate {candidate} (run scan first)", "de": "unbekannter Kandidat {candidate} (zuerst scan ausführen)"},
   "capa.error.unknown_deviation": {"en": "unknown deviation {dev}", "de": "unbekannte Abweichung {dev}"},
+  "capa.error.why_empty": {"en": "a why must not be empty", "de": "ein Warum darf nicht leer sein"},
+  "capa.error.whys": {"en": "give {min} to {max} whys", "de": "{min} bis {max} Warum angeben"},
   // aqt-capa: refusals
   "capa.refused.not_human": {"en": "refused: {actor} is not a human actor", "de": "abgewiesen: {actor} ist kein menschlicher Akteur"},
   // aqt-validate: kinds, conclusions, requalification triggers (the value is the code)
@@ -412,7 +416,10 @@ export const MESSAGES = {
   "ui.capa.accept_recorded": {"en": "accept recorded ({dev})", "de": "Annahme aufgezeichnet ({dev})"},
   "ui.capa.action_approved": {"en": "{action} approved (signed)", "de": "{action} genehmigt (unterschrieben)"},
   "ui.capa.close_recorded": {"en": "close recorded ({dev})", "de": "Abschluss aufgezeichnet ({dev})"},
+  "ui.capa.deviation_changed": {"en": "the deviation changed since it was shown; nothing was recorded. Look at it again.", "de": "die Abweichung hat sich seit der Anzeige geändert; nichts wurde aufgezeichnet. Bitte erneut ansehen."},
   "ui.capa.dismiss_recorded": {"en": "dismiss recorded", "de": "Verwerfen aufgezeichnet"},
+  "ui.capa.investigation_recorded": {"en": "investigation recorded ({dev})", "de": "Untersuchung aufgezeichnet ({dev})"},
+  "ui.capa.not_text": {"en": "{field} must be text", "de": "{field} muss Text sein"},
   "ui.changes.action_approved": {"en": "approve recorded for {action}; status now {status}", "de": "Genehmigung für {action} aufgezeichnet; Status jetzt {status}"},
   "ui.changes.action_resolved": {"en": "outcome of {action} recorded as {outcome}", "de": "Ergebnis von {action} aufgezeichnet als {outcome}"},
   "ui.changes.action_rejected": {"en": "reject recorded for {action}; status now {status}", "de": "Ablehnung für {action} aufgezeichnet; Status jetzt {status}"},

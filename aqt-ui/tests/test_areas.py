@@ -19,14 +19,14 @@ def test_areas_setup_and_old_addresses_are_the_page_shell(env, ui_factory):
     client = ui_factory()
     for page in ("/", "/projects", "/projects/0", "/projects/12", "/records", "/records/trail", "/records/held",
                  "/records/actions", "/records/deviations", "/records/qualifications", "/records/signatures",
-                 "/records/sessions", "/settings", "/welcome", "/help",
+                 "/records/sessions", "/records/deviations/DEV-0007", "/settings", "/welcome", "/help",
                  # the addresses of 0.3, which the page sends to their new place
                  "/changes", "/evidence", "/evidence/trail", "/evidence/signatures", "/evidence/quarantine",
                  "/evidence/capa", "/evidence/qualifications", "/evidence/export", *OLD):
         status, raw, _ = client.get(page, key=False)
         assert status == 200 and b'<script type="module" src="/static/app.js">' in raw, page
     for page in ("/evidence/nothing", "/evidence/trail/x", "/setup", "/projects/x", "/projects/0/x", "/records/nothing",
-                 "/records/trail/x"):
+                 "/records/trail/x", "/records/deviations/..", "/records/deviations/DEV-1/x"):
         assert client.get(page, key=False)[0] == 404, page
 
 

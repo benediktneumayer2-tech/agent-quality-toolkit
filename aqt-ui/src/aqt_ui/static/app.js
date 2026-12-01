@@ -439,10 +439,12 @@ function backTarget() {
   if (S.page === "change") return S.changeFrom || "/projects";
   if (S.page === "session") return S.activityFrom || "/activity";
   if (S.page === "record") return "/records";
+  if (S.page === "deviation") return "/records/deviations";
   if (S.page === "project") return "/projects";
   return "/";
 }
-const BACK_WORDS = { "/activity": "Activity", "/projects": "Projects", "/records": "Records", "/records/sessions": "Sessions", "/welcome": "Setup" };
+const BACK_WORDS = { "/activity": "Activity", "/projects": "Projects", "/records": "Records", "/records/sessions": "Sessions", "/records/deviations": "Deviations",
+  "/welcome": "Setup" };
 function renderBack() {
   const home = S.view === "home" && !S.page;
   $("back").hidden = home;
@@ -726,7 +728,8 @@ function signSheet({ action, subject, signers, submit, note }) {
     const label = subject.label instanceof Node ? subject.label.textContent : String(subject.label ?? "");
     const select = signers.length > 1 ? h("select", { id: `ss-signer-${n}` }, signers.map((x) => h("option", { value: x.id, text: `${x.name || x.id} (${roleWord(x.role)})` }))) : null;
     const who = () => signers.find((x) => x.id === (select ? select.value : "")) || signers[0];
-    const reason = h("textarea", { id: `ss-reason-${n}`, class: "well", required: true, "aria-required": "true", maxlength: "2000", rows: "2" });
+    const optional = action.reason === "optional";       // the command's --reason is optional (the investigation)
+    const reason = h("textarea", { id: `ss-reason-${n}`, class: "well", required: !optional, "aria-required": optional ? null : "true", maxlength: "2000", rows: "2" });
     const pass = h("input", { id: `ss-pass-${n}`, class: "well", type: "password", autocomplete: "off", spellcheck: "false", "aria-required": "true", "aria-describedby": `ss-pass-hint-${n} ss-pass-msg-${n}` });
     const eye = h("button", { class: "eye", type: "button", "aria-pressed": "false", "aria-controls": pass.id, "aria-label": t("Show the passphrase") }, icon("eye"));
     eye.addEventListener("click", () => {   // the same field, only its type changes: what was typed stays
@@ -757,19 +760,21 @@ function signSheet({ action, subject, signers, submit, note }) {
     const g = gloss(action.meaning);
     const dlg = h("dialog", { class: "sign-pad", "aria-labelledby": `ss-title-${n}`, "aria-describedby": `ss-what-${n}` },
       h("h2", { class: "pad-title", id: `ss-title-${n}`, text: action.label }),
-      h("div", { class: "screen au-screen signs", id: `ss-what-${n}` }, h("p", { class: "legend", text: signed ? t("You sign") : t("You confirm") }),
+      h("div", { class: "screen au-screen signs", id: `ss-what-${n}` }, h("p", { class: "legend", text: action.legend || (signed ? t("You sign") : t("You confirm")) }),
         h("p", { class: "signs-what" }, action.signs ? action.signs : [g ? termNode(action.meaning) : h("strong", { text: t(action.meaning) }), " ", t("of"), " ", label]),
-        h("p", { class: "subject", text: [label, subject.summary].filter(Boolean).join(" · ") })),
+        h("p", { class: "subject", text: [label, subject.summary].filter(Boolean).join(" · ") }),
+        action.facts ? readings(action.facts) : null),
       select ? h("div", { class: "field" }, h("label", { class: "legend", for: select.id, text: t("Who signs") }), select)
         : h("div", { class: "signer" }, icon("key"), whoLine),
       h("div", { class: "field" }, h("label", { class: "legend", for: reason.id, text: t("Reason") }), reason,
-        h("span", { class: "hint", text: signed ? t("Recorded with your signature.") : t("Required. Recorded with your confirmation.") })),
+        h("span", { class: "hint", text: optional ? t("Optional. Recorded with it.") : signed ? t("Recorded with your signature.") : t("Required. Recorded with your confirmation.") })),
       h("div", { class: "field" }, h("label", { class: "legend", for: pass.id, text: t("Passphrase") }), h("span", { class: "pass" }, pass, eye),
         h("span", { class: "hint", id: `ss-pass-hint-${n}`, text: t("Used once, never stored.") }), passMessage),
       h("details", { class: "what-signed" }, h("summary", { class: "tbtn" }, icon("chevron-right", "s"), h("span", { text: signed ? t("What exactly is signed?") : t("What exactly is recorded?") })),
         h("dl", { class: "manifest" },
           h("dt", { text: signed ? t("Signer") : t("Recorded under") }), signerCell,
-          h("dt", { text: t("Meaning") }), h("dd", {}, g ? `${g.noun} · ` : "", h("code", { text: action.meaning })),
+          action.meaning ? [h("dt", { text: t("Meaning") }), h("dd", {}, g ? `${g.noun} · ` : "", h("code", { text: action.meaning }))]
+            : [h("dt", { text: t("Record") }), h("dd", {}, h("code", { text: action.record }))],
           h("dt", { text: t("Subject") }), h("dd", { text: label }),
           signed ? [h("dt", { text: t("Content hash") }), h("dd", {}, subject.hash ? h("code", { class: "full-hash", text: subject.hash }) : t("none: the record itself is signed"))] : null,
           h("dt", { text: t("Reason") }), reasonCell,
@@ -796,7 +801,7 @@ function signSheet({ action, subject, signers, submit, note }) {
     };
     pass.addEventListener("input", () => { pass.classList.remove("invalid"); pass.removeAttribute("aria-invalid"); clear(passMessage); });
     sign.addEventListener("click", async () => {
-      if (!reason.value.trim()) { say("stale", t("A reason is required.")); reason.focus(); return; }
+      if (!optional && !reason.value.trim()) { say("stale", t("A reason is required.")); reason.focus(); return; }
       if (!pass.value) { wrongPass(t("Enter your passphrase.")); return; }
       sign.disabled = true;
       const passphrase = pass.value;
@@ -807,6 +812,7 @@ function signSheet({ action, subject, signers, submit, note }) {
         const said = msgOf(data, "message");
         if (data.reason_code === "auth_failed") { clear(message); wrongPass(t("Wrong passphrase: your key did not unlock. Type it again. This attempt is recorded.")); return; }
         if (status === 409 && action.onStale) { finish(null); action.onStale(said); return; }
+        if (status === 400 && data.field && action.onField) { finish(null); action.onField(data.field, said); return; }
         if (status === 409) say("stale", `${t("This changed while you were reading.")} ${said}`);
         else say("refused", `${t("Refused:")} ${refusalWords(data.reason_code, data.reason_text) ? refusalWords(data.reason_code, data.reason_text) + ". " : ""}${said}${data.record_id ? ` (${t("refusal recorded as {record}", { record: data.record_id })})` : ""}`);
       } catch (error) {
@@ -863,8 +869,9 @@ async function route(keepInspector) {
   if (forLater) S.laterOpen = true;
   const part = path.startsWith("/records/") ? RECORDS.find((x) => x.id === path.slice("/records/".length)) : null;
   const page = path.startsWith("/case/") ? "case" : path.startsWith("/change/") ? "change" : path.startsWith("/activity/") ? "session"
-    : part ? "record" : /^\/projects\/[0-9]{1,4}$/.test(path) ? "project" : null;
-  const area = page === "case" ? AREAS[0] : page === "change" || page === "project" ? AREAS[1] : page === "session" ? ACTIVITY : page === "record" ? AREAS[2]
+    : part ? "record" : DEVIATION_PAGE.test(path) ? "deviation" : /^\/projects\/[0-9]{1,4}$/.test(path) ? "project" : null;
+  const area = page === "case" ? AREAS[0] : page === "change" || page === "project" ? AREAS[1] : page === "session" ? ACTIVITY
+    : page === "record" || page === "deviation" ? AREAS[2]
     : path === WELCOME.path ? WELCOME : path === SETTINGS.path ? SETTINGS : path === HELP.path ? HELP : path === ACTIVITY.path ? ACTIVITY
       : AREAS.find((v) => v.path === path) || AREAS[0];
   const address = path + location.search + location.hash;
@@ -884,7 +891,7 @@ async function route(keepInspector) {
   if (page !== "case") S.caseId = null;
   if (page !== "change") S.changeFrom = null;
   if (page !== "session") S.activityFrom = null;
-  setTitle(page === "change" ? t("Change") : page === "session" ? t("Activity") : page === "project" ? t("Project") : part ? t(part.label)
+  setTitle(page === "change" ? t("Change") : page === "session" ? t("Activity") : page === "project" ? t("Project") : page === "deviation" ? t("Deviation") : part ? t(part.label)
     : area.id === "home" ? t("Overview") : t(area.label));
   const shell = document.querySelector(".shell");
   shell.dataset.page = page || area.id;
@@ -898,6 +905,7 @@ async function route(keepInspector) {
   if (changed) { main.scrollTop = 0; window.scrollTo(0, 0); }
   try {
     await (page === "case" ? renderCase(main) : page === "change" ? renderChangeRoute(main) : page === "session" ? renderSession(main)
+      : page === "deviation" ? renderDeviation(main)
       : page === "record" ? RECORD_RENDER[part.id](main, part) : page === "project" ? renderProject(main) : RENDER[area.id](main));
     if (forLater) main.querySelector(".later-block")?.scrollIntoView({ block: "nearest" });
     if (otherMachine !== null) toast(otherMachine
@@ -1373,7 +1381,7 @@ function toast(text) {
 }
 
 // After a decision: what was recorded, what happens next, and one signal key (the next case, or Hide).
-function recordedModule({ data, chosen, practice, nextItem }) {
+function recordedModule({ data, chosen, practice, nextItem, extra }) {
   const next = practice || nextItem ? null : S.caseId ? nextCaseItem(S.caseId) : null;
   const key = h("button", { class: "key signal wide", type: "button" });
   if (nextItem) {
@@ -1400,7 +1408,7 @@ function recordedModule({ data, chosen, practice, nextItem }) {
     practice ? h("p", { class: "conseq", text: t("Recorded with a practice label. No agent received anything.") })
       : chosen.consequence ? h("p", { class: "conseq", text: chosen.consequence }) : null,
     data.message ? h("p", { class: "rev", text: msgOf(data, "message") }) : null,
-    key, next || practice || nextItem ? null : h("p", { class: "rev", text: t("Nothing else needs you.") }));
+    key, next || practice || nextItem ? null : h("p", { class: "rev", text: t("Nothing else needs you.") }), extra || null);
 }
 // Hide the window (the desktop app's hide_window), and leave it on the Overview for the next time.
 async function hideWindow() {
@@ -1545,24 +1553,41 @@ const CASES = {
   async capa({ main, item, rest, notice, done }) {
     const data = await api("/api/capa");
     if (rest[0] === "overdue") {
+      // one overdue deviation at a time: its evidence, the form, the pad; then the next one
       const overdue = data.deviations.filter((d) => d.overdue);
-      const first = overdue[0];
-      const prompt = first ? t("Please help me investigate deviation {dev} ({title}). Write, as plain text for me to check: the why chain (one to five whys, each answering the one before), the root cause in one sentence, its category (one of: {categories}), and what contributed (each as category: text, the categories being {factors}). Write no command; I record it myself.",
-        { dev: first.dev_id, title: first.title, categories: "instructions, missing-context, tool, model, task-specification, environment, security, unclassified",
-          factors: "method, machine, material, measurement, people, environment" }) : "";
-      const f = caseAnatomy(main, item, { kind: t("Investigation overdue"), subject: String(overdue.length),
-        sentence: tn(overdue.length, "The investigation of 1 deviation is overdue.", "The investigation of {n} deviations is overdue."),
+      const recorded = notice && notice.data && notice.data.dev_id;
+      const wanted = recorded || query().get("deviation");
+      const pick = overdue.find((d) => d.dev_id === wanted) || (recorded ? { dev_id: recorded } : overdue[0]);
+      if (!pick) {
+        const f = caseAnatomy(main, item, { kind: t("Investigation overdue"), subject: "", settled: true,
+          sentence: t("No deviation is overdue."), why: t("A deviation needs its investigation by the due date: why it happened, and what contributed."),
+          evidence: h("p", { text: t("No deviation is overdue.") }), details: [linksPart([[t("Open in {view}", { view: t("Deviations") }), "/records/deviations?tab=deviations"]])] });
+        f.decide(t("What to do"), todo(againRow(() => checkAgain())));
+        return;
+      }
+      const d = await api(`/api/capa/${encodeURIComponent(pick.dev_id)}`);
+      const others = overdue.filter((x) => x.dev_id !== pick.dev_id);
+      const open = (dev) => { setQuery({ deviation: dev }); renderCase(main); };
+      const next = notice ? { ...notice, nextItem: others.length ? { label: t("Next: investigate {dev}", { dev: others[0].dev_id }), open: () => open(others[0].dev_id) } : null,
+        extra: h("p", { class: "rev" }, link(t("Open the deviation {dev}", { dev: pick.dev_id }), deviationPath(pick.dev_id))) } : null;
+      const prompt = investigationPrompt(d);
+      const f = caseAnatomy(main, item, { kind: t("Investigation overdue"), subject: overdue.length > 1 ? t("{n} overdue", { n: overdue.length }) : pick.dev_id, notice: next,
+        sentence: notice ? t("The investigation of {dev} is recorded.", { dev: pick.dev_id }) : t("The investigation of {dev} is overdue: {title}.", { dev: pick.dev_id, title: d.deviation.title }),
         why: t("A deviation needs its investigation by the due date: why it happened, and what contributed."),
-        settled: !overdue.length,
-        evidence: overdue.length ? readings(overdue.slice(0, 6).map((d) => [d.dev_id, `${d.title} · ${t("due")} ${fmtTime(d.due)}`])) : h("p", { text: t("No deviation is overdue.") }),
-        details: [first ? promptPart(prompt) : null, commandsPart([[t("Record the investigation in a terminal:"), `aqt capa investigate ${(first && first.dev_id) || "DEV-…"} --why "…" --root-cause "…" --root-category …`]]),
-          linksPart([[t("Open in {view}", { view: t("Deviations") }), first ? `/records/deviations?item=${encodeURIComponent(first.dev_id)}` : "/records/deviations?tab=deviations"]])] });
-      f.decide(t("What to do"), todo(first ? agentRow(prompt) : null, againRow(() => checkAgain())),
-        first ? h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Recording the investigation needs a terminal for now; the command is under Details.") })) : null);
+        evidence: [eventPart(d), others.length && !notice ? [h("p", { class: "screen-note", text: t("Also overdue:") }), h("ul", { class: "screen-list" }, others.slice(0, 5).map((x) =>
+          h("li", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); open(x.dev_id); }, text: `${x.dev_id} ${x.title}` }))))] : null],
+        details: [promptPart(prompt), commandsPart([[t("Record the investigation in a terminal:"), `aqt capa investigate ${sq(pick.dev_id)} --why "…" --root-cause "…" --root-category …`]]),
+          linksPart([[t("Open the deviation {dev}", { dev: pick.dev_id }), deviationPath(pick.dev_id)], [t("Open in {view}", { view: t("Deviations") }), "/records/deviations?tab=deviations"]])] });
+      if (notice) return;
+      f.decide(t("Your options"), investigationOptions(d, { onDone: done,
+        onStale: () => { toast(t("This changed while you were reading. The case is shown again.")); renderCase(main); } }));
       return;
     }
     const wanted = query().get("candidate");
     const candidate = data.candidates.find((c) => c.candidate_id === wanted) || data.candidates[0];
+    // an accepted candidate opened a deviation: the record links to it, where its investigation is recorded
+    const opened = notice && notice.data && notice.data.dev_id;
+    if (opened) notice = { ...notice, extra: h("p", { class: "rev" }, link(t("Open the deviation {dev}", { dev: opened }), deviationPath(opened))) };
     if (!candidate) {
       const f = caseAnatomy(main, item, { kind: t("Possible deviations"), subject: "", sentence: t("No candidate is open."), settled: !notice, notice,
         details: [linksPart([[t("Open in {view}", { view: t("Deviations") }), "/records/deviations?tab=candidates"]])] });
@@ -1951,8 +1976,8 @@ function gateFixes(p) {
 // version, sign the release, or a request for the agent and Evaluate again). Paths, hashes and commands under Details.
 const STEP_LABELS = { plan: "Plan", checks: "Checks", review: "Review", gate: "Gate", release: "Release" };
 const stepLabel = (id) => (LANG === "de" && STEPS_DE[id]) || STEP_LABELS[id];
-const STEP_STATES = { done: "Done", person: "Waits for you", evidence: "Waits for evidence", open: "Open" };
-const STEP_TONE = { done: "finished", person: "blocked", evidence: "working", open: "off" };
+const STEP_STATES = { done: "Done", person: "Waits for you", evidence: "Waits for evidence", open: "Open", skipped: "not needed" };
+const STEP_TONE = { done: "finished", person: "blocked", evidence: "working", open: "off", skipped: "off" };
 function stepLine(step, p) {
   const a = p.approval || {};
   const release = p.release || {};
@@ -1973,12 +1998,12 @@ function stepLine(step, p) {
   return p.decision === "GO" ? t("ready to sign") : t("waits for GO");
 }
 // The five steps as one meter: a segment, the step's name and its state; never colour alone.
-function stepMeter(steps, onPick) {
-  return h("ol", { class: "step-meter", "aria-label": t("Steps of the change") }, steps.map((s) =>
-    h("li", { class: `seg ${STEP_TONE[s.state] || "off"}${s.current ? " current" : ""}`, "aria-current": s.current ? "step" : null },
+function stepMeter(steps, onPick, name = stepLabel, label = t("Steps of the change")) {
+  return h("ol", { class: "step-meter", "aria-label": label }, steps.map((s) =>
+    h("li", { class: `seg ${STEP_TONE[s.state] || "off"}${s.state === "skipped" ? " skipped" : ""}${s.current ? " current" : ""}`, "aria-current": s.current ? "step" : null },
       h("button", { type: "button", onclick: () => onPick(s.id) },
         h("span", { class: "seg-bar", "aria-hidden": "true" }),
-        h("span", { class: "seg-name", text: stepLabel(s.id) }),
+        h("span", { class: "seg-name", text: name(s.id) }),
         h("span", { class: "seg-state" }, h("span", { class: `led ${ledOf(STEP_TONE[s.state])}`, "aria-hidden": "true" }),
           h("span", { text: s.current && s.state === "person" ? t("Waits for you") : t(STEP_STATES[s.state]) }))))));
 }
@@ -2971,7 +2996,7 @@ function actionParts(a, signers, { onDone, bare }) {
 
 
 // ---- CAPA --------------------------------------------------------------------------------------------
-const CAPA_NOTE = "aqt-capa records this decision under your signer ID once your passphrase has unlocked your key; the record itself carries no signature, as on the command line.";
+const CAPA_NOTE = "AQT records this decision under your signer ID once your passphrase has unlocked your key; the record itself carries no signature, as on the command line.";
 // A candidate's title (stored English): the catalogue entry of its rule that it matches.
 function candidateTitle(x) { return msg(`capa.candidate.${String(x.rule || "").replace(/-/g, "_")}`, null, x.title); }
 // The parts of a CAPA candidate, for the inspector and the case page.
@@ -2993,46 +3018,361 @@ function candidateParts(x, signers, { onDone, bare }) {
     commands: [[t("Accept as deviation:"), `aqt capa candidate accept ${sq(x.candidate_id)} --reason "…"`], [t("Dismiss:"), `aqt capa candidate dismiss ${sq(x.candidate_id)} --reason "…"`]],
   };
 }
+// A deviation in the Records list: what it is and where it stands; its page holds the next step.
 async function openDeviation(devId) {
   const d = await api(`/api/capa/${encodeURIComponent(devId)}`);
   const dev = d.deviation;
-  const approvals = d.actions.filter((a) => a.state === "implemented" && a.approval && !a.approval.approved && a.implemented_hash).map((a) => decisionPanel({
-    title: t("Approve corrective action {id}", { id: a.action_id }),
-    actions: [{ id: "approve", label: t("Approve"), meaning: "approved", button: t("Sign and approve action") }],
-    signers: d.signers.filter((s) => s.id !== a.implementer),
-    noSigners: t("Only the person who implemented the action is registered; approval needs another person."),
-    subject: { label: t("implementation of {id} ({path})", { id: a.action_id, path: a.path }), hash: a.implemented_hash },
-    command: () => `aqt capa action approve ${sq(a.action_id)} --reason "…"`,
-    note: t("Signs the implementation record (aqt-signoff, meaning approved). The effectiveness check starts with this approval."),
-    submit: (x, values) => post(`/api/capa/actions/${encodeURIComponent(a.action_id)}/approve`, { ...values, expected_hash: a.implemented_hash }),
-  }));
-  let close = null;
-  if (dev.state !== "closed") {
-    const noAction = h("input", { id: `no-action-${dev.dev_id}`, type: "checkbox" });
-    const fields = d.actions.length ? null : h("div", { class: "check" }, noAction, h("label", { for: `no-action-${dev.dev_id}`, text: t("Close without a corrective action (give the justification as the reason)") }));
-    close = decisionPanel({
-      title: t("Close the deviation"),
-      actions: [{ id: "close", label: t("Close"), meaning: "closed", button: t("Close deviation"), unsigned: true }],
-      signers: d.signers, fields, subject: { label: t("deviation {id} as of record {record}", { id: dev.dev_id, record: d.version || "–" }) },
-      command: () => `aqt capa close ${sq(dev.dev_id)}${noAction.checked ? " --no-action" : ""} --reason "…"`,
-      note: t("Closing needs a recorded investigation and, with actions, a passed effectiveness check. ") + t(CAPA_NOTE),
-      submit: (x, values) => post(`/api/capa/${encodeURIComponent(dev.dev_id)}/close`, { ...values, version: d.version, no_action: noAction.checked }),
-    });
-  }
+  const current = (d.steps || []).find((s) => s.current);
   setInspector(
     inspSection(t("Deviation"), h("p", { class: "insp-title", text: `${dev.dev_id} ${dev.title}` }), stWord(dev.state === "closed" ? "closed" : "open", t(dev.state)),
-      kv([[t("Severity"), t(dev.severity)], [t("Category"), dev.category], [t("Opened"), fmtTime(dev.opened_at)], [t("Due"), dev.due ? fmtTime(dev.due) : "–"]])),
-    d.investigation ? inspSection(t("Investigation"), kv([[t("Root cause"), d.investigation.root_cause || "–"], [t("Category"), d.investigation.root_category || "–"],
-      [t("Why chain"), (d.investigation.whys || []).join(" → ") || "–"], [t("Factors"), (d.investigation.factors || []).map((f) => `${f.category}: ${f.text}`).join("; ") || "–"]])) : null,
-    d.actions.length ? inspSection(t("Actions"), d.actions.map((a) => h("div", { class: "small action-line" }, h("strong", { text: a.action_id }), ` ${t(a.kind)} · ${a.path}: ${a.description} · `, stWord(a.state, t(a.state)),
-      ` · ${t("approval")} ${t((a.approval && a.approval.status) || "none")} · ${t("effectiveness")} ${t((a.last_evaluation && a.last_evaluation.result) || "not evaluated")}`))) : null,
+      kv([[t("Severity"), t(dev.severity)], [t("Category"), rootWord(dev.category)], [t("Opened"), fmtTime(dev.opened_at)], [t("Due"), dev.due ? fmtTime(dev.due) : "–"],
+        current ? [t("Now"), `${devStepLabel(current.id)}: ${t(STEP_STATES[current.state])}`] : null])),
+    inspSection(null, wideKey(t("Open the deviation"), "chevron-right", () => { closeSheet(); go(deviationPath(dev.dev_id)); })),
+    d.investigation ? inspSection(t("Investigation"), kv([[t("Root cause"), d.investigation.root_cause || "–"], [t("Category"), rootWord(d.investigation.root_category)],
+      [t("Why chain"), (d.investigation.whys || []).join(" → ") || "–"], [t("Factors"), (d.investigation.factors || []).map((f) => `${factorWord(f.category)}: ${f.text}`).join("; ") || "–"]])) : null,
     inspSection(t("Timeline"), d.timeline.map((x) => h("p", { class: "small" }, h("span", { class: "mono", text: fmtTime(x.time) }), ` ${x.type} ${x.action} · ${x.actor}`, x.reason ? h("span", { class: "muted", text: ` · ${x.reason}` }) : null))),
-    approvals,
-    close,
   );
 }
 
+// ---- Records › Deviations › one deviation: Investigation · Action · Approval · Effect · Closed, the evidence of the event
+// (AQT's own records), and one next-step block. The investigation is recorded here as with aqt capa investigate.
+const DEVIATION_PAGE = /^\/records\/deviations\/(?!\.\.?$)[A-Za-z0-9._-]{1,64}$/;
+const DEV_PART = /^(?!\.\.?$)[A-Za-z0-9._-]{1,64}$/;
+function deviationPath(id) { return DEV_PART.test(String(id)) ? `/records/deviations/${encodeURIComponent(id)}` : "/records/deviations"; }
+const DEV_STEP_LABELS = { investigation: "Investigation", action: "Action", approval: "Approval", effect: "Effect", closed: "Closed" };
+function devStepLabel(id) { return t(DEV_STEP_LABELS[id] || id); }
+// The core's categories in words; the list itself always comes from the core (an unknown one shows as it is).
+const ROOT_WORDS = { instructions: "Agent instructions", "missing-context": "Missing context", tool: "Tool", model: "Model", "task-specification": "Task specification",
+  environment: "Environment", security: "Security", unclassified: "Unclassified" };
+const FACTOR_WORDS = { method: "Method", machine: "Machine", material: "Material", measurement: "Measurement", people: "People", environment: "Surroundings" };
+function rootWord(c) { return c ? (ROOT_WORDS[c] ? t(ROOT_WORDS[c]) : c) : "–"; }
+function factorWord(c) { return c ? (FACTOR_WORDS[c] ? t(FACTOR_WORDS[c]) : c) : "–"; }
+function liveActions(d) { return (d.actions || []).filter((a) => a.state !== "cancelled"); }
+function overdueNow(dev) { return dev.state === "open" && dev.due && new Date(dev.due).getTime() < Date.now(); }
 
+// What AQT itself recorded about the event: the rule and record that raised it, the session, the time. The person checks
+// the agent's account against these.
+function eventPart(d) {
+  const e = d.event || {};
+  const dev = d.deviation;
+  const what = e.rule ? candidateTitle({ rule: e.rule, title: e.title || dev.title }) : dev.title;
+  const known = e.session && SESSION_ID.test(e.session) && (S.sessions || []).some((x) => x.id === e.session);
+  return h("section", { class: "step-part", id: "dev-event" },
+    h("h3", { class: "screen-legend" }, h("span", { text: t("What AQT recorded") })),
+    readings([[t("What"), what], e.rule ? [t("Rule"), e.rule, "mono"] : null,
+      e.source_record ? [t("Source record"), `${e.source_type ? `${e.source_type}: ` : ""}${e.source_record}`, "mono"] : null,
+      [t("Session"), !e.session ? t("none recorded") : known ? link(e.session, sessionPath(e.session)) : h("span", { class: "mono", text: e.session })],
+      [t("Time"), fmtTime(e.time)],
+      [t("Opened"), h("span", {}, fmtTime(dev.opened_at), " · ", h("span", { class: "mono", text: e.opened_by || dev.opened_by || "–" }))],
+      [t("Severity"), t(dev.severity)], [t("Category"), rootWord(dev.category)],
+      dev.state !== "closed" ? [t("Investigation due"), overdueNow(dev) ? h("span", { class: "hot", text: `${fmtTime(dev.due)} · ${t("overdue")}` }) : fmtTime(dev.due)] : null]),
+    h("p", { class: "screen-note", text: t("Check the agent's account against AQT's own records of the event.") }));
+}
+function recordedInvestigation(inv) {
+  return h("section", { class: "step-part", id: "dev-investigation" },
+    h("h3", { class: "screen-legend" }, h("span", { class: "led finished", "aria-hidden": "true" }), h("span", { text: t("Investigation") })),
+    readings([[t("Why chain"), h("ol", { class: "screen-list whys" }, (inv.whys || []).map((w) => h("li", { text: w })))],
+      [t("Root cause"), inv.root_cause || "–"], [t("Category"), rootWord(inv.root_category)],
+      (inv.factors || []).length ? [t("Factors"), h("ul", { class: "screen-list" }, inv.factors.map((f) => h("li", { text: `${factorWord(f.category)}: ${f.text}` })))] : null,
+      inv.impact ? [t("Impact"), inv.impact] : null]));
+}
+function actionsPart(d) {
+  const acts = d.actions || [];
+  if (!acts.length) return null;
+  return h("section", { class: "step-part", id: "dev-actions" },
+    h("h3", { class: "screen-legend" }, h("span", { text: t("Corrective actions") })),
+    acts.map((a) => readings([[t("Action"), `${a.action_id} · ${t(a.kind)}`, "mono"], [t("What"), a.description], [t("File"), a.path, "mono"],
+      [t("State"), stWord(a.state, t(a.state))], [t("Approval"), t((a.approval && a.approval.status) || "none")],
+      a.effect ? [t("Effect"), h("span", {}, stWord(a.effect.result, t(a.effect.result)), " ", msgList(a.effect.reasons, a.effect.reason_codes).join("; "))] : null])));
+}
+
+// Requests for the agent (Copy for the agent): plain text to paste; the investigation is recorded by the person.
+function investigationPrompt(d) {
+  const dev = d.deviation;
+  const c = d.choices;
+  const e = d.event || {};
+  return t("Please help me investigate deviation {dev} ({title}). AQT's record of the event: {record}. Answer in plain text only, for me to check and enter myself: what happened; the why chain ({min} to {max} whys, one per line, each answering the one before); the root cause in one sentence; its category (one of: {categories}); and what contributed, each as category: text (the categories: {factors}). Run no aqt capa command and record nothing; I record the investigation myself.",
+    { dev: dev.dev_id, title: dev.title, record: e.source_record || "–", min: c.whys.min, max: c.whys.max, categories: c.root_categories.join(", "), factors: c.factor_categories.join(", ") });
+}
+function actionPrompt(d, further) {
+  const dev = d.deviation;
+  const inv = d.investigation || {};
+  return t(further ? "The corrective action for deviation {dev} ({title}) was not effective. Please propose a further one for the root cause \"{cause}\": plan it with aqt capa action plan {dev} --kind corrective --target <file> --description \"…\", change that agent control file (for example AGENTS.md), then record the change with aqt capa action implement <action>. A person approves it in AQT."
+    : "Please propose a corrective action for deviation {dev} ({title}), root cause \"{cause}\": plan it with aqt capa action plan {dev} --kind corrective --target <file> --description \"…\", change that agent control file (for example AGENTS.md), then record the change with aqt capa action implement <action>. A person approves it in AQT.",
+  { dev: dev.dev_id, title: dev.title, cause: inv.root_cause || "–" });
+}
+function implementPrompt(a) {
+  return t("Please make the corrective action {action}: {what}, in {path}. Then record the change with aqt capa action implement {action}. A person approves it in AQT.",
+    { action: a.action_id, what: a.description, path: a.path });
+}
+
+// The text a person typed into the form, per deviation, until it is recorded or discarded: it survives a new rendering
+// of the page, the periodic look at the queue and a hidden window. It stays in this page's memory only, as the
+// passphrase does; nothing is written to the browser's storage.
+const DRAFTS = new Map();
+function draftOf(id) { return DRAFTS.get(id) || null; }
+function keepDraft(id, draft) { DRAFTS.set(id, draft); }
+function dropDraft(id) { DRAFTS.delete(id); }
+const whyLines = (text) => String(text || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+
+// The investigation's fields are the command's flags, all empty at first: the why chain (one per line), the root cause,
+// its category and the contributing factors from the core's lists, the impact and evidence records. Enter adds a line in
+// the why box and does nothing in a one-line field. "Review and record" opens the pad.
+let formCount = 0;
+function investigationForm(d, { onDone, onStale, stale }) {
+  const dev = d.deviation;
+  const id = dev.dev_id;
+  const c = d.choices;
+  const n = ++formCount;
+  const draft = draftOf(id) || {};
+  const errors = {};
+  const field = (key, label, control, hint, optional) => {
+    const message = h("p", { class: "field-message", id: `inv-${key}-msg-${n}`, "aria-live": "polite" });
+    errors[key] = { control, message };
+    control.setAttribute("aria-describedby", `inv-${key}-hint-${n} inv-${key}-msg-${n}`);
+    return h("div", { class: "field" }, h("label", { class: "legend", for: control.id, text: optional ? t("{field} (optional)", { field: label }) : label }), control,
+      h("span", { class: "hint", id: `inv-${key}-hint-${n}`, text: hint }), message);
+  };
+  const oneLine = (key, value) => {
+    const el = h("input", { id: `inv-${key}-${n}`, class: "well", type: "text", autocomplete: "off", maxlength: "2000" });
+    el.value = value || "";
+    el.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });     // Enter decides nothing
+    return el;
+  };
+  const choice = (key, list, words, value, empty) => {
+    const el = h("select", { id: key, class: "well" }, h("option", { value: "", text: empty }), list.map((x) => h("option", { value: x, text: words(x) })));
+    el.value = list.includes(value) ? value : "";
+    return el;
+  };
+  const whys = h("textarea", { id: `inv-whys-${n}`, class: "well", rows: "5", maxlength: "10000", spellcheck: "true" });
+  whys.value = draft.whys || "";
+  const cause = oneLine("root_cause", draft.root_cause);
+  const category = choice(`inv-root_category-${n}`, c.root_categories, rootWord, draft.root_category, t("Choose a category"));
+  const impact = oneLine("impact", draft.impact);
+  const evidence = oneLine("evidence", draft.evidence);
+  const rows = h("ul", { class: "factor-rows", id: `inv-factors-${n}` });
+  const factorsBox = h("div", { class: "factors" }, rows);
+  let rowCount = 0;
+  const addRow = (value, focus) => {
+    const k = ++rowCount;
+    const cat = choice(`inv-factor-cat-${n}-${k}`, c.factor_categories, factorWord, value && value.category, t("Choose…"));
+    const text = oneLine(`factor-text-${k}`, value && value.text);
+    cat.setAttribute("aria-label", t("Factor {n}: category", { n: k }));
+    text.setAttribute("aria-label", t("Factor {n}: what contributed", { n: k }));
+    const remove = h("button", { class: "tbtn", type: "button", "aria-label": t("Remove factor {n}", { n: k }) }, icon("x", "s"), h("span", { text: t("Remove") }));
+    const row = h("li", { class: "factor-row" }, cat, text, remove);
+    remove.addEventListener("click", () => { row.remove(); save(); addKey.focus(); });
+    put(rows, row);
+    if (focus) cat.focus();
+  };
+  const addKey = h("button", { class: "tbtn", type: "button", text: t("Add a factor") });
+  addKey.addEventListener("click", () => { addRow(null, true); save(); });
+  (draft.factors || []).forEach((x) => addRow(x, false));
+  const factorValues = () => [...rows.querySelectorAll("li.factor-row")].map((row) => ({ category: row.querySelector("select").value, text: row.querySelector("input").value }));
+  const read = () => ({ open: true, whys: whys.value, root_cause: cause.value, root_category: category.value, factors: factorValues(), impact: impact.value, evidence: evidence.value });
+  const save = () => keepDraft(id, read());
+  const setError = (key, text) => {
+    const target = errors[key];
+    if (!target) return false;
+    put(clear(target.message), text);
+    if (key !== "factors") {                     // a list of factors carries no invalid state; its message says what
+      target.control.classList.add("invalid");
+      target.control.setAttribute("aria-invalid", "true");
+    }
+    return true;
+  };
+  const clearErrors = () => Object.values(errors).forEach(({ control, message }) => { clear(message); control.classList.remove("invalid"); control.removeAttribute("aria-invalid"); });
+  const banner = h("div", { "aria-live": "polite" }, stale ? h("p", { class: "result stale", role: "status", text: `${t("This changed while you were reading.")} ${t("Your text is kept; look at the deviation again, then record.")}` }) : null);
+  const review = h("button", { class: "key wide", type: "button" }, icon("list-check"), h("span", { class: "key-words", text: t("Review and record") }));
+  const discard = h("button", { class: "tbtn", type: "button", text: t("Discard my text") });
+  const node = h("div", { class: "inv-form", id: `inv-form-${n}`, hidden: !draft.open && !stale },
+    banner,
+    field("whys", t("Why chain"), whys, t("One why per line, each answering the one before; {min} to {max}. Several lines can be pasted at once.", { min: c.whys.min, max: c.whys.max })),
+    field("root_cause", t("Root cause"), cause, t("One sentence.")),
+    field("root_category", t("Category of the root cause"), category, t("From AQT's list of causes.")),
+    h("div", { class: "field" }, h("p", { class: "legend", id: `inv-factors-label-${n}`, text: t("{field} (optional)", { field: t("Contributing factors") }) }),
+      factorsBox, h("span", { class: "hint", id: `inv-factors-hint-${n}`, text: t("Each with its category and what it was.") }),
+      (() => { const m = h("p", { class: "field-message", id: `inv-factors-msg-${n}`, "aria-live": "polite" }); errors.factors = { control: rows, message: m }; return m; })(), addKey),
+    field("impact", t("Impact"), impact, t("What the deviation affected."), true),
+    field("evidence", t("Evidence records"), evidence, t("IDs of records in the audit trail, separated by spaces."), true),
+    h("div", { class: "form-keys" }, review, discard));
+  rows.setAttribute("aria-labelledby", `inv-factors-label-${n}`);
+  node.addEventListener("input", () => { save(); });
+  node.addEventListener("change", () => { save(); });
+  discard.addEventListener("click", () => {
+    dropDraft(id);
+    whys.value = ""; cause.value = ""; category.value = ""; impact.value = ""; evidence.value = "";
+    clear(rows); clearErrors(); clear(banner);
+    node.hidden = true;
+    form.onHide();
+    toast(t("Your text was discarded; nothing was recorded."));
+  });
+  review.addEventListener("click", async () => {
+    clearErrors();
+    const value = read();
+    const list = whyLines(value.whys);
+    const factors = value.factors.filter((x) => x.category || x.text.trim());
+    let first = null;
+    const fail = (key, text) => { if (setError(key, text) && !first) first = key; };
+    if (list.length < c.whys.min || list.length > c.whys.max) fail("whys", t("Give {min} to {max} whys, one per line.", { min: c.whys.min, max: c.whys.max }));
+    if (!value.root_cause.trim()) fail("root_cause", t("Write the root cause in one sentence."));
+    if (!value.root_category) fail("root_category", t("Choose the category of the root cause."));
+    if (factors.some((x) => !x.category || !x.text.trim())) fail("factors", t("Give each factor a category and a text, or remove it."));
+    if (first) { (first === "factors" ? rows.querySelector("select, input") || addKey : errors[first].control).focus(); return; }
+    review.disabled = true;
+    let handled = false;
+    const answer = await signSheet({ action: {
+      id: "investigate", label: t("Record the investigation"), legend: t("You record"), unsigned: true, reason: "optional", record: "capa.investigation",
+      signs: t("the investigation of {dev}", { dev: id }), button: t("RECORD THE INVESTIGATION"),
+      facts: [[t("Root cause"), value.root_cause.trim()], [t("Category"), rootWord(value.root_category)],
+        [t("Counted"), `${tn(list.length, "1 why", "{n} whys")} · ${tn(factors.length, "1 factor", "{n} factors")}`]],
+      onStale: () => { handled = true; save(); onStale(); },
+      onField: (key, said) => {           // aqt-capa's own error, at its field (else above the form)
+        handled = true;
+        if (!setError(key, said)) { put(clear(banner), h("p", { class: "result refused", role: "status", text: said })); review.focus(); return; }
+        (key === "factors" ? rows.querySelector("select, input") || addKey : errors[key].control).focus();
+      },
+    }, subject: { label: t("deviation {id}", { id }), summary: dev.title }, signers: d.signers, note: t(CAPA_NOTE),
+    submit: (a, values) => post(`/api/capa/${encodeURIComponent(id)}/investigate`, { ...values, version: d.version, whys: list,
+      factors: factors.map((x) => ({ category: x.category, text: x.text.trim() })), root_cause: value.root_cause.trim(), root_category: value.root_category,
+      impact: value.impact.trim(), evidence: value.evidence.split(/[\s,]+/).filter(Boolean) }) });
+    if (review.isConnected) review.disabled = false;
+    if (!answer) { if (!handled && review.isConnected) review.focus(); return; }
+    dropDraft(id);
+    onDone(answer.data, { label: t("Record the investigation"), consequence: t("The investigation is on record; the next step is a corrective action, or closing a noncritical deviation without one.") });
+  });
+  const form = {
+    node, onHide: () => {},
+    show() { node.hidden = false; if (!draftOf(id)) save(); whys.focus(); },
+  };
+  return form;
+}
+// Block 4 while the investigation waits: "Record the investigation" opens the form, "Copy for the agent" asks for a
+// draft in plain text. Read-only and without a signer the existing sentences stand in.
+function investigationOptions(d, { onDone, onStale, stale }) {
+  if (!S.mode || !S.mode.decisions) return readOnlyNotice(S.mode, t("Open AQT yourself to decide."));
+  if (!d.signers || !d.signers.length) return h("div", { class: "off" }, t("No signing identity is set up yet."), " ", link(t("Set up your identity"), "/welcome"));
+  const form = investigationForm(d, { onDone, onStale, stale });
+  const open = h("button", { class: "key wide", type: "button", "aria-expanded": String(!form.node.hidden), "aria-controls": form.node.id },
+    icon("pencil"), h("span", { class: "key-words", text: t("Record the investigation") }));
+  open.addEventListener("click", () => { form.show(); open.setAttribute("aria-expanded", "true"); });
+  form.onHide = () => { open.setAttribute("aria-expanded", "false"); open.focus(); };
+  const [copy] = agentRow(investigationPrompt(d));
+  return h("div", { class: "investigation" },
+    h("div", { class: "module" },
+      h("div", { class: "option" }, open,
+        h("p", { class: "conseq", text: t("Opens the form: the why chain, the root cause and its category, what contributed. You record it with your passphrase.") }),
+        h("p", { class: "rev" }, icon("lock", "s"), h("span", { text: t("Stays on record; a later revision is a new record beside it.") }))),
+      h("div", { class: "option" }, copy,
+        h("p", { class: "conseq", text: t("Copies a request for a draft in plain text. You check it against the evidence and type or paste it into the form.") }),
+        h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("Records nothing.") })))),
+    form.node);
+}
+// Close the deviation: without a corrective action (a noncritical one, the justification as the reason), or on an
+// effective action. Bound to the version shown, as on the command line.
+function closePanel(d, { noAction, onDone, onStale }) {
+  const dev = d.deviation;
+  return decisionPanel({ bare: true, signers: d.signers, onDone,
+    actions: [{ id: "close", label: noAction ? t("Close without a corrective action") : t("Close the deviation"), icon: "check", meaning: "closed", unsigned: true, onStale,
+      button: t("Close deviation"),
+      consequence: noAction ? t("Closes the deviation with your reason as the justification; no corrective action is planned.")
+        : t("Closes the deviation on the effective corrective action. AQT checks the effect again before it records the closure."),
+      reversible: ["lock", t("Final: a recurrence opens a new deviation.")] }],
+    subject: { label: t("deviation {id} as of record {record}", { id: dev.dev_id, record: d.version || "–" }) }, note: t(CAPA_NOTE),
+    submit: (x, values) => post(`/api/capa/${encodeURIComponent(dev.dev_id)}/close`, { ...values, version: d.version, no_action: !!noAction }) });
+}
+function approvalPanel(d, a, { onDone }) {
+  return decisionPanel({ bare: true, onDone,
+    actions: [{ id: "approve", label: t("Approve corrective action {id}", { id: a.action_id }), icon: "signature", meaning: "approved", button: t("Sign and approve action"),
+      consequence: t("Signs the implementation record (aqt-signoff, meaning approved). The effectiveness check starts with this approval."),
+      reversible: ["lock", t("Stays on record; a later change of the file needs a new implementation record.")] }],
+    signers: d.signers.filter((s) => s.id !== a.implementer),
+    noSigners: t("Only the person who implemented the action is registered; approval needs another person."),
+    subject: { label: t("implementation of {id} ({path})", { id: a.action_id, path: a.path }), hash: a.implemented_hash },
+    submit: (x, values) => post(`/api/capa/actions/${encodeURIComponent(a.action_id)}/approve`, { ...values, expected_hash: a.implemented_hash }) });
+}
+// The sentence, why it matters, block 4 and the terminal commands for the step that waits.
+function deviationStep(d, { onDone, onStale, stale, again }) {
+  const dev = d.deviation;
+  const current = (d.steps || []).find((s) => s.current);
+  const last = liveActions(d).slice(-1)[0];
+  const id = dev.dev_id;
+  const words = { dev: id, action: last ? last.action_id : "–" };
+  if (dev.state === "closed" || !current) {
+    return { sentence: t("The deviation {dev} is closed.", words), mark: "finished", legend: t("What to do"),
+      options: [todo([wideKey(t("Back to the deviations"), "chevron-right", () => go("/records/deviations")), t("Nothing waits: the deviation is closed.")])], commands: [] };
+  }
+  if (current.id === "investigation") {
+    return { sentence: t("The deviation {dev} waits for its investigation.", words), why: t("A deviation needs its investigation by the due date: why it happened, and what contributed."),
+      legend: t("Your options"), options: [investigationOptions(d, { onDone, onStale, stale })], prompt: investigationPrompt(d),
+      commands: [[t("Record the investigation in a terminal:"), `aqt capa investigate ${sq(id)} --why "…" --root-cause "…" --root-category …`]] };
+  }
+  if (current.id === "action" && current.state === "person") {
+    const prompt = actionPrompt(d);
+    return { sentence: d.can_close_without_action ? t("The investigation of {dev} is recorded: plan a corrective action, or close the deviation without one.", words)
+      : t("The investigation of {dev} is recorded: a corrective action is needed.", words),
+    why: t("A corrective action changes what the agent works by, such as a rule in its instructions, so that the deviation does not happen again."),
+    legend: t("Your options"), prompt,
+    options: [d.can_close_without_action ? closePanel(d, { noAction: true, onDone, onStale }) : null, todo(agentRow(prompt)),
+      h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Planning a corrective action yourself needs a terminal for now; the command is under Details.") }))],
+    commands: [[t("Plan a corrective action:"), `aqt capa action plan ${sq(id)} --kind corrective --target … --description "…"`],
+      d.can_close_without_action ? [t("Close without a corrective action:"), `aqt capa close ${sq(id)} --no-action --reason "…"`] : null] };
+  }
+  if (current.id === "action") {
+    const prompt = implementPrompt(last);
+    return { sentence: t("Corrective action {action} waits for the agent to make the change.", words), why: t("The agent changes the file and records the change; a person approves it after."),
+      legend: t("What to do"), prompt, options: [todo(agentRow(prompt), againRow(again))], commands: [[t("Record the change after editing the file:"), `aqt capa action implement ${sq(last.action_id)}`]] };
+  }
+  if (current.id === "approval") {
+    return { sentence: t("Corrective action {action} waits for your approval.", words), why: t("Another person than the one who made the change approves it; its effect is checked from then on."),
+      legend: t("Your options"), options: [approvalPanel(d, last, { onDone })], commands: [[t("Approve:"), `aqt capa action approve ${sq(last.action_id)} --reason "…"`]] };
+  }
+  if (current.id === "effect" && current.state === "person") {
+    const prompt = actionPrompt(d, true);
+    return { sentence: t("Corrective action {action} was not effective: a further action is needed.", words), why: t("The deviation came back after the change was approved."),
+      legend: t("What to do"), prompt, options: [todo(agentRow(prompt), againRow(again))],
+      commands: [[t("Plan a further corrective action:"), `aqt capa action plan ${sq(id)} --kind corrective --target … --description "…"`]] };
+  }
+  if (current.id === "effect") {
+    const reasons = last && last.effect ? msgList(last.effect.reasons, last.effect.reason_codes) : [];
+    return { sentence: t("The effectiveness check of {action} is running.", words), why: t("AQT watches the following sessions and days for a recurrence; nothing needs you meanwhile."),
+      legend: t("What to do"), options: [reasons.length ? h("p", { class: "rev" }, icon("clock", "s"), h("span", { text: reasons.join("; ") })) : null, todo(againRow(again))],
+      commands: [[t("Look at the effectiveness check:"), `aqt capa effectiveness ${sq(id)}`]] };
+  }
+  return { sentence: t("Corrective action {action} was effective: the deviation can be closed.", words), why: t("Closing ends the deviation; it stays on record."),
+    legend: t("Your options"), options: [closePanel(d, { noAction: false, onDone, onStale })], commands: [[t("Close the deviation:"), `aqt capa close ${sq(id)} --reason "…"`]] };
+}
+async function renderDeviation(main, { notice, stale } = {}) {
+  let id = "";
+  try { id = decodeURIComponent(location.pathname.slice("/records/deviations/".length)); } catch (e) { id = ""; }
+  if (!DEV_PART.test(id)) { clear(main); put(main, empty(t("Unknown deviation"), id)); return; }
+  const d = await api(`/api/capa/${encodeURIComponent(id)}`);
+  const dev = d.deviation;
+  const again = () => renderDeviation(main);
+  const onDone = async (data, chosen) => { await refresh().catch(() => null); if (location.pathname === deviationPath(id)) await renderDeviation(main, { notice: { data, chosen } }); };
+  const onStale = () => { toast(t("This changed while you were reading. The deviation is shown again.")); renderDeviation(main, { stale: true }); };
+  const step = deviationStep(d, { onDone, onStale, stale, again });
+  const sections = {};
+  const parts = [eventPart(d), d.investigation ? recordedInvestigation(d.investigation) : null, actionsPart(d)];
+  parts.forEach((x) => { if (x) sections[x.id] = x; });
+  const evidence = h("div", { class: "step-evidence" }, parts);
+  const pick = (step) => { const at = sections[{ investigation: "dev-investigation", closed: "dev-event" }[step] || "dev-actions"] || sections["dev-event"]; at.scrollIntoView({ block: "start", behavior: "smooth" }); };
+  const next = notice ? { ...notice, nextItem: dev.state === "closed" ? { label: t("Back to the deviations"), open: () => go("/records/deviations") }
+    : { label: t("Next step for {dev}", { dev: id }), open: () => renderDeviation(main) } } : null;
+  const f = caseAnatomy(main, null, {
+    kind: t("Deviation"), subject: `${id} · ${dev.title}`, notice: next, settled: dev.state === "closed", back: "/records/deviations",
+    mark: step.mark || ((d.steps.find((s) => s.current) || {}).state === "person" ? "blocked" : "working"),
+    sentence: step.sentence, why: notice ? null : step.why,
+    stand: stepMeter(d.steps, pick, devStepLabel, t("Steps of the deviation")),
+    evidence,
+    details: [step.prompt ? promptPart(step.prompt) : null, commandsPart(step.commands),
+      inspSection(t("Timeline"), d.timeline.map((x) => h("p", { class: "small" }, h("span", { class: "mono", text: fmtTime(x.time) }), ` ${x.type} ${x.action} · ${x.actor}`,
+        x.reason ? h("span", { class: "muted", text: ` · ${x.reason}` }) : null))),
+      linksPart([[t("Open in {view}", { view: t("Deviations") }), `/records/deviations?item=${encodeURIComponent(id)}`]])],
+  });
+  if (notice) return;
+  f.decide(step.legend, ...step.options);
+}
 
 // ---- Settings › Diagnostics: the checks of aqt status in everyday words, each problem with its one fix ----------
 // The checks of aqt status in everyday words (the explanation beside them is the tool's own sentence).
@@ -5374,6 +5714,7 @@ async function renderHelp(main) {
       h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Enter never decides. A decision needs your passphrase and the Sign key: a click, or Space after you moved to it with Tab.") }))),
     pageGroup(t("Words used here"), glossaryList()),
     pageGroup(t("In a terminal"), h("p", { class: "conseq", text: t("Everything the app does, the aqt command does too, for agents, scripts and anyone who likes the terminal. Both write to the same audit trail.") }),
+      h("p", { class: "conseq", text: t("A few rare tasks of a person still need the terminal: another signer or a new key, test mode and your own review settings, fully disconnecting a project, signing a file, Sensei and the outbound checkpoint, a review of a change by a person, opening or reclassifying a deviation by hand, planning a corrective action yourself, extending an effectiveness check, and qualifying a detector or an AI reviewer. A deviation's investigation is recorded here in the app.") }),
       pageDetails(commandSection(S.setup)))));
 }
 
