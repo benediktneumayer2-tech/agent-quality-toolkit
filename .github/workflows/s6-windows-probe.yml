@@ -1,0 +1,17 @@
+name: s6-windows-probe
+on:
+  push:
+    branches: [companion/s6-win]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+      - name: Count short programs, run Git Bash and sample a direct connection
+        shell: bash
+        run: PYTHONPATH=aqt-ui/src python aqt-ui/tests/windows_job_probe.py "$(cygpath -w "$BASH")"
