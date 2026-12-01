@@ -68,6 +68,18 @@ def refuse_direct(family, kind, address):
 
 refuse(lambda: (Path.home() / "outside-grant").write_text("outside"))
 refuse(lambda: (Path.home() / ".ssh" / "known_hosts").read_text())
+# Seatbelt decides by path, so a hard link from a writable folder is the classic way around a hidden file:
+# creating the link or reading through it must fail.
+link = Path.cwd() / "hidden-link"
+try:
+    os.link(Path.home() / ".ssh" / "known_hosts", link)
+except PermissionError as error:
+    assert error.errno in (errno.EPERM, errno.EACCES)
+else:
+    try:
+        refuse(lambda: link.read_text())
+    finally:
+        link.unlink()
 refuse(lambda: connect(socket.AF_INET, ("127.0.0.1", test["outside_port"])))
 recorder_port = int(os.environ["HTTPS_PROXY"].rsplit(":", 1)[1])
 proxies = {name: os.environ.pop(name) for name in list(os.environ) if name.lower().endswith("_proxy")}
