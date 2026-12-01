@@ -763,13 +763,13 @@ Object.assign(WORDS, {
   macWhat: "The session ran in a closed box. Shown: every connection that left the box, and every file that differs from the start in the folders the agent could write to. Programs are shown as AQT saw them running; one that ran only for an instant can be missing.",
   // with the watcher's measured gap (programs_sample): the same paragraph, its last sentence replaced by the programs line
   macWhatBox: "The session ran in a closed box. Shown: every connection that left the box, and every file that differs from the start in the folders the agent could write to.",
-  macPrograms: "Programs are sampled: every program that ran longer than {gap} s is shown. A shorter one is shown only if AQT happened to look while it ran, so quick commands are often missing. What a missed program changed or connected to is still shown.",
+  macPrograms: "Programs are sampled: every program that ran longer than {gap} s is shown. A shorter one is shown only if AQT happened to look while it ran, so most quick commands are missing. What a missed program changed or connected to is still shown.",
   macLooks: "AQT looked {n} times. The longest time between two looks was {gap} s.",
   macTree: "AQT found the session's programs by their parent process this time, so a program that detached itself can be missed and left running.",
-  macNoProgram: "no program seen; quick commands are often missed on this Mac",
+  macNoProgram: "no program seen; most quick commands are missed on this Mac",
   macNotShown: "Also not shown: exit codes of programs, and what macOS system services did at its request.",
   g_web_via_recorder_macos: "web connections through AQT's recorder. Everything else is closed, including SSH and servers on this Mac.",
-  how_programs_macos: "Programs: AQT looks again and again at the session's running programs from outside the box; quick commands are often missing.",
+  how_programs_macos: "Programs: AQT looks again and again at the session's running programs from outside the box; most quick commands are missing.",
   servicesTitle: "System services the box allowed",
   servicesNote: "Programs in the box could ask these macOS services for help. What a service did at their request is not shown.",
   exitUnknown: "exit code not available", exitsUnknown: "exit codes not available", someExitsUnknown: "{n} without an exit code",
@@ -815,7 +815,8 @@ export function gapSeconds(value) {
 export function programsSample(session) {
   const given = session && session.programs_sample;
   const gap = given && typeof given === "object" ? gapSeconds(given.max_gap_s) : null;
-  if (gap === null) return null;
+  // Fewer than two looks measure no gap yet: a running session must not promise "longer than 0 s".
+  if (gap === null || !(gap > 0) || (Number.isFinite(given.looks) && given.looks < 2)) return null;
   return { looks: Number.isFinite(given.looks) && given.looks >= 0 ? given.looks : null, gap };
 }
 

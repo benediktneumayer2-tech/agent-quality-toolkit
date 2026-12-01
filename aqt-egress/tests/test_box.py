@@ -355,13 +355,17 @@ import errno
 import sys
 import termios
 
-ioctl = ctypes.CDLL(None, use_errno=True).ioctl
-ioctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p]
+import platform
+
+libc = ctypes.CDLL(None, use_errno=True)
+# The raw system call, so no library wrapper can cut the request to 32 bits before seccomp sees it.
+SYS_IOCTL = {"x86_64": 16, "aarch64": 29}[platform.machine()]
+libc.syscall.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_ulong, ctypes.c_void_p]
 
 def refused(fd, request):
     # A null argument cannot supply terminal input. With an invalid fd, EPERM
     # proves seccomp intervened before the kernel could return EBADF.
-    result = ioctl(fd, request, None)
+    result = libc.syscall(SYS_IOCTL, fd, request, None)
     error = ctypes.get_errno()
     assert result == -1 and error == errno.EPERM, (fd, hex(request), result, errno.errorcode.get(error))
 

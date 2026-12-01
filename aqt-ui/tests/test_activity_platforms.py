@@ -24,13 +24,13 @@ pytestmark = pytest.mark.skipif(not NODE, reason="node is not installed")
 NOW = datetime(2026, 12, 1, 14, 30, tzinfo=timezone.utc)
 LEAD = "Observed by AQT, not reported by the agent."
 MAC_PROGRAMS = ("Programs are sampled: every program that ran longer than {gap} s is shown. A shorter one is shown only if AQT happened "
-                "to look while it ran, so quick commands are often missing. What a missed program changed or connected to is still shown.")
+                "to look while it ran, so most quick commands are missing. What a missed program changed or connected to is still shown.")
 MAC_BOX = ("The session ran in a closed box. Shown: every connection that left the box, and every file that differs from the start in "
            "the folders the agent could write to.")
 MAC_OLD = MAC_BOX + " Programs are shown as AQT saw them running; one that ran only for an instant can be missing."
 MAC_TREE = ("AQT found the session's programs by their parent process this time, so a program that detached itself can be missed and "
             "left running.")
-MAC_NO_PROGRAM = "no program seen; quick commands are often missed on this Mac"
+MAC_NO_PROGRAM = "no program seen; most quick commands are missed on this Mac"
 KEYCHAIN = "the macOS keychain, where Claude Code normally keeps its login"
 
 
@@ -258,6 +258,9 @@ def test_mac_programs_line_promises_only_what_the_longest_gap_allows():
     old = act("m.observedWords(input)", {k: v for k, v in mac.items() if k != "programs_sample"})
     assert (old["what"], old["programsLine"]) == (MAC_OLD, None)
     assert not any(isinstance(x, list) for x in old["how"])
+    # a session that has not looked twice yet promises no gap ("longer than 0 s")
+    for early in ({"looks": 0, "max_gap_s": 0.0}, {"looks": 1, "max_gap_s": 0.12}):
+        assert act("m.observedWords(input)", {**mac, "programs_sample": early})["programsLine"] is None
     # a source that is not as the Mac promises: the generic paragraph, and the programs line among the limits
     off = act("m.observedWords(input)", {**mac, "coverage": {**mac["coverage"], "connections": "off"}})
     assert off["programsLine"] is None and off["limits"] == [[MAC_PROGRAMS, {"gap": 0.14}], "Connections were not recorded."]
@@ -269,7 +272,7 @@ def test_mac_programs_line_promises_only_what_the_longest_gap_allows():
 def test_mac_details_say_how_often_aqt_looked():
     sessions, _ = fixture()
     how = act("m.observedWords(input).how", sessions["s-mac-kl56"])
-    assert how[0] == "Programs: AQT looks again and again at the session's running programs from outside the box; quick commands are often missing."
+    assert how[0] == "Programs: AQT looks again and again at the session's running programs from outside the box; most quick commands are missing."
     assert how[1] == ["AQT looked {n} times. The longest time between two looks was {gap} s.", {"n": 4380, "gap": 0.14}]
     no_count = act("m.observedWords(input).how", {**sessions["s-mac-kl56"], "programs_sample": {"max_gap_s": 0.2}})
     assert not any(isinstance(x, list) for x in no_count)
@@ -322,7 +325,7 @@ def test_the_mac_page_after_cp_e_in_both_languages(app_module):
     assert "Jedes Programm, das länger als 0,05 s lief, wird gezeigt." in de
     assert MAC_TREE in en and "diesmal über ihren Elternprozess gefunden" in de
     assert MAC_NO_PROGRAM in en and "AQT saw no program for this command." not in en
-    assert "kein Programm gesehen; schnelle Befehle werden auf diesem Mac oft verpasst" in de
+    assert "kein Programm gesehen; die meisten schnellen Befehle werden auf diesem Mac verpasst" in de
     assert "Claude Code's own settings and history" in en and KEYCHAIN in en and "its login stays" not in en
     assert "die eigenen Einstellungen und der Verlauf von Claude Code" in de
     assert "der macOS-Schlüsselbund, in dem Claude Code seine Anmeldung normalerweise aufbewahrt" in de
