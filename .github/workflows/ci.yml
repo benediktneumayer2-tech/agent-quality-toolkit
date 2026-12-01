@@ -1,35 +1,9 @@
 name: ci
-on: [push, pull_request, workflow_dispatch]
+on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  probe-macos-counter:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/improve/mac-counter'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15-intel]
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.3.3
-        with:
-          python-version: "3.12"
-          enable-cache: false
-      - name: Measure both counters outside and inside the Activity Seatbelt profile
-        run: |
-          scratch=$(mktemp -d)
-          trap 'rm -rf -- "$scratch"' EXIT
-          export HOME="$scratch" UV_CACHE_DIR="$scratch/cache"
-          uv venv --python 3.12 "$scratch/venv"
-          uv pip install --python "$scratch/venv/bin/python" --only-binary=:all: 'cryptography>=41'
-          PYTHONPATH="$PWD/aqt-spec/src:$PWD/aqt-egress/src" \
-            "$scratch/venv/bin/python" -B scripts/probe_macos_counters.py
   test:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -70,7 +44,6 @@ jobs:
       - name: All package suites and the integration demo (aqt-egress on Python 3.12+ only; its observed sessions fail here instead of skipping)
         run: scripts/test_all.sh
   test-macos:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7.0.1
@@ -87,7 +60,6 @@ jobs:
           path: ${{ runner.temp }}/s6-session-mac.jsonl
           if-no-files-found: error
   test-windows:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: windows-latest
     env:
       PYTHONUTF8: "1"
@@ -111,7 +83,6 @@ jobs:
           path: ${{ runner.temp }}/s6-session-win.jsonl
           if-no-files-found: error
   clean-install:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -121,7 +92,6 @@ jobs:
       - name: Built wheels in a fresh venv outside the checkout, the tools and the demo
         run: scripts/clean_install_check.sh
   packaging:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -131,7 +101,6 @@ jobs:
       - name: As the release build, in a throw-away copy - one version, README links for PyPI, build, twine check
         run: scripts/build_dist.sh "$RUNNER_TEMP/dist"
   pip-audit:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
