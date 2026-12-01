@@ -54,6 +54,33 @@ class UiConfig:
     projects: list[Path] = field(default_factory=list)
 
 
+def remove_project(path: Path, folder) -> list[str]:
+    """Disconnect a folder: remove its entries from ``[changes] projects`` of ui.toml (comments and other keys stay).
+    Nothing in the folder changes. Returns the entries removed."""
+    import tomlkit
+    try:
+        target = Path(str(folder)).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return []
+    doc = tomlkit.parse(path.read_text(encoding="utf-8"))
+    changes = doc.get("changes")
+    projects = changes.get("projects") if changes is not None and hasattr(changes, "get") else None
+    if projects is None or not hasattr(projects, "__iter__"):
+        return []
+
+    def same(item) -> bool:
+        try:
+            return Path(str(item)).expanduser().resolve() == target
+        except (OSError, RuntimeError, ValueError):
+            return False
+    removed = [str(item) for item in projects if same(item)]
+    if removed:
+        for index in reversed([i for i, item in enumerate(projects) if same(item)]):
+            del projects[index]
+        replace_text(path, doc.as_string())
+    return removed
+
+
 def load_config(path: str | os.PathLike | None = None) -> UiConfig:
     path = path or os.environ.get("AQT_UI_CONFIG")
     candidate = Path(path).expanduser() if path else config_home() / "ui.toml"

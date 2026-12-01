@@ -1,0 +1,105 @@
+"""The keys of the rare pages that replace a terminal: disconnect a project, switch test mode off, use the built-in
+review values; and the log check of a past session (its log against the hash AQT wrote to the audit trail). Each
+change is refused in read-only mode and from an agent, and the settings changes go on record."""
+
+import sys
+
+import pytest
+from conftest import SIGNER, trail_records
+
+from aqt_ui.guard import Mode
+
+AGENT = ["python3", "claude", "systemd"]
+
+
+def refusing_clients(ui_factory):
+    for client in (ui_factory(mode=Mode(False, "started with --read-only", explicit=True)), ui_factory(peer=AGENT)):
+        client.login()
+        yield client
+
+
+def test_disconnect_a_project_keeps_the_rest_of_ui_toml(env, ui_factory):
+    one, two = env / "one", env / "two"
+    one.mkdir()
+    toml = env / "config/aqt/ui.toml"
+    toml.parent.mkdir(parents=True)
+    toml.write_text(f'# my settings\nreview_due_days = 9\n[changes]\nprojects = ["{one}", "{two}"]   # two is gone\n')
+    for client in refusing_clients(ui_factory):
+        assert client.post("/api/projects/disconnect", {"project": str(one)})[0] == 403
+    client = ui_factory()
+    client.login()
+    assert client.post("/api/projects/disconnect", {"project": str(env / "never")})[0] == 400
+    status, data, _ = client.post("/api/projects/disconnect", {"project": str(one)})
+    assert status == 200 and data["ok"] and data["removed"] == [str(one)], data
+    text = toml.read_text()
+    assert "# my settings" in text and "review_due_days = 9" in text and str(two) in text and str(one) not in text
+    assert client.get("/api/session")[1]["projects"] == [str(two)]
+    status, data, _ = client.post("/api/projects/disconnect", {"project": str(two)})      # a folder that is gone
+    assert status == 200 and data["ok"]
+    assert str(two) not in toml.read_text() and one.is_dir()
+
+
+def test_switch_test_mode_off_on_record(trail, signer, ui_factory, env):
+    toml = env / "config/aqt/trail.toml"
+    toml.parent.mkdir(parents=True, exist_ok=True)
+    toml.write_text('# the time stamps\n[anchor]\ntsa_url = "test:"\ntest_tsa = true\n')
+    client = ui_factory()
+    client.login()
+    assert "test_mode" in {n["code"] for n in client.get("/api/overview")[1]["needs"]}
+    for refusing in refusing_clients(ui_factory):
+        assert refusing.post("/api/settings/test-mode", {"on": False})[0] == 403
+    assert client.post("/api/settings/test-mode", {"on": True})[0] == 400
+    status, data, _ = client.post("/api/settings/test-mode", {"on": False})
+    assert status == 200 and data["ok"] and data["changed"], data
+    text = toml.read_text()
+    assert "test_tsa" not in text and 'tsa_url = "test:"' in text and "# the time stamps" in text
+    record = next(r for r in trail_records(trail) if r["id"] == data["record_id"])
+    assert record["type"] == "ui.test_mode.off" and record["actor"]["id"] == SIGNER and record["actor"]["kind"] == "human"
+    assert record["before"] == {"test_tsa": True}
+    assert "test_mode" not in {n["code"] for n in client.get("/api/overview")[1]["needs"]}
+    assert client.post("/api/settings/test-mode", {"on": False})[1] == {"ok": True, "changed": False}
+
+
+def test_use_the_built_in_review_values_on_record(trail, signer, ui_factory, env):
+    toml = env / "config/aqt/trail.toml"
+    toml.parent.mkdir(parents=True, exist_ok=True)
+    toml.write_text("[review]\nrepeated_failures = 100000\n# kept\n")
+    client = ui_factory()
+    client.login()
+    differs = client.get("/api/trail/status")[1]["status"]["review_profile"]["differs_from_builtin"]
+    for refusing in refusing_clients(ui_factory):
+        assert refusing.post("/api/trail/review-params/reset", {"params": differs})[0] == 403
+    stale = {key: {**value, "value": 5} for key, value in differs.items()}
+    assert client.post("/api/trail/review-params/reset", {"params": stale})[0] == 409
+    status, data, _ = client.post("/api/trail/review-params/reset", {"params": differs})
+    assert status == 200 and data["ok"] and data["reset"] == ["repeated_failures"], data
+    assert "repeated_failures" not in toml.read_text() and "# kept" in toml.read_text()
+    record = next(r for r in trail_records(trail) if r["id"] == data["record_id"])
+    assert record["type"] == "ui.review_params.reset" and record["actor"]["id"] == SIGNER
+    assert record["before"] == {"repeated_failures": 100000} and record["after"] == {"repeated_failures": 3}
+    assert "review_params" not in {n["code"] for n in client.get("/api/overview")[1]["needs"]}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="observed sessions are recorded on Linux")
+def test_the_log_check_compares_the_session_log_with_the_trail(trail, ui_factory):
+    from aqt_ui.activity import SessionLog, new_session
+    sid, directory = new_session()
+    log = SessionLog(directory)
+    session = {"id": sid, "project": "/nowhere", "harness": "claude", "started": "2026-12-01T10:00:00+00:00",
+               "ended": None, "state": "running", "observed": "full", "coverage": {}, "grants": [], "notes": [],
+               "counts": {}, "log_hash": None, "end_reason": None}
+    client = ui_factory()
+    client.login()
+    with log.claim():
+        log.save(session)
+        log.start(session)
+        log.emit("program", argv=["ls"], exit=0)
+        assert client.get(f"/api/sessions/{sid}/check")[1]["state"] == "running"
+        log.finish("ended", "harness_exited", "2026-12-01T10:01:00+00:00", {"programs": "all", "connections": "all", "files": "all"})
+    status, check, _ = client.get(f"/api/sessions/{sid}/check")
+    assert status == 200 and check["state"] == "match" and check["recorded_hash"] == check["log_hash"], check
+    assert check["recorded_action"] == "ended" and check["record"]
+    with open(directory / "events.jsonl", "ab") as journal:      # the log changed after AQT recorded it
+        journal.write(b'{"seq": 99, "source": "program", "argv": ["added later"]}\n')
+    assert client.get(f"/api/sessions/{sid}/check")[1]["state"] == "differs"
+    assert client.get("/api/sessions/s-nothing-here/check")[0] == 404

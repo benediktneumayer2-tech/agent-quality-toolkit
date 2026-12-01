@@ -480,6 +480,35 @@ class Sessions:
                 return outside
         raise ActivityProblem("activity_missing", 404)
 
+    def check(self, session: str) -> dict:
+        """The log check: the session log's hash now against the one AQT wrote to the audit trail. ``state`` is
+        ``match``, ``differs`` (the log changed after it was recorded), ``running`` (the end is recorded when it
+        ends), ``not_recorded`` (no record of its end in the trail yet, e.g. still waiting in the spool) or
+        ``no_log`` (a session started outside AQT has only the agent's own records)."""
+        log = self.get(session)
+        if isinstance(log, OutsideSession):
+            return {"id": session, "state": "no_log"}
+        meta = log.metadata()
+        _, digest = log.read()
+        found = None
+        if self.trail is not None:
+            index = self.trail.index
+            for row in reversed(index.refresh()):
+                if row["type"] == "activity.session" and (row["subject"] or {}).get("ref") == meta["id"]:
+                    found = index.full(row)
+                    break
+        out = {"id": meta["id"], "log_hash": digest}
+        if found is not None:
+            out.update(record=found.get("id"), recorded_at=found.get("time"), recorded_action=found.get("action"),
+                       recorded_hash=(found.get("subject") or {}).get("sha256") or (found.get("data") or {}).get("log_hash"))
+        if meta["state"] == "running":
+            out["state"] = "running"
+        elif found is None or found.get("action") != "ended":
+            out["state"] = "not_recorded"
+        else:
+            out["state"] = "match" if out["recorded_hash"] == digest else "differs"
+        return out
+
     def page(self, session: str, query: dict) -> dict:
         log = self.get(session)
         if isinstance(log, SessionLog) and log.metadata().get("observed") == "none":

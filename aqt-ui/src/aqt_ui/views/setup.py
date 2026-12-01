@@ -435,4 +435,4 @@ def projects(paths) -> dict:
         rows = [_project_row(checks, check, checks.run_check(ctx, check)) for check in project.PROJECT_CHECKS]
         out.append({**entry, "root": str(ctx.root), "git": ctx.git, "checks": rows,
                     "verdict": checks.verdict([checks.Result(row["result"], "") for row in rows])})
-    return {"projects": out, "config": str(project.ui_config_path()), "can_disconnect": False}
+    return {"projects": out, "config": str(project.ui_config_path()), "can_disconnect": True}

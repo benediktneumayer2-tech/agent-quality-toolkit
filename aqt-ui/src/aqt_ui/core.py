@@ -249,6 +249,8 @@ class Core:
                 return Response(200, self.activity.view(parts[1]))
             if parts[2] == "events":
                 return Response(200, self.activity.page(parts[1], query))
+            if parts[2] == "check":
+                return Response(200, self.activity.check(parts[1]))
         if route == ("POST", "sessions"):
             def start(body):
                 self.reload_config()
@@ -318,6 +320,9 @@ class Core:
             return self._setup_step(req, lambda body: self.trail.anchor_now())
         if route == ("POST", "trail", "review-params", "keep"):
             return self._setup_step(req, lambda body: self.trail.accept_review_params(
+                body.get("params") if isinstance(body.get("params"), dict) else {}))
+        if route == ("POST", "trail", "review-params", "reset"):
+            return self._setup_step(req, lambda body: self.trail.reset_review_params(
                 body.get("params") if isinstance(body.get("params"), dict) else {}))
         if len(route) == 5 and route[:3] == ("POST", "changes", "actions") and route[4] in ("approve", "reject"):
             return self._decide(req, lambda body, check: self.changes.decide_action(
@@ -459,6 +464,14 @@ class Core:
                     self.changes.forget(Path(body["project"]).expanduser().resolve())
                 return result
             return self._setup_step(req, git_init)
+        if route == ("POST", "projects", "disconnect"):
+            return self._setup_step(req, self._disconnect)
+        if route == ("POST", "settings", "test-mode"):
+            def test_mode(body):
+                if body.get("on") is not False:
+                    raise UsageProblem(Text("ui.settings.test_mode_on", "Test mode can only be switched off here."))
+                return self.trail.end_test_mode()
+            return self._setup_step(req, test_mode)
         if route == ("GET", "settings", "timestamp"):
             return Response(200, self.trail.timestamp())
         if route == ("POST", "settings", "timestamp"):
@@ -473,6 +486,23 @@ class Core:
         if route == ("POST", "settings", "autostart", "authorize"):
             return self._setup_step(req, _authorize_autostart)
         return problem(404, "not found")
+
+    def _disconnect(self, body: dict) -> dict:
+        """Stop listing a connected folder (POST /api/projects/disconnect {project}). Its hooks, rules and records
+        stay; connecting it again lists it again."""
+        from .config import remove_project
+        self.reload_config()
+        folder = body.get("project")
+        try:
+            target = Path(str(folder)).expanduser().resolve() if isinstance(folder, str) and folder else None
+            listed = target is not None and target in {Path(p).expanduser().resolve() for p in self.config.projects}
+        except (OSError, RuntimeError, ValueError):
+            listed = False
+        if not listed or self.config.path is None:
+            raise UsageProblem(Text("ui.project.choose_connected", "Choose a connected project folder."))
+        removed = remove_project(self.config.path, target)
+        self.reload_config()
+        return {"ok": bool(removed), "root": str(target), "removed": removed}
 
     def _practice_progress(self) -> tuple[str | None, bool]:
         return self.quarantine().practice_progress()

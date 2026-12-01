@@ -546,6 +546,85 @@ class TrailView:
         return {"ok": True, "kept": sorted(differs), "record_id": stored.get("id"), "time": stored.get("time"),
                 "spooled": bool(getattr(sink, "last_spooled", False))}
 
+    def _edit_toml(self, section: str, keys) -> list[str]:
+        """Remove ``keys`` from ``[section]`` of trail.toml (comments and the rest stay); returns the keys removed."""
+        import tomlkit
+        path = self._toml_path().resolve()
+        doc = tomlkit.parse(path.read_text(encoding="utf-8"))
+        table = doc.get(section)
+        removed = [key for key in keys if isinstance(table, MutableMapping) and key in table]
+        for key in removed:
+            del table[key]
+        if removed:
+            replace_text(path, doc.as_string())
+        return removed
+
+    @staticmethod
+    def _desk_person() -> dict:
+        person = _person()
+        if person is None:
+            raise UsageProblem(Text("ui.settings.identity_first",
+                                    "Set up your signing identity first: this change is recorded under your ID."))
+        return person
+
+    def _settings_record(self, kind: str, action: str, person: dict, *, reason: str, before: dict, after: dict,
+                         data: dict) -> dict:
+        """A changed trail.toml setting on record, under the person at this desk (as ``ui.review_params.kept``)."""
+        from aqt_evidence import content_hash, new_record, open_sink, subject
+        record = new_record(kind, person, action, subject=subject("file", str(self._toml_path()), sha256=content_hash(after)),
+                            reason=reason, before=before, after=after, data=data)
+        sink = open_sink()
+        stored = sink.append(record)
+        return {"record_id": stored.get("id"), "time": stored.get("time"),
+                "spooled": bool(getattr(sink, "last_spooled", False))}
+
+    def _toml_failed(self, error: Exception) -> dict:
+        explanation = Text("ui.settings.save_failed", "AQT could not change the setting. Open Details.")
+        return {"ok": False, "message": explanation, **coded_fields("message", explanation), "details": type(error).__name__}
+
+    def end_test_mode(self) -> dict:
+        """Switch test mode off from the page: remove ``test_tsa`` from ``[anchor]`` of trail.toml, on record
+        (``ui.test_mode.off``). Switching it on stays a deliberate edit of trail.toml."""
+        from tomlkit.exceptions import TOMLKitError
+        if not self.test_mode():
+            return {"ok": True, "changed": False}
+        person = self._desk_person()
+        with TIMESTAMP_LOCK:
+            try:
+                self._edit_toml("anchor", ["test_tsa"])
+            except (OSError, ValueError, TOMLKitError) as error:
+                return self._toml_failed(error)
+        self.fresh_config()
+        self.index.invalidate()                  # TEST ONLY anchors no longer count: read the anchors again
+        stored = self._settings_record("ui.test_mode.off", "off", person, reason="switched test mode off in AQT",
+                                       before={"test_tsa": True}, after={"test_tsa": None}, data={"section": "anchor"})
+        return {"ok": True, "changed": True, **stored}
+
+    def reset_review_params(self, shown: dict) -> dict:
+        """Use the built-in review parameters: remove the values of ``[review]`` in trail.toml that differ from them
+        (as shown to the person), on record (``ui.review_params.reset``). Test mode has its own switch."""
+        from tomlkit.exceptions import TOMLKitError
+        differs = {key: value for key, value in self.review_profile()["differs_from_builtin"].items() if key != "test_tsa"}
+        shown = {key: value for key, value in (shown if isinstance(shown, dict) else {}).items() if key != "test_tsa"}
+        if not differs:
+            return {"ok": True, "reset": []}
+        if self._params_digest(shown) != self._params_digest(differs):
+            raise Stale("trail.toml changed since the page showed it; look at the parameters again")
+        person = self._desk_person()
+        with TIMESTAMP_LOCK:
+            try:
+                self._edit_toml("review", sorted(differs))
+            except (OSError, ValueError, TOMLKitError) as error:
+                return self._toml_failed(error)
+        self.fresh_config()
+        stored = self._settings_record(
+            "ui.review_params.reset", "reset", person,
+            reason="returned the review parameters of trail.toml to the built-in ones",
+            before={key: value["value"] for key, value in sorted(differs.items())},
+            after={key: value["builtin"] for key, value in sorted(differs.items())},
+            data={"digest": self._params_digest(differs), "params": differs})
+        return {"ok": True, "reset": sorted(differs), **stored}
+
     def test_mode(self) -> bool:
         """``[anchor] test_tsa = true``: TEST ONLY anchors count, here and in reviews (as in aqt-trail)."""
         return self.config.section("anchor").get("test_tsa") is True
