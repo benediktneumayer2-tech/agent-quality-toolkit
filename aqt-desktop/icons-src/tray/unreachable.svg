@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+<!-- AQT tray icon, state "unreachable". The selected machine cannot be reached: the empty key, slashed corner to corner.
+     Drawn on a 16 px grid. Its colour style is swapped for a black one to make the macOS template;
+     regenerate the PNGs with `npm run icons` in aqt-desktop. -->
+<style>.cap{fill:#efede8;stroke:#24231f}.cap-fault{fill:#efede8;stroke:#e0301e}.ink{fill:none;stroke:#24231f}.led-off,.calm{fill:#7d786f}.led-on{fill:#ff5a1f;stroke:#b0380b}.fault{fill:#e0301e}</style>
+<mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+<rect width="16" height="16" fill="#fff"/>
+<path d="M1.5 3.5L12.5 14.5" stroke="#000" stroke-width="3" stroke-linecap="round"/>
+</mask>
+<rect class="cap" x=".5" y="2.5" width="13" height="13" rx="3" mask="url(#cut)"/>
+<path class="ink" d="M1 3L13 15" stroke-width="1.25" stroke-linecap="round"/>
+</svg>

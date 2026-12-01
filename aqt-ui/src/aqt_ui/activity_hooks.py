@@ -1,0 +1,214 @@
+"""Allow the box's AQT hooks to use the launcher-side recorder and quarantine."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import os
+import shlex
+import socket
+import sys
+import sysconfig
+from pathlib import Path
+
+from aqt_evidence import new_id, open_sink, platform
+from aqt_evidence.sink import SinkError
+
+BOX_DIR = Path("/run/aqt-activity")
+PORT_FILE = BOX_DIR / "hook-port"
+HOOK_BIN = BOX_DIR / "bin"
+MAX_REQUEST = 16 * 1024 * 1024
+UNAVAILABLE = "AQT could not run the hook. AQT konnte den Hook nicht ausführen."
+
+
+def bind_commands(mounts, directory: Path) -> Path | None:
+    try:
+        from aqt_cli.checks import NAMES, bundled_hook_launcher
+    except ImportError:  # standalone aqt-ui, without the toolkit CLI
+        return None
+    from aqt_trail.config import load_config
+
+    def bind(source: Path, target: Path) -> None:
+        mounts.add(source.resolve(), target, "read", "aqt_parts")
+
+    # The CLI, including the change hook, runs inside the box. Bind its
+    # runtime read-only even when the connected project contains its sources.
+    if getattr(sys, "frozen", False):
+        runtime = BOX_DIR / "runtime"
+        bind(Path(sys.executable).parent, runtime)
+        python = [str(runtime / "aqt")]
+        cli = python
+    else:
+        prefix = Path(sys.base_prefix)
+        if not prefix.is_relative_to("/usr"):
+            bind(prefix, prefix)
+        packages = BOX_DIR / "packages"
+        dependencies = BOX_DIR / "dependencies"
+        bind(Path(sysconfig.get_path("purelib")), dependencies)
+        for name in ("aqt_cli", "aqt_evidence", "aqt_trail", "aqt_change", "aqt_ui"):
+            if spec := importlib.util.find_spec(name):
+                bind(Path(spec.origin).parent, packages / name)
+        python = ["env", f"PYTHONPATH={packages}:{dependencies}", "PYTHONDONTWRITEBYTECODE=1",
+                  str(Path(sys.executable).resolve())]
+        cli = [*python, "-m", "aqt_cli.cli"]
+
+    env = []
+    trail = load_config()
+    if trail.trail_path.is_file():
+        view = BOX_DIR / "trail"
+        bind(trail.trail_path, view / "trail.jsonl")
+        for key in (trail.state / "keys").glob("*.pub"):
+            bind(key, view / "keys" / key.name)
+        env.append(f"AQT_EVIDENCE={view / 'trail.jsonl'}")
+    change_config = Path(os.environ.get("AQT_CHANGE_CONFIG") or platform.config_dir() / "change.toml")
+    if change_config.is_file():
+        target = BOX_DIR / "change.toml"
+        bind(change_config, target)
+        env.append(f"AQT_CHANGE_CONFIG={target}")
+
+    port = directory / "hook-port"
+    port.touch(mode=0o600)
+    bind(port, PORT_FILE)
+    shim = directory / "hook-command"
+    write_shim(shim, python, cli, env)
+    for name in (*NAMES, "aqt-trail", "aqt-quarantine", "aqt-change"):
+        bind(shim, HOOK_BIN / name)
+    if stable := bundled_hook_launcher():
+        # Existing project hooks can use an absolute launcher (including an
+        # AppImage symlink). Cover the link target without modifying ~/.local/bin.
+        bind(shim, stable.resolve())
+    return port
+
+
+def write_shim(shim: Path, python: list[str], cli: list[str], env=(), *, standalone: bool = False) -> None:
+    fallback = ('tool="$1"; shift; exec ' + shlex.join(python) + ' -m "aqt_${tool}.cli" "$@"\n'
+                if standalone else f'exec {shlex.join(["env", *env, *cli])} "$@"\n')
+    shim.write_text(
+        '#!/bin/sh\ncase "${0##*/}" in\n'
+        '  aqt-trail) set -- trail "$@" ;;\n'
+        '  aqt-quarantine) set -- quarantine "$@" ;;\n'
+        '  aqt-change) set -- change "$@" ;;\n'
+        'esac\ncase "$*" in\n'
+        '  "trail hook claude-code"|"quarantine hook claude-code"|quarantine\\ released\\ *)\n'
+        f'    exec {shlex.join([*python, "-m", "aqt_ui.activity_hooks"])} "$@" ;;\n'
+        'esac\n'
+        + fallback, encoding="utf-8")
+    shim.chmod(0o700)
+
+
+def hook_input(request: dict, session: str) -> dict:
+    from aqt_trail.importers import HOOK_ACTIONS
+
+    event = json.loads(request["input"])
+    if (not isinstance(event, dict) or {"op", "record", "type", "action", "actor", "chain"} & event.keys()
+            or event.get("hook_event_name") not in (*HOOK_ACTIONS, "PostToolUseFailure")):
+        raise ValueError("expected a Claude Code hook")
+    if request["argv"][0] == "quarantine" and event["hook_event_name"] not in ("UserPromptSubmit", "PostToolUse"):
+        raise ValueError("unknown quarantine hook")
+    event["session_id"] = session
+    return event
+
+
+def record_hook(event: dict, session: str) -> None:
+    from aqt_trail.importers import claude_hook, to_records
+
+    imported = claude_hook(json.dumps(event).encode(), excerpt_chars=0)
+    records, _ = to_records(imported)
+    for record in records:
+        record["id"] = new_id()
+        record["data"]["reported_from"] = {"kind": "inside_session", "session": session}
+        open_sink().append(record)
+
+
+async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None, allow_peer=None) -> asyncio.Server:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        result = {"exit": 2, "stdout": "", "stderr": UNAVAILABLE}
+        try:
+            if allow_peer is not None and not allow_peer(writer.get_extra_info("socket")):
+                return
+            request = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            if not isinstance(request, dict) or request.keys() != {"argv", "input"}:
+                raise ValueError("expected a hook request")
+            argv = request["argv"]
+            if argv == ["trail", "hook", "claude-code"]:
+                event = hook_input(request, directory.name)
+                await asyncio.to_thread(record_hook, event, directory.name)
+                if on_hook is not None:
+                    on_hook(event)
+                result = {"exit": 0, "stdout": "", "stderr": ""}
+                return
+            if argv == ["quarantine", "hook", "claude-code"]:
+                event = hook_input(request, directory.name)
+                data = json.dumps(event).encode()
+            elif isinstance(argv, list) and argv[:2] == ["quarantine", "released"] and len(argv) == 3:
+                from aqt_quarantine.store import CASE_RE
+                if not isinstance(argv[2], str) or not CASE_RE.fullmatch(argv[2]):
+                    raise ValueError("invalid case")
+                data = b""
+            else:
+                raise ValueError("unknown hook")
+            # Only these adapters run outside. The box has no access to the
+            # recorder socket, signing keys, or unreleased page files.
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "aqt_quarantine.cli", *argv[1:], cwd=directory,
+                env=dict(os.environ, AQT_AGENT_SESSION=directory.name, AQT_SESSION_ID=directory.name),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                stdout, stderr = await asyncio.wait_for(process.communicate(data), 20)
+                result = {"exit": process.returncode, "stdout": stdout.decode("utf-8", "replace"),
+                          "stderr": stderr.decode("utf-8", "replace")}
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+        except (OSError, SinkError, AttributeError, KeyError, TypeError, ValueError):
+            pass
+        finally:
+            try:
+                writer.write(json.dumps(result).encode() + b"\n")
+                await writer.drain()
+            except OSError:
+                pass
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    server = asyncio.start_unix_server if platform.IS_MACOS and listener.family == socket.AF_UNIX else asyncio.start_server
+    return await server(handle, sock=listener, limit=MAX_REQUEST)
+
+
+def main() -> int:
+    try:
+        argv = sys.argv[1:]
+        data = sys.stdin.buffer.read(MAX_REQUEST).decode("utf-8") if argv[1:2] == ["hook"] else ""
+        request = json.dumps({"argv": argv, "input": data}, ensure_ascii=False).encode()
+        if len(request) >= MAX_REQUEST:
+            raise ValueError("hook input is too large")
+        with connect_relay() as sock:
+            sock.sendall(request + b"\n")
+            with sock.makefile("rb") as reply:
+                result = json.loads(reply.readline(MAX_REQUEST))
+        print(result["stdout"], end="")
+        print(result["stderr"], end="", file=sys.stderr)
+        return result["exit"]
+    except (OSError, ValueError, KeyError):
+        print(UNAVAILABLE, file=sys.stderr)
+        return 2
+
+
+def connect_relay() -> socket.socket:
+    if hook_socket := os.environ.get("AQT_ACTIVITY_HOOK_SOCKET"):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(25)
+            sock.connect(hook_socket)
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+    return socket.create_connection(("127.0.0.1", int(PORT_FILE.read_text())), timeout=25)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

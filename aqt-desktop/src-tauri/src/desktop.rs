@@ -1,42 +1,22 @@
-//! The app in the operating system: the tray (menu-bar) icon with the number of open cases, one notification
-//! per new case, `aqt://` links, the app's own settings (keep running in the tray, start at login) and the
-//! `aqt` command of the AppImage and of the macOS app. Links and notifications only open a view; they never
-//! decide anything.
+//! Desktop window routing, app preferences, and the installed app's command and deep links.
+//! Links open a view for the person to review.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewWindow, Wry};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
+
+use crate::{core::RequestError, machines::Machines, notify, tray, window};
 
 #[cfg(not(target_os = "macos"))]
 pub const SCHEME: &str = "aqt"; // macOS: the app bundle declares the scheme
+#[cfg(unix)]
 pub const COMMAND_NAMES: [&str; 2] = ["aqt", "aqt-toolkit"]; // the toolkit's command and its second name
-const TRAY: &str = "main";
-const SUMMARY_FROM: usize = 4; // this many new cases at once: one notification for all of them
-
-static COUNT: AtomicU64 = AtomicU64::new(0); // the last count, for a tray made after the first queue event
 static PAGE_READY: AtomicBool = AtomicBool::new(false);
 static PENDING: Mutex<Option<String>> = Mutex::new(None); // a view to open once the page has loaded
-static QUEUE_SEQ: AtomicU64 = AtomicU64::new(0);
-static UNANNOUNCED: Mutex<Option<HashMap<u64, Vec<Value>>>> = Mutex::new(None); // new cases waiting for words
-const WORDS_WAIT: Duration = Duration::from_secs(3); // how long the page may take to word the notifications
-
-/// The tray menu's entries, kept to update their text: the count, and the page's language.
-struct TrayItems {
-    open: MenuItem<Wry>,
-    needs: MenuItem<Wry>,
-    quit: MenuItem<Wry>,
-}
-
-/// The tray menu's words: Open, Needs you ({n}), Quit; English until the page gives its own.
-static MENU_WORDS: Mutex<Option<[String; 3]>> = Mutex::new(None);
 
 // -- views ------------------------------------------------------------------------------------------------
 
@@ -75,10 +55,37 @@ pub fn open_link(app: &AppHandle, link: &str) {
 
 /// Bring the window to the front.
 pub fn show(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    notify::clear_activation();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window("main") {
+            #[cfg(target_os = "linux")]
+            let _ = window.set_focusable(true);
+            let _ = window.show();
+            let _ = window.unminimize();
+            window::finish_mode_switch(&window);
+            let _ = window.set_focus();
+        }
+    });
+}
+
+pub fn toggle_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
+            hide_or_minimize(&window);
+        } else {
+            show(app);
+        }
+    }
+}
+
+pub fn hide_or_minimize(window: &WebviewWindow) {
+    window::save_geometry(window);
+    if tray::has_tray() {
+        let _ = window.hide();
+    } else {
+        let _ = window.minimize();
     }
 }
 
@@ -112,220 +119,20 @@ fn route(window: &WebviewWindow, path: &str) {
     }
 }
 
-// -- tray -------------------------------------------------------------------------------------------------
-
-/// Whether the desktop can show a tray icon now: always on macOS and Windows; on Linux only while a
-/// StatusNotifierWatcher runs on the session bus (KDE, Xfce, GNOME with the AppIndicator extension, ...).
-/// Without one the icon would show nowhere, so the app must not keep running without its window.
-#[cfg(target_os = "linux")]
-pub fn tray_host() -> bool {
-    let Ok(bus) = zbus::blocking::Connection::session() else { return false };
-    let Ok(dbus) = zbus::blocking::fdo::DBusProxy::new(&bus) else { return false };
-    let Ok(name) = zbus::names::BusName::try_from("org.kde.StatusNotifierWatcher") else { return false };
-    dbus.name_has_owner(name).unwrap_or(false)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn tray_host() -> bool {
-    true
-}
-
-/// `tray_host`, waiting up to `seconds` for it (at login the panel may start after the app).
-pub fn wait_for_tray_host(seconds: u64) -> bool {
-    for _ in 0..seconds * 2 {
-        if tray_host() {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    tray_host()
-}
-
-/// The tray icon and its menu: Open, Needs you (n), Quit. A left click opens the window where the system
-/// reports clicks (Windows, macOS); on Linux the menu is the only way.
-pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
-    let needs = MenuItem::with_id(app, "needs", "Needs you", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &needs, &PredefinedMenuItem::separator(app)?, &quit])?;
-    let mut tray = TrayIconBuilder::with_id(TRAY)
-        .menu(&menu)
-        .tooltip("Agent Quality Toolkit")
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => show(app),
-            "needs" => open_view(app, "/", "tray"),
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                show(tray.app_handle());
-            }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
-    app.manage(TrayItems { open, needs, quit });
-    set_menu_words(app, None);
-    Ok(())
-}
-
-/// Closing the window keeps the app in the tray, unless the setting says to quit or no tray icon shows.
-pub fn keep_running(app: &AppHandle) -> bool {
-    app.tray_by_id(TRAY).is_some() && close_to_tray(app) && tray_host()
-}
-
-fn set_count(app: &AppHandle, count: u64) {
-    COUNT.store(count, Ordering::SeqCst);
-    if let Some(tray) = app.tray_by_id(TRAY) {
-        // the title is the label beside the icon on Linux and the text in the macOS menu bar
-        let _ = tray.set_title((count > 0).then(|| count.to_string()));
-        let on = crate::machines::remote_name().map_or(String::new(), |name| format!(" on {name}"));
-        let _ = tray.set_tooltip(Some(format!("Agent Quality Toolkit{on}: {count} open case(s)")));
-    }
-    if let Some(items) = app.try_state::<TrayItems>() {
-        let needs = MENU_WORDS.lock().unwrap().as_ref().map_or("Needs you ({n})".into(), |words| words[1].clone());
-        let _ = items.needs.set_text(needs.replace("{n}", &count.to_string()));
-    }
-}
-
-/// The page's words for the tray menu (`{"open", "needs", "quit"}`, `needs` with `{n}` for the count), or
-/// None to apply the words kept; English where a word is missing.
-fn set_menu_words(app: &AppHandle, words: Option<&Value>) {
-    if let Some(words) = words {
-        let word = |key: &str, english: &str| -> String {
-            let text = words.get(key).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
-            text.unwrap_or(english).chars().take(60).collect()
-        };
-        let needs = word("needs", "Needs you ({n})");
-        let needs = if needs.contains("{n}") { needs } else { format!("{needs} ({{n}})") };
-        *MENU_WORDS.lock().unwrap() = Some([word("open", "Open"), needs, word("quit", "Quit")]);
-    }
-    if let Some(items) = app.try_state::<TrayItems>() {
-        if let Some([open, _, quit]) = MENU_WORDS.lock().unwrap().as_ref() {
-            let _ = items.open.set_text(open);
-            let _ = items.quit.set_text(quit);
-        }
-    }
-    set_count(app, COUNT.load(Ordering::SeqCst));
-}
-
-// -- the queue event and notifications -----------------------------------------------------------------
-
-/// The core's `queue` event: the count for the tray, a notification per new case (one for all of them
-/// when many come at once). The first event after a (re)start has no new cases, so nothing is announced.
-/// The page words the notifications in its language (`window.aqtQueue`, answered by `show_notifications`);
-/// before the page has loaded, or when it does not answer within a few seconds, the core's English is used.
-pub fn queue(app: &AppHandle, body: &Value) {
-    let count = body.get("count").and_then(Value::as_u64).unwrap_or(0);
-    let new = body.get("new").and_then(Value::as_array).cloned().unwrap_or_default();
-    eprintln!("[aqt desktop] needs you: {count} open, {} new", new.len());
-    set_count(app, count);
-    if new.is_empty() {
-        return;
-    }
-    let seq = QUEUE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    UNANNOUNCED.lock().unwrap().get_or_insert_with(HashMap::new).insert(seq, new);
-    let window = app.get_webview_window("main").filter(|_| PAGE_READY.load(Ordering::SeqCst));
-    let asked = window.is_some_and(|window| {
-        let script = format!("window.aqtQueue && window.aqtQueue({seq}, {body})");
-        window.eval(script).is_ok()
-    });
-    let app = app.clone();
-    std::thread::spawn(move || {
-        if asked {
-            std::thread::sleep(WORDS_WAIT);
-        }
-        if let Some(new) = take_unannounced(seq) {
-            eprintln!("[aqt desktop] notifications in English: {}", if asked { "the page did not answer" } else { "no page yet" });
-            announce(&app, &new, &Value::Null);
-        }
-    });
-}
-
-fn take_unannounced(seq: u64) -> Option<Vec<Value>> {
-    UNANNOUNCED.lock().unwrap().as_mut().and_then(|waiting| waiting.remove(&seq))
-}
-
-/// The page's words for the notifications of queue event `seq`: `{"cases": {"<id>": "<title>"}, "many":
-/// "<n new cases>", "review": "<body line>", "show": "<button>"}`. Too late (English shown already): ignored.
-#[tauri::command]
-pub fn show_notifications(app: AppHandle, seq: u64, words: Value) {
-    if let Some(new) = take_unannounced(seq) {
-        eprintln!("[aqt desktop] notifications in the page's words");
-        announce(&app, &new, &words);
-    }
-}
-
-fn announce(app: &AppHandle, new: &[Value], words: &Value) {
-    let word = |value: Option<&Value>, english: &str| -> String {
-        let text = value.and_then(Value::as_str).filter(|text| !text.trim().is_empty()).unwrap_or(english);
-        text.chars().take(300).collect()
-    };
-    let review = word(words.get("review"), "Review it in Agent Quality Toolkit");
-    let show = word(words.get("show"), "Show the case");
-    if new.len() >= SUMMARY_FROM {
-        let many = word(words.get("many"), &format!("{} new cases need you", new.len()));
-        notify(app, &many, &review, &show, "/");
-        return;
-    }
-    for case in new {
-        let id = case.get("id").and_then(Value::as_str).unwrap_or_default();
-        let english = case.get("title").and_then(Value::as_str).unwrap_or("A new case needs you");
-        let title = word(words.get("cases").and_then(|cases| cases.get(id)), english);
-        let path = link_path(&format!("aqt://case/{id}")).unwrap_or_else(|| "/".into());
-        notify(app, &title, &review, &show, &path);
-    }
-}
-
-/// One system notification; a click on it opens `path` where the platform reports the click. On another
-/// machine than this computer the title starts with that machine's name.
-fn notify(app: &AppHandle, title: &str, body: &str, button: &str, path: &str) {
-    let title = &crate::machines::remote_name().map_or(title.to_string(), |name| format!("{name}: {title}"));
-    #[cfg(target_os = "macos")]
-    {
-        static NAMED: std::sync::Once = std::sync::Once::new(); // notifications in this app's name, not Terminal's
-        NAMED.call_once(|| {
-            let _ = notify_rust::set_application(&app.config().identifier);
-        });
-    }
-    let mut note = notify_rust::Notification::new();
-    note.summary(title).body(body).appname("Agent Quality Toolkit");
-    #[cfg(target_os = "linux")]
-    note.icon("aqt-desktop").action("default", button);
-    #[cfg(not(target_os = "linux"))]
-    let _ = button;
-    #[cfg(target_os = "windows")]
-    note.app_id(&app.config().identifier);
-    match note.show() {
-        #[cfg(not(target_os = "macos"))]
-        Ok(shown) => {
-            let (app, path) = (app.clone(), path.to_string());
-            std::thread::spawn(move || {
-                shown.wait_for_action(|action| {
-                    if action != "__closed" {
-                        open_view(&app, &path, "notification");
-                    }
-                })
-            });
-        }
-        #[cfg(target_os = "macos")]
-        Ok(_) => {
-            let _ = (app, path); // a click brings the app to the front; it does not open the case (see the README)
-        }
-        Err(error) => eprintln!("[aqt desktop] could not show a notification: {error}"),
-    }
-}
-
 // -- settings ---------------------------------------------------------------------------------------------
 
 fn settings_file(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|dir| dir.join("desktop.json"))
 }
 
+static SETTINGS_IO: Mutex<()> = Mutex::new(());
+
 pub(crate) fn settings(app: &AppHandle) -> Value {
+    let _io = SETTINGS_IO.lock().unwrap();
+    read_settings(app)
+}
+
+fn read_settings(app: &AppHandle) -> Value {
     settings_file(app)
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -333,39 +140,91 @@ pub(crate) fn settings(app: &AppHandle) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn close_to_tray(app: &AppHandle) -> bool {
+pub fn close_to_tray(app: &AppHandle) -> bool {
     settings(app).get("close_to_tray").and_then(Value::as_bool).unwrap_or(true)
 }
 
 pub(crate) fn save(app: &AppHandle, key: &str, value: Value) -> Result<(), String> {
+    let _io = SETTINGS_IO.lock().unwrap();
     let file = settings_file(app).ok_or("no folder for the app's settings")?;
-    let mut all = settings(app);
+    let mut all = read_settings(app);
     all[key] = value;
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&file, serde_json::to_vec_pretty(&all).unwrap()).map_err(|e| format!("{}: {e}", file.display()))
+    let temporary = file.with_extension("json.tmp");
+    std::fs::write(&temporary, serde_json::to_vec_pretty(&all).unwrap())
+        .and_then(|()| std::fs::rename(temporary, &file))
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+pub(crate) const AUTOSTART_ROUTE: &str = "/api/settings/autostart";
+
+fn apply_autostart(app: &AppHandle, on: bool) -> Result<(), String> {
+    let _io = SETTINGS_IO.lock().unwrap();
+    let launcher = app.autolaunch();
+    if launcher.is_enabled().unwrap_or(!on) == on {
+        return Ok(());
+    }
+    if on { launcher.enable() } else { launcher.disable() }.map_err(|error| error.to_string())
+}
+
+pub(crate) async fn autostart_route(app: &AppHandle, machines: &Machines, method: &str, body: Value)
+    -> Result<Value, RequestError>
+{
+    if method == "GET" {
+        return Ok(autostart_reply(200, json!({"on": app.autolaunch().is_enabled().unwrap_or(false)})));
+    }
+    let checked = machines.local_core().request("POST", "/api/settings/autostart/authorize", body).await
+        .map_err(|error| RequestError { message: error.message, sent: false })?;
+    Ok(autostart_write(checked, |on| apply_autostart(app, on)))
+}
+
+fn autostart_reply(status: u16, body: Value) -> Value {
+    json!({"status": status, "content_type": "application/json; charset=utf-8", "body": body})
+}
+
+fn autostart_write(checked: Value, apply: impl FnOnce(bool) -> Result<(), String>) -> Value {
+    if checked["status"].as_u64() != Some(200) {
+        return checked;
+    }
+    let changed = checked["body"]["on"].as_bool().ok_or("missing setting in the core's answer".to_string())
+        .and_then(|on| apply(on).map(|()| on));
+    match changed {
+        Ok(on) => autostart_reply(200, json!({"on": on})),
+        Err(error) => autostart_reply(500, json!({
+            "ok": false, "message_code": "ui.autostart.save_failed", "message_args": {},
+            "message": "AQT could not change when it starts. Open Details.", "details": error
+        })),
+    }
 }
 
 /// The app's own settings and what it set up in the system, for the page's Settings. `change` may set
-/// `close_to_tray` and `autostart` (true or false), ask for `aqt_command: true` (the AppImage's
-/// `~/.local/bin/aqt`, the macOS app's `/usr/local/bin/aqt`) or `links: true` (register `aqt://` for the AppImage),
-/// and give the tray menu's words in the page's language (`menu`: `{"open", "needs", "quit"}`, kept until the app
-/// ends). `aqt_command` is null where there is nothing to install (the .deb has `/usr/bin/aqt`). Async, so that the D-Bus
+/// `close_to_tray`, `autostart` and `notifications`, ask for `aqt_command: true` (macOS's
+/// `/usr/local/bin/aqt`) or `links: true` (register `aqt://` for the AppImage),
+/// and set the page's language and whether to send a daily digest. On Linux, the guarded core setup
+/// handles the AppImage's command. Async, so that the D-Bus
 /// and `xdg-mime` calls run off the main thread.
 #[tauri::command]
-pub async fn desktop_settings(app: AppHandle, change: Option<Value>) -> Result<Value, String> {
+pub async fn desktop_settings(app: AppHandle, machines: State<'_, Machines>, change: Option<Value>) -> Result<Value, String> {
     let change = change.unwrap_or(Value::Null);
     if let Some(on) = change.get("close_to_tray").and_then(Value::as_bool) {
         save(&app, "close_to_tray", on.into())?;
     }
-    if let Some(words) = change.get("menu").filter(|words| words.is_object()) {
-        set_menu_words(&app, Some(words));
+    if let Some(language) = change["language"].as_str() {
+        notify::set_language(&app, language)?;
+    }
+    if let Some(on) = change["later_digest"].as_bool() {
+        notify::set_digest(&app, on)?;
     }
     if let Some(on) = change.get("autostart").and_then(Value::as_bool) {
-        let launcher = app.autolaunch();
-        if launcher.is_enabled().unwrap_or(!on) != on {
-            if on { launcher.enable() } else { launcher.disable() }.map_err(|e| format!("start at login: {e}"))?;
+        let answer = autostart_route(&app, &machines, "POST", json!({"on": on})).await.map_err(|error| error.message)?;
+        if answer["status"].as_u64() != Some(200) {
+            return Err(answer["body"]["message"].as_str().unwrap_or("start at login failed").into());
         }
     }
+    if let Some(on) = change["notifications"].as_bool() {
+        notify::set_enabled(&app, on)?;
+    }
+    #[cfg(target_os = "macos")]
     if change.get("aqt_command") == Some(&Value::Bool(true)) {
         install_command(&app)?;
     }
@@ -373,12 +232,18 @@ pub async fn desktop_settings(app: AppHandle, change: Option<Value>) -> Result<V
         register_links(&app)?;
     }
     let appimage = std::env::var("APPIMAGE").ok();
+    #[cfg(target_os = "macos")]
+    let aqt_command = command_links(&app).map(|links| links.iter().any(|(_, ours)| *ours));
+    #[cfg(not(target_os = "macos"))]
+    let aqt_command: Option<bool> = None;
     Ok(json!({
         "close_to_tray": close_to_tray(&app),
-        "tray": app.tray_by_id(TRAY).is_some() && tray_host(),
+        "tray": tray::has_tray(),
+        "notifications": notify::enabled(&app),
+        "later_digest": settings(&app)["later_digest"].as_bool().unwrap_or(false),
         "autostart": app.autolaunch().is_enabled().unwrap_or(false),
         "appimage": appimage,
-        "aqt_command": command_links(&app).map(|links| links.iter().any(|(_, ours)| *ours)),
+        "aqt_command": aqt_command,
         "aqt_command_folder": COMMAND_FOLDER,
         "links": appimage.is_none() || links_registered(&app),
     }))
@@ -390,57 +255,6 @@ pub async fn desktop_settings(app: AppHandle, change: Option<Value>) -> Result<V
 const COMMAND_FOLDER: &str = "~/.local/bin";
 #[cfg(target_os = "macos")]
 const COMMAND_FOLDER: &str = "/usr/local/bin";
-
-/// `~/.local/bin/aqt` and `~/.local/bin/aqt-toolkit` (the second name, for systems where another aqt comes
-/// first on PATH), each with whether it is a link to this AppImage.
-#[cfg(not(target_os = "macos"))]
-fn command_links(app: &AppHandle) -> Option<Vec<(PathBuf, bool)>> {
-    let dir = app.path().home_dir().ok()?.join(".local").join("bin");
-    let image = std::env::var_os("APPIMAGE")?;
-    Some(
-        COMMAND_NAMES
-            .iter()
-            .map(|name| {
-                let link = dir.join(name);
-                let ours = std::fs::read_link(&link).is_ok_and(|target| target.as_os_str() == image);
-                (link, ours)
-            })
-            .collect(),
-    )
-}
-
-/// The AppImage's `aqt` command: links `~/.local/bin/aqt` and `~/.local/bin/aqt-toolkit` to the AppImage file,
-/// which runs the bundled `aqt` when it is called by either name. Another program under one of these names
-/// (an `aqt` from pip or uv, or aqtinstall's) is never replaced; it fails only when neither name is free.
-#[cfg(not(target_os = "macos"))]
-fn install_command(app: &AppHandle) -> Result<(), String> {
-    let links = command_links(app).ok_or("only the AppImage needs this: the .deb package installs /usr/bin/aqt")?;
-    let mut taken = Vec::new();
-    for (link, ours) in &links {
-        if *ours {
-            continue;
-        }
-        if link.symlink_metadata().is_ok() {
-            taken.push(link.display().to_string());
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            std::fs::create_dir_all(link.parent().unwrap()).map_err(|e| e.to_string())?;
-            std::os::unix::fs::symlink(std::env::var_os("APPIMAGE").unwrap(), link)
-                .map_err(|e| format!("{}: {e}", link.display()))?;
-        }
-        #[cfg(not(unix))]
-        return Err("not on this system".into());
-    }
-    if taken.len() == links.len() {
-        return Err(format!(
-            "{} exist already (other programs, e.g. an aqt from pip or uv); remove one first if agents should run this app's aqt",
-            taken.join(" and ")
-        ));
-    }
-    Ok(())
-}
 
 // -- macOS: the aqt command in /usr/local/bin, as an editor installs its command ---------------------------------
 
@@ -560,7 +374,25 @@ fn links_registered(_app: &AppHandle) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{applescript_string, link_path, link_script};
+    use super::{applescript_string, autostart_reply, autostart_write, link_path, link_script};
+    use serde_json::json;
+
+    #[test]
+    fn autostart_uses_the_guarded_value_and_preserves_refusals() {
+        for on in [true, false] {
+            let expected = autostart_reply(200, json!({"on": on}));
+            let answer = autostart_write(expected.clone(), |checked| {
+                assert_eq!(checked, on);
+                Ok(())
+            });
+            assert_eq!(answer, expected);
+        }
+        let refused = autostart_reply(403, json!({"ok": false, "reason_code": "agent_context"}));
+        assert_eq!(autostart_write(refused.clone(), |_| panic!("setting changed before authorization")), refused);
+        let failed = autostart_write(autostart_reply(200, json!({"on": true})), |_| Err("test failure".into()));
+        assert_eq!(failed["status"], 500);
+        assert_eq!(failed["body"]["details"], "test failure");
+    }
 
     #[test]
     fn the_macos_link_script_quotes_paths_and_replaces_only_stale_links() {

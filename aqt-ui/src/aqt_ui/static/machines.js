@@ -5,7 +5,7 @@
 // Every text goes into the page with textContent, as in app.js.
 
 export const MACHINE_DE = {
-  "Machine": "Rechner", "This computer": "Dieser Rechner", "Machines": "Rechner",
+  "Machine": "Rechner", "This computer": "Dieser Rechner", "Machines": "Rechner", "Details": "Details",
   "quality desk on {machine}": "Qualitätsarbeitsplatz auf {machine}",
   "The window shows the AQT of this computer or of another machine, which it opens over SSH with your own keys: no tunnel, no web page.":
     "Das Fenster zeigt das AQT dieses Rechners oder eines anderen, das es über SSH mit deinen eigenen Schlüsseln öffnet: ohne Tunnel, ohne Webseite.",
@@ -60,8 +60,6 @@ export const MACHINE_DE = {
   "The app could not save its settings: {message}": "Die App konnte ihre Einstellungen nicht speichern: {message}",
   "Setting up takes about five minutes: who you are, your passphrase, the audit trail and your first project. Nothing leaves {machine}; this app only shows it, over SSH.":
     "Die Einrichtung dauert etwa fünf Minuten: wer du bist, deine Passphrase, der Audit Trail und dein erstes Projekt. Nichts verlässt {machine}; diese App zeigt es nur an, über SSH.",
-  "{machine} has no systemd user session, so AQT cannot install the background service there. Start the writer there yourself when the step asks for it; it must keep running.":
-    "{machine} hat keine systemd-Benutzersitzung, daher kann AQT den Hintergrunddienst dort nicht einrichten. Starte den Schreibdienst dort selbst, wenn der Schritt danach fragt; er muss weiterlaufen.",
 };
 
 let ui = null;            // the helpers of app.js: APP, h, t, put, clear, announce, commandLine, onBack
@@ -101,7 +99,6 @@ export function onMachine(which) {
   if (!current) return null;
   const v = { machine: current.name };
   if (which === "setup") return t("Setting up takes about five minutes: who you are, your passphrase, the audit trail and your first project. Nothing leaves {machine}; this app only shows it, over SSH.", v);
-  if (which === "no-service") return t("{machine} has no systemd user session, so AQT cannot install the background service there. Start the writer there yourself when the step asks for it; it must keep running.", v);
   return null;
 }
 /** The rail's line under the product name on another machine, else null. */
@@ -303,7 +300,8 @@ export function machinesPart() {
       h("label", { for: name.id, text: t("Name") }), name,
       h("label", { for: dest.id, text: t("SSH destination") }), dest, add),
     out,
-    h("p", { class: "small muted", text: t("The app runs ssh with your ssh config, keys and agent, and never asks for a password or passphrase: load a key that has a passphrase into your ssh-agent first (ssh-add). Signatures are made with the key on that machine; your passphrase goes there through the SSH connection.") }),
+    h("details", { class: "tech fr-added" }, h("summary", { text: t("Details") }),
+      h("p", { class: "small muted", text: t("The app runs ssh with your ssh config, keys and agent, and never asks for a password or passphrase: load a key that has a passphrase into your ssh-agent first (ssh-add). Signatures are made with the key on that machine; your passphrase goes there through the SSH connection.") })),
     current ? h("p", { class: "small muted", text: t("Downloads are saved on this computer. To connect a project there, type its path on that machine.") }) : null);
   return box;
 }

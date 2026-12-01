@@ -363,4 +363,4 @@ def test_without_a_sandbox_the_box_is_not_available_and_says_why(monkeypatch):
     ok, why = box.available()
     assert not ok and why == "the egress box is not available on macOS: /usr/bin/sandbox-exec is missing"
     with pytest.raises(box.BoxUnavailable, match="not available on macOS"):
-        box.bwrap_argv(["true"], project=Path("/"), public={}, info_fd=0, block_fd=0)
+        box.bwrap_argv(["true"], project=Path("/"), public={}, info_fd=0, seccomp_fd=0, block_fd=0)

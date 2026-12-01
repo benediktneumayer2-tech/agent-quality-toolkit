@@ -408,7 +408,8 @@ def test_an_edited_trail_toml_shows_test_mode_and_review_parameters(trail, revie
     assert set(status["review_profile"]["differs_from_builtin"]) == {"repeated_failures", "test_tsa"}
     needs = {n["code"]: n for n in client.get("/api/overview")[1]["needs"]}
     assert needs["test_mode"]["severity"] == "high"
-    assert "repeated_failures=100000 (built-in 3)" in needs["review_params"]["detail"]
+    assert needs["review_params"]["detail_code"] == "ui.overview.review_settings"
+    assert "repeated_failures=100000 (built-in 3)" in needs["review_params"]["args"]["params"]
     status_, sheet, _ = client.post("/api/trail/review/run", {"since": reviewer})
     assert status_ == 200 and set(sheet["profile"]["differs_from_builtin"]) == {"repeated_failures", "test_tsa"}
 
@@ -546,11 +547,13 @@ def test_body_is_read_exactly_and_short_bodies_are_refused():
 
 # -- E-7 / AQT-UI-005: timeouts and a bound on handler threads -----------------------------------------
 def closed_without_answer(sock) -> bool:
-    """The server closed the connection and sent nothing. Closing a socket whose request is still unread
-    sends a reset: Linux reports the FIN that came first (end of file), macOS the reset (ECONNRESET)."""
+    """The server closed the connection and sent nothing.
+
+    Closing with unread request data can surface as EOF, a reset, or a Winsock connection abort.
+    """
     try:
         return sock.recv(100) == b""
-    except ConnectionResetError:
+    except (ConnectionResetError, ConnectionAbortedError):
         return True
 
 

@@ -8,7 +8,7 @@ child process; nothing listens on a port.
 Protocol 1 of ``--stdio``: newline-delimited UTF-8 JSON, one object per line.
 
 - At start the core writes ``{"event": "ready", "body": {...}}``: what ``GET /api/session`` answers
-  (``mode``, ``version``, ``installed``, ``install``, ``projects``) plus ``"protocol": 1``.
+  (``mode``, ``version``, ``installed``, ``install``, ``projects``, ``platform``) plus ``"protocol": 1``.
 - A request is ``{"id": "<string>", "method": "GET" | "POST", "path": "/api/...?...", "body": <object|null>}``;
   the query string is part of ``path``, ``body`` is what the browser POSTs as JSON.
 - Each response is ``{"id": "<same>", "status": <int>, "content_type": "<mime>", ...}`` with one of
@@ -18,14 +18,16 @@ Protocol 1 of ``--stdio``: newline-delimited UTF-8 JSON, one object per line.
   answered with status 400 (405 for another method) and the ``id`` it carried, ``null`` if none.
 - Requests may overlap: a small thread pool answers them, each response is written as one line under a
   lock, so responses can arrive in another order than the requests; match them by ``id``.
-- Lines with ``"event"`` are messages the core sends unasked: ``ready``, then ``queue`` whenever the "Needs
-  you" queue changes: ``{"event": "queue", "body": {"count": n, "new": [{"id", "title", "kind", "key",
-  "args"}, ...], "removed": ["<id>", ...]}}``. ``id`` is the case id (its page is ``/case/<id>``), ``kind`` the
-  area (``quarantine``, ``changes``, ``trail``, ``capa``, ``qualifications``), ``title`` one English line,
-  ``key`` and ``args`` what the page needs to say it in its language (as in the overview's entries). The core
-  looks every few seconds (``AQT_CORE_QUEUE_SECONDS``, default 5; 0 turns it off) with the overview's own
-  data, which the trail's state answers without verifying the trail again. The first ``queue`` event after
-  the start carries the count with ``new`` and ``removed`` empty, so a restart announces nothing.
+- Lines with ``"event"`` are messages the core sends unasked: ``ready``, then ``queue`` with
+  ``{"count": n, "items": [...], "new": [...], "removed": ["<id>", ...]}`` in its body. ``count`` is the
+  number of cases in lane ``now``, the number the app shows; ``items`` is the current queue. ``new`` lists newly appearing IDs after the first event using the same item shape:
+  ``{"id", "title", "kind", "key", "args", "lane", "state"}``. ``id`` names the case (at ``/case/<id>``),
+  ``kind`` is its area, ``title`` is one line in the requested ``--lang`` (English by default), and
+  ``key``, ``args``, ``lane`` and ``state`` come from the overview. The core looks every few seconds
+  (``AQT_CORE_QUEUE_SECONDS``, default 5; 0 turns it off) without verifying the trail again. An event
+  follows a change in a case's presence, lane or state. On the first event, ``new`` and ``removed`` are empty.
+  The body includes ``"recorder_hosted": true`` while this core owns the recorder.
+  The same watch sends ``sessions`` with ``{"running": n}`` when observed sessions change state.
 - End of input (stdin closed) lets running requests finish, then the core exits with code 0.
 
 Stdout carries protocol lines only: at start the real stdout is kept for them and file descriptor 1 is
@@ -57,14 +59,17 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from aqt_evidence import HumanCheckError
+from aqt_evidence import HumanCheckError, Text, platform
 
 from . import __version__
+from .activity import ActivityProblem, Sessions, words as activity_words
 from .config import UiConfig, load_config
 from .guard import Guard, Mode, parent_peer, startup_mode
+from .recorder import Recorder
 from .views import (NotInstalled, UsageProblem, ViewProblem, coded_fields, install_command, installed, message,
                     refusal_text)
 from .views.trail import PAGE
@@ -154,15 +159,24 @@ class Core:
 
     kind = "aqt core"           # names this process in refusals
 
-    def __init__(self, config: UiConfig, mode: Mode, guard: Guard | None = None, *, log=None):
+    def __init__(self, config: UiConfig, mode: Mode, guard: Guard | None = None, *, log=None,
+                 clock: Callable[[], float] = time.monotonic):
         from .views.changes import ChangesView
+        from .views.overview import TrailAttention
         from .views.trail import TrailView
         self.config, self.mode = config, mode
         self.guard = guard or Guard(mode, peer_lookup=parent_peer)     # the HTTP server passes its own
         self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
         self.trail = TrailView()
+        self.recorder = Recorder()
+        self.activity = Sessions(self.trail)
+        self.trail_attention = TrailAttention(clock)
         self.changes = ChangesView(config.projects)
         self.shown: dict = {}       # quarantine pages sent; the core has one session, the HTTP server one per browser
+
+    def start_recorder(self) -> None:
+        if self.mode.decisions:
+            threading.Thread(target=self.recorder.resume, daemon=True, name="aqt-recorder-start").start()
 
     # fresh adapters per request: they read the tools' configuration each time
     def quarantine(self):
@@ -183,7 +197,8 @@ class Core:
                 "installed": {name: installed(name) for name in views},
                 "install": {name.replace("_", "-"): install_command(name.replace("_", "-"))
                             for name in views if not installed(name)},
-                "projects": [str(p) for p in self.config.projects]}
+                "projects": [str(p) for p in self.config.projects],
+                "platform": platform.SYSTEM}          # the UI shows Codex and Observe every start on Linux only
 
     def handle(self, method: str, path: str, query: dict, body=None, *,
                human_check: Callable[[], Callable] | None = None, shown: dict | None = None) -> Response:
@@ -196,6 +211,10 @@ class Core:
                           self.shown if shown is None else shown)
         try:
             response = self._route(request)
+        except ActivityProblem as error:
+            fields = {"reason_text": str(error)} if request.path.rstrip("/") in (
+                "/api/projects/grants", "/api/projects/grants/remove") else {}
+            response = Response(error.status, {"ok": False, "reason_code": error.code, **fields, **activity_words(error.code)})
         except ViewProblem as error:
             response = problem(error.status, str(error),
                                **({"install": error.install} if isinstance(error, NotInstalled) else {}),
@@ -219,7 +238,30 @@ class Core:
             return Response(200, self.session_info())
         if route == ("GET", "overview"):
             from .views.overview import build
-            return Response(200, build(self))
+            self.reload_config()
+            return Response(200, {**build(self), "project_count": sum(p.is_dir() for p in self.config.projects),
+                                  "running_sessions": self.activity.running()})
+        if route == ("GET", "sessions"):
+            if not (platform.IS_LINUX or platform.IS_WINDOWS or platform.IS_MACOS):
+                raise ActivityProblem("activity_linux", 501)
+            return Response(200, {"sessions": self.activity.list()})
+        if req.method == "GET" and len(parts) in (2, 3) and parts[0] == "sessions":
+            if len(parts) == 2:
+                return Response(200, self.activity.view(parts[1]))
+            if parts[2] == "events":
+                return Response(200, self.activity.page(parts[1], query))
+            if parts[2] == "check":
+                return Response(200, self.activity.check(parts[1]))
+        if route == ("POST", "sessions"):
+            def start(body):
+                self.reload_config()
+                return {"id": self.activity.start(body.get("project"), body.get("harness"), self.config.projects,
+                                                  observe=body.get("observe") is not False)}
+            return self._session_change(req, start)
+        if req.method == "POST" and len(parts) == 3 and parts[0] == "sessions" and parts[2] == "stop":
+            return self._session_change(req, lambda _body: self.activity.stop(parts[1]))
+        if req.method == "POST" and len(parts) == 3 and parts[0] == "sessions" and parts[2] == "seen":
+            return self._session_change(req, lambda _body: self.activity.mark_seen(parts[1]))
         if route == ("POST", "trail", "verify"):
             started = self.trail.verify_now()
             return Response(202, {"ok": True, "started": started})
@@ -255,7 +297,7 @@ class Core:
             return Response(200, self.quarantine().cases(query.get("state")))
         if len(route) == 3 and route[:2] == ("GET", "quarantine"):
             page = query.get("page") or "0"
-            return Response(200, self.quarantine().case(route[2], full=query.get("full") == "1",
+            return Response(200, self.quarantine().case(unquote(route[2]), full=query.get("full") == "1",
                                                         page=int(page) if page.isdigit() else 0, shown=req.shown))
         if len(route) == 4 and route[:3] == ("POST", "quarantine", "sources") and route[3] in ("trust", "revoke"):
             return self._decide(req, lambda body, check: self.quarantine().trust(
@@ -265,7 +307,7 @@ class Core:
                 shown_record=str(body.get("record") or "") or None))
         if len(route) == 4 and route[:2] == ("POST", "quarantine") and route[3] in ("release", "threat"):
             return self._decide(req, lambda body, check: self.quarantine().decide(
-                route[2], route[3], reason=str(body.get("reason") or ""), passphrase=req.secret or "",
+                unquote(route[2]), route[3], reason=str(body.get("reason") or ""), passphrase=req.secret or "",
                 shown_sha256=str(body.get("content_sha256") or ""), signer_id=body.get("signer_id"),
                 human_check=check, overrule_threat=bool(body.get("overrule_threat")), shown=req.shown))
         if route == ("GET", "changes"):
@@ -282,6 +324,9 @@ class Core:
         if route == ("POST", "trail", "review-params", "keep"):
             return self._setup_step(req, lambda body: self.trail.accept_review_params(
                 body.get("params") if isinstance(body.get("params"), dict) else {}))
+        if route == ("POST", "trail", "review-params", "reset"):
+            return self._setup_step(req, lambda body: self.trail.reset_review_params(
+                body.get("params") if isinstance(body.get("params"), dict) else {}))
         if len(route) == 5 and route[:3] == ("POST", "changes", "actions") and route[4] in ("approve", "reject"):
             return self._decide(req, lambda body, check: self.changes.decide_action(
                 route[3], route[4], expected_hash=str(body.get("expected_hash") or ""),
@@ -295,6 +340,11 @@ class Core:
                 signer_id=body.get("signer_id"), human_check=check))
         if len(route) == 4 and route[:2] == ("GET", "change"):
             return Response(200, self.changes.change(route[2], unquote(route[3]), fresh=query.get("fresh") == "1"))
+        if len(route) == 5 and route[:2] == ("POST", "change") and route[4] == "attest":
+            return self._decide(req, lambda body, check: self.changes.attest_item(
+                route[2], unquote(route[3]), item=str(body.get("item") or ""), shown_basis=str(body.get("basis") or ""),
+                reason=str(body.get("reason") or ""), passphrase=req.secret or "", signer_id=body.get("signer_id"),
+                human_check=check))
         if len(route) == 5 and route[:2] == ("POST", "change") and route[4] == "release":
             return self._decide(req, lambda body, check: self.changes.sign_release(
                 route[2], unquote(route[3]), shown_record=str(body.get("record") or ""),
@@ -337,7 +387,7 @@ class Core:
         if route == ("GET", "qualifications"):
             from .views.qualifications import qualifications
             return Response(200, qualifications(self.config.qualification_warn_days))
-        if route[1:2] in (("setup",), ("projects",)):
+        if route[1:2] in (("setup",), ("projects",), ("settings",)):
             return self._setup_route(req, route)
         return problem(404, "not found")
 
@@ -347,12 +397,34 @@ class Core:
         query = req.query
         if route == ("GET", "setup"):
             return Response(200, setup.status())
+        if route == ("GET", "setup", "state"):
+            self.reload_config()
+            return Response(200, setup.wizard_state(self._practice_progress, connected=bool(self.config.projects)))
+        if route == ("POST", "setup", "state"):
+            def complete(body):
+                self.reload_config()
+                return setup.wizard_complete(body.get("step", body.get("done")), self._practice_progress,
+                                             connected=bool(self.config.projects), skip=body.get("skip") is True)
+            return self._setup_step(req, complete)
+        if route == ("POST", "setup", "practice"):
+            return self._setup_step(req, lambda _body: self.quarantine().practice())
+        if route in (("GET", "setup", "box"), ("POST", "setup", "box", "fix")):
+            from .box_setup import box_status, fix_box
+            return Response(200, box_status()) if req.method == "GET" else self._setup_step(req, fix_box)
         if route == ("GET", "setup", "signer-id"):
             return Response(200, setup.signer_id(str(query.get("name") or ""), str(query.get("id") or "")))
         if route == ("POST", "setup", "apply"):
             def apply(body):
-                result = setup.apply(str(body.get("check") or ""))
-                if result.get("applied") and body.get("check") == "trail.config":
+                check = str(body.get("check") or "")
+                if check == "writer":
+                    result = self.recorder.ensure()
+                    if self.trail.check is None or self.trail.check.get("missing"):
+                        self.trail.verify_now()
+                    return result
+                result = setup.apply(check)
+                if result.get("applied") and check == "trail.init":
+                    self.trail.verify_now()
+                if result.get("applied") and check == "trail.config":
                     # the setup wrote trail.toml with this computer's time zone: the person keeps those values, on record
                     differs = self.trail.review_profile()["differs_from_builtin"]
                     if differs:
@@ -367,6 +439,19 @@ class Core:
             return self._decide(req, lambda body, check: setup.enrol(
                 name=str(body.get("name") or ""), role=str(body.get("role") or ""),
                 signer=str(body.get("signer_id") or ""), passphrase=req.secret or "", human_check=check))
+        if route == ("GET", "projects", "grants"):
+            from .activity_grants import connected_project, project_grants
+            self.reload_config()
+            project = connected_project(query.get("project"), self.config.projects)
+            return Response(200, {"project": str(project), "grants": project_grants(project)})
+        if route in (("POST", "projects", "grants"), ("POST", "projects", "grants", "remove")):
+            from .activity_grants import connected_project, set_grant
+
+            def grant(body):
+                self.reload_config()
+                project = connected_project(body.get("project"), self.config.projects)
+                return set_grant(project, body.get("path"), body.get("mode"), remove=route[-1] == "remove")
+            return self._session_change(req, grant)
         if route == ("GET", "projects"):
             self.reload_config()
             return Response(200, setup.projects(self.config.projects))
@@ -379,7 +464,66 @@ class Core:
                 self.reload_config()                 # ui.toml may list the project now
                 return result
             return self._setup_step(req, connect)
+        if route == ("POST", "projects", "git-init"):
+            def git_init(body):
+                self.reload_config()
+                result = setup.project_git_init(body.get("project"), self.config.projects)
+                if result["ok"]:
+                    self.changes.forget(Path(body["project"]).expanduser().resolve())
+                return result
+            return self._setup_step(req, git_init)
+        if route == ("POST", "projects", "disconnect"):
+            return self._setup_step(req, self._disconnect)
+        if route == ("POST", "settings", "test-mode"):
+            def test_mode(body):
+                if body.get("on") is not False:
+                    raise UsageProblem(Text("ui.settings.test_mode_on", "Test mode can only be switched off here."))
+                return self.trail.end_test_mode()
+            return self._setup_step(req, test_mode)
+        if route == ("GET", "settings", "timestamp"):
+            return Response(200, self.trail.timestamp())
+        if route == ("POST", "settings", "timestamp"):
+            return self._setup_step(req, self.trail.set_timestamp)
+        if route in (("GET", "settings", "observe-every-start"), ("POST", "settings", "observe-every-start")):
+            if platform.IS_WINDOWS:
+                def unavailable(_body):
+                    raise ActivityProblem("activity_observe_shell", 501)
+                return unavailable(None) if req.method == "GET" else self._session_change(req, unavailable)
+            from .activity_wrappers import observe_status, set_observe
+
+            def linux_only(body=None):
+                if not platform.IS_LINUX:
+                    raise ActivityProblem("activity_observe_shell", 501)
+                return observe_status() if body is None else set_observe(body)
+
+            return Response(200, linux_only()) if req.method == "GET" else self._session_change(req, linux_only)
+        if route == ("GET", "settings", "autostart"):
+            return Response(200, {"on": False, "available": False})
+        if route == ("POST", "settings", "autostart"):
+            return self._setup_step(req, lambda _body: _desktop_only(), status=501)
+        if route == ("POST", "settings", "autostart", "authorize"):
+            return self._setup_step(req, _authorize_autostart)
         return problem(404, "not found")
+
+    def _disconnect(self, body: dict) -> dict:
+        """Stop listing a connected folder (POST /api/projects/disconnect {project}). Its hooks, rules and records
+        stay; connecting it again lists it again."""
+        from .config import remove_project
+        self.reload_config()
+        folder = body.get("project")
+        try:
+            target = Path(str(folder)).expanduser().resolve() if isinstance(folder, str) and folder else None
+            listed = target is not None and target in {Path(p).expanduser().resolve() for p in self.config.projects}
+        except (OSError, RuntimeError, ValueError):
+            listed = False
+        if not listed or self.config.path is None:
+            raise UsageProblem(Text("ui.project.choose_connected", "Choose a connected project folder."))
+        removed = remove_project(self.config.path, target)
+        self.reload_config()
+        return {"ok": bool(removed), "root": str(target), "removed": removed}
+
+    def _practice_progress(self) -> tuple[str | None, bool]:
+        return self.quarantine().practice_progress()
 
     def reload_config(self) -> None:
         """Read ui.toml again (the Projects area and project init change it); keep the old one if it is broken."""
@@ -389,16 +533,24 @@ class Core:
         except (OSError, ValueError) as error:
             self.log(f"aqt-ui: ui.toml cannot be read again: {error}")
             return
+        if fresh.path is None:
+            return
         if fresh.projects != self.config.projects:
             self.changes = ChangesView(fresh.projects)
         self.config = fresh
 
-    def _setup_step(self, req: Request, call) -> Response:
+    def _session_change(self, req: Request, call) -> Response:
+        if not self.mode.decisions:
+            raise ActivityProblem("activity_read_only", 403)
+        return self._setup_step(req, call)
+
+    def _setup_step(self, req: Request, call, *, status: int = 200) -> Response:
         """A setup step that changes files or services (no signature): refused in read-only mode and checked by
         the same human check as a decision, before anything is done."""
         body = req.read_body()
         if self.mode.explicit:
-            return problem(403, f"refused: this {self.kind} was started with --read-only")
+            text = Text("ui.setup.read_only", "Open AQT with changes enabled to continue.")
+            return problem(403, text, reason_code="read_only", **coded_fields("message", text))
         check = req.human_check()
         peer = getattr(check, "peer", None)
         outcome = "failed"
@@ -408,11 +560,11 @@ class Core:
             except HumanCheckError as error:
                 code = "agent_context" if error.context.is_agent else "no_tty"
                 outcome = f"refused ({code})"
-                return Response(403, {"ok": False, "message": message(error), "reason_code": code,
-                                      "reason_text": refusal_text(code)})
+                text = Text("ui.setup.open_yourself", "Open AQT yourself to make changes.")
+                return problem(403, text, reason_code=code, reason_text=str(text), **coded_fields("message", text))
             result = call(body)
-            outcome = "done" if result.get("ok") else "not done"
-            return Response(200, result)
+            outcome = "done" if result.get("ok", True) else "not done"
+            return Response(status, result)
         finally:
             who = peer.describe() if peer is not None else "an unidentified process"
             self.log(f"aqt-ui setup {req.path} from {who}: {outcome}")
@@ -440,6 +592,19 @@ class Core:
             self.log(f"aqt-ui decision {req.path} from {who}: {outcome}")
 
 
+def _desktop_only() -> dict:
+    text = Text("ui.autostart.desktop_only", "Open AQT Companion to change when it starts.")
+    return {"ok": False, "reason_code": "desktop_only", "message": text, **coded_fields("message", text)}
+
+
+def _authorize_autostart(body: dict) -> dict:
+    """The desktop asks its local core to check each setting change before using the OS launcher."""
+    on = body.get("on")
+    if not isinstance(on, bool):
+        raise UsageProblem(Text("ui.autostart.choose_toggle", "Choose whether AQT starts with your computer."))
+    return {"on": on}
+
+
 def signer_list() -> list[dict]:
     from .views import installed as has
     if not has("aqt_signoff"):
@@ -449,10 +614,57 @@ def signer_list() -> list[dict]:
 
 
 # -- the queue event -------------------------------------------------------------------------------------
-def notice_title(entry: dict) -> str:
+NOTICE_DE = {
+    "observation_interrupted": "Beobachtung unterbrochen",
+    "observation_outside": "Sitzung außerhalb von AQT",
+    "case_practice": "Übungsfall",
+    "case_held": "Quarantäne hält Inhalt von {source} zurück",
+    "case_held_tool": "Quarantäne hält das Ergebnis von {source} zurück",
+    "case_warned": "Quarantäne warnt vor Inhalt von {source}",
+    "case_warned_tool": "Quarantäne warnt vor dem Ergebnis von {source}",
+    "action_prepared": "Aktion {action} wartet auf Freigabe",
+    "action_unknown": "Ergebnis von Aktion {action} unklar",
+    "plan_approval": "Plan {plan} wartet auf Genehmigung",
+    "plan_error": "Änderung {plan} kann nicht angezeigt werden",
+    "release": "Änderung {plan} ist bereit zur Freigabe",
+    "finish_unbound": "Abschluss passt nicht zu Änderung {plan}",
+    "trail_missing": "Audit Trail einrichten",
+    "trail_broken": "Audit Trail beschädigt",
+    "trail_changed": "Audit Trail wurde verändert",
+    "trail_problems": "Prüfung des Audit Trails meldet Probleme",
+    "writer_down": "Aufzeichnung pausiert",
+    "spooled": "Einträge warten auf die Aufzeichnung",
+    "review_due": "Review des Audit Trails fällig",
+    "review_params": "Review-Einstellungen weichen ab",
+    "unanchored": "Externer Zeitstempel fehlt",
+    "test_mode": "Testmodus ist aktiv",
+    "refusals": "Entscheidungsversuche wurden abgelehnt",
+    "alcoa_fail": "Nachweisprüfung fehlgeschlagen",
+    "capa_candidates": "Mögliche Abweichungen zur Prüfung",
+    "capa_overdue": "Untersuchungen überfällig",
+    "qualification_expired": "Qualifizierung von {subject} abgelaufen",
+    "qualification_expiring": "Qualifizierung von {subject} läuft ab",
+    "qualification_triggered": "Erneute Qualifizierung von {subject} nötig",
+}
+
+
+def notice_title(entry: dict, lang: str = "en") -> str:
     """One line for a system notification about a queue entry."""
-    args = entry.get("args") or {}
-    if entry.get("view") == "quarantine" and entry.get("code") in ("held", "warned"):
+    args, key, state = entry["args"], entry["key"], entry["state"]
+    if key == "trail_missing" and state == "missing":
+        return "Audit Trail fehlt" if lang == "de" else "Audit trail is missing"
+    if key == "action_prepared" and state.startswith("expired:"):
+        action = args["action"]
+        return f"Freigabe für Aktion {action} abgelaufen" if lang == "de" else f"Approval for action {action} expired"
+    if lang == "de":
+        if key == "gate":
+            plan = args.get("plan", "?")
+            return (f"Manuelle Prüfung für {plan} nötig" if args["decision"] == "MANUAL_VERIFY_REQUIRED"
+                    else f"{plan} wartet auf Prüfungen")
+        template = NOTICE_DE.get(key)
+        if template:
+            return template.format_map({name: args.get(name, "?") for name in ("source", "action", "plan", "subject")})
+    if key != "case_practice" and entry.get("view") == "quarantine" and entry.get("code") in ("held", "warned"):
         verb = "holds" if entry["code"] == "held" else "warns about"
         return f"Quarantine {verb} content from {args.get('source') or 'an unknown source'}"
     return str(entry.get("title") or entry.get("id"))
@@ -462,27 +674,43 @@ class QueueWatch:
     """What changed in the "Needs you" queue since the last look (``poll``). The queue comes from the
     overview, which reads the tools' stored state; the trail is not verified for it."""
 
-    def __init__(self, core: Core):
+    def __init__(self, core: Core, *, lang: str = "en"):
         self.core = core
+        self.lang = lang
         self.known: dict[str, dict] | None = None
+        self.hosted = False
 
     def poll(self) -> dict | None:
-        """The body of a ``queue`` event, or None when nothing changed. The first look reports only the count."""
+        """The body of a ``queue`` event, or None while IDs and states stay the same."""
         from .views.overview import build
-        current = {entry["id"]: {"id": entry["id"], "title": notice_title(entry), "kind": entry["view"],
-                                 "key": entry["key"], "args": entry["args"]}
+        current = {entry["id"]: {"id": entry["id"], "title": notice_title(entry, self.lang), "kind": entry["view"],
+                                 "key": entry["key"], "args": entry["args"], "lane": entry["lane"],
+                                 "state": entry["state"]}
                    for entry in build(self.core)["needs"]}
+        hosted, previously_hosted = self.core.recorder.hosted, self.hosted
+        self.hosted = hosted
         known, self.known = self.known, current
         if known is None:
-            return {"count": len(current), "new": [], "removed": []}
-        new = [entry for key, entry in current.items() if key not in known]
-        removed = [key for key in known if key not in current]
-        return {"count": len(current), "new": new, "removed": removed} if new or removed else None
+            new, removed = [], []
+        else:
+            new = [entry for key, entry in current.items() if key not in known]
+            removed = [key for key in known if key not in current]
+            if not (new or removed or hosted != previously_hosted or any(
+                    (entry["lane"], entry["state"]) != (known[key]["lane"], known[key]["state"])
+                    for key, entry in current.items())):
+                return None
+        # count: the cases that need a person now, the number the app shows; items holds the whole queue
+        now = sum(1 for entry in current.values() if entry["lane"] == "now")
+        body = {"count": now, "items": list(current.values()), "new": new, "removed": removed}
+        if hosted:
+            body["recorder_hosted"] = True
+        return body
 
 
-def watch_queue(core: Core, write: Callable[[dict], None], stop: threading.Event, seconds: float) -> None:
-    """Every ``seconds`` until ``stop`` is set: a ``queue`` event when the queue changed."""
-    watch = QueueWatch(core)
+def watch_queue(core: Core, write: Callable[[dict], None], stop: threading.Event, seconds: float, lang: str) -> None:
+    """Publish queue and observed-session changes until the core shuts down."""
+    watch = QueueWatch(core, lang=lang)
+    sessions = {}
     while True:
         try:
             body = watch.poll()
@@ -491,6 +719,14 @@ def watch_queue(core: Core, write: Callable[[dict], None], stop: threading.Event
             body = None
         if body is not None:
             write({"event": "queue", "body": body})
+        if platform.IS_LINUX or platform.IS_WINDOWS:
+            try:
+                fresh = core.activity.states(repair=core.mode.decisions)
+                if fresh != sessions:
+                    sessions = fresh
+                    write({"event": "sessions", "body": {"running": sum(state == "running" for state in fresh.values())}})
+            except Exception:  # noqa: BLE001 - try again at the next queue refresh
+                core.log(f"aqt core: the sessions could not be read: {traceback.format_exc()}")
         if stop.wait(seconds):
             return
 
@@ -507,7 +743,7 @@ def _line(message: dict) -> bytes:
     return json.dumps(message, default=str, ensure_ascii=False).encode("utf-8") + b"\n"
 
 
-def serve(core: Core, stdin, stdout, *, workers: int = WORKERS, queue_seconds: float = 0) -> int:
+def serve(core: Core, stdin, stdout, *, workers: int = WORKERS, queue_seconds: float = 0, queue_lang: str = "en") -> int:
     """Answer protocol lines from ``stdin`` (bytes) on ``stdout`` (bytes) until end of input; returns 0.
     With ``queue_seconds`` > 0 a ``queue`` event follows the ready event, and again on every change."""
     lock = threading.Lock()
@@ -539,7 +775,7 @@ def serve(core: Core, stdin, stdout, *, workers: int = WORKERS, queue_seconds: f
 
     write({"event": "ready", "body": {**core.session_info(), "protocol": PROTOCOL}})
     if queue_seconds > 0:
-        threading.Thread(target=watch_queue, args=(core, write, stop, queue_seconds), daemon=True,
+        threading.Thread(target=watch_queue, args=(core, write, stop, queue_seconds, queue_lang), daemon=True,
                          name="aqt-core-queue").start()
     try:
         _answer_lines(stdin, write, answer, workers)
@@ -553,7 +789,6 @@ def _answer_lines(stdin, write, answer, workers: int) -> None:
         for raw in stdin:
             if not raw.strip():
                 continue
-            request_id = None
             try:
                 request = json.loads(raw.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
@@ -598,6 +833,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stdio", action="store_true", help="speak the protocol on stdin and stdout (required)")
     parser.add_argument("--read-only", action="store_true", help="never allow decisions from this core")
     parser.add_argument("--config", help="ui.toml to use (default: $XDG_CONFIG_HOME/aqt/ui.toml)")
+    parser.add_argument("--lang", choices=("en", "de"), default="en", help="language of queue titles (default: en)")
     parser.add_argument("--mode-check", action="store_true",
                         help="print the mode a core started here would have (JSON) and exit")
     args = parser.parse_args(argv)
@@ -616,8 +852,13 @@ def main(argv: list[str] | None = None) -> int:
     print("aqt core: decisions are on (each one asks for your passphrase)" if mode.decisions
           else f"aqt core: READ-ONLY. {mode.reason}", file=sys.stderr, flush=True)
     stdin, stdout = _protocol_streams()
-    core.trail.verify_now()          # full verification once at start, in the background
     try:
-        return serve(core, stdin, stdout, queue_seconds=queue_seconds())
+        core.start_recorder()
+        if mode.decisions:
+            core.activity.recover()
+        core.trail.verify_now()      # full verification once at start, in the background
+        return serve(core, stdin, stdout, queue_seconds=queue_seconds(), queue_lang=args.lang)
     except KeyboardInterrupt:
         return 0
+    finally:
+        core.recorder.close()

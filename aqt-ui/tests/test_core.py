@@ -54,7 +54,7 @@ def test_ready_event_first_and_end_of_input_exits_cleanly(env):
     raw, ready, answers = run(core)
     assert answers == {} and raw.count(b"\n") == 1
     assert ready["body"] == {**core.session_info(), "protocol": PROTOCOL}
-    assert set(ready["body"]) == {"mode", "version", "installed", "install", "projects", "protocol"}
+    assert set(ready["body"]) == {"mode", "version", "installed", "install", "projects", "platform", "protocol"}
 
 
 def test_get_round_trip_against_a_trail(trail, held_case):
@@ -209,7 +209,8 @@ def test_queue_watch_counts_first_then_reports_new_and_removed_cases(trail, sign
     core = core_for()
     watch = QueueWatch(core)
     first = watch.poll()
-    assert first["new"] == [] and first["removed"] == [] and first["count"] == len(watch.known)
+    assert first["new"] == [] and first["removed"] == []
+    assert first["count"] == sum(1 for entry in first["items"] if entry["lane"] == "now")   # what the app shows
     assert watch.poll() is None                                       # nothing changed: no event
     case_id = held()
     change = watch.poll()
@@ -218,11 +219,14 @@ def test_queue_watch_counts_first_then_reports_new_and_removed_cases(trail, sign
     assert entry["id"] == f"quarantine:{case_id}" and entry["kind"] == "quarantine" and entry["key"] == "case_held"
     assert entry["title"] == "Quarantine holds content from news.example"
     assert entry["args"]["source"] == "news.example" and entry["args"]["case"] == case_id
+    assert entry["lane"] == "now" and entry["state"] == "held" and entry in change["items"]
     assert watch.poll() is None
-    sha = get(core, f"/api/quarantine/{case_id}")["body"]["content_sha256"]
-    _, answer = release(core, case_id, sha)
+    other_core = core_for()
+    sha = get(other_core, f"/api/quarantine/{case_id}")["body"]["content_sha256"]
+    _, answer = release(other_core, case_id, sha)
     assert answer["status"] == 200, answer
-    assert watch.poll() == {"count": first["count"], "new": [], "removed": [f"quarantine:{case_id}"]}
+    assert watch.poll() == {"count": first["count"], "items": first["items"],
+                            "new": [], "removed": [f"quarantine:{case_id}"]}
 
 
 def test_queue_event_follows_the_ready_event_while_the_core_runs(env):
@@ -230,7 +234,8 @@ def test_queue_event_follows_the_ready_event_while_the_core_runs(env):
     stdout = io.BytesIO()
     core = core_for()
     with os.fdopen(read, "rb") as stdin:
-        runner = threading.Thread(target=serve, args=(core, stdin, stdout), kwargs={"queue_seconds": 0.05})
+        runner = threading.Thread(target=serve, args=(core, stdin, stdout),
+                                  kwargs={"queue_seconds": 0.05, "queue_lang": "de"})
         runner.start()
         deadline = time.monotonic() + 10
         while stdout.getvalue().count(b"\n") < 2 and time.monotonic() < deadline:
@@ -241,7 +246,10 @@ def test_queue_event_follows_the_ready_event_while_the_core_runs(env):
     lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
     assert [line.get("event") for line in lines[:2]] == ["ready", "queue"]
     body = lines[1]["body"]
-    assert body["new"] == [] and body["removed"] == [] and body["count"] >= 1     # a fresh HOME: no trail yet
+    assert body["new"] == [] and body["removed"] == [] and len(body["items"]) >= 1   # a fresh HOME: no trail yet
+    assert body["count"] == 0                                      # first run is setup's business, not a case
+    assert {"id": "trail:trail_missing", "kind": "trail", "key": "trail_missing", "args": {},
+            "title": "Audit Trail einrichten", "lane": "status", "state": "first_run"} in body["items"]
     assert all(line.get("event") == "queue" for line in lines[1:])               # nothing changed after that
     assert queue_seconds({}) == 5.0 and queue_seconds({"AQT_CORE_QUEUE_SECONDS": "0"}) == 0
     assert queue_seconds({"AQT_CORE_QUEUE_SECONDS": "x"}) == 5.0

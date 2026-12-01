@@ -338,8 +338,18 @@ pub fn remote_name() -> Option<String> {
 }
 
 struct Now {
-    machine: Option<Machine>,
-    core: Arc<Core>,
+    local: Arc<Core>,
+    remote: Option<(Machine, Arc<Core>)>,
+}
+
+impl Now {
+    fn core(&self) -> &Arc<Core> {
+        self.remote.as_ref().map_or(&self.local, |(_, core)| core)
+    }
+
+    fn machine(&self) -> Option<&Machine> {
+        self.remote.as_ref().map(|(machine, _)| machine)
+    }
 }
 
 pub struct Machines {
@@ -350,20 +360,34 @@ pub struct Machines {
 }
 
 impl Machines {
-    /// The core of the machine chosen last (this computer when none is).
+    /// Keep the local core (and its recorder) running even when the window shows a remote core.
     pub fn start(app: &AppHandle, local: Vec<String>, read_only: bool) -> Machines {
         let machine = selected(app);
         let generation = Arc::new(AtomicU64::new(0));
-        let core = launch(app, &generation, &machine, &local, read_only);
-        Machines { local, read_only, generation, now: Mutex::new(Now { machine, core }) }
+        *REMOTE.lock().unwrap() = machine.as_ref().map(|m| m.name.clone());
+        let core = start_local(app, &local);
+        let remote = machine.map(|m| launch_remote(app, &generation, m, &local, read_only));
+        Machines { local, read_only, generation, now: Mutex::new(Now { local: core, remote }) }
     }
 
     pub fn core(&self) -> Arc<Core> {
-        self.now.lock().unwrap().core.clone()
+        self.now.lock().unwrap().core().clone()
+    }
+
+    pub fn local_core(&self) -> Arc<Core> {
+        self.now.lock().unwrap().local.clone()
     }
 
     pub fn machine(&self) -> Option<Machine> {
-        self.now.lock().unwrap().machine.clone()
+        self.now.lock().unwrap().machine().cloned()
+    }
+
+    pub fn stop(&self) {
+        let now = self.now.lock().unwrap();
+        now.local.stop();
+        if let Some((_, core)) = &now.remote {
+            core.stop();
+        }
     }
 
     /// The core's ready body for the page. On another machine whose core was opened read-only because no person
@@ -377,36 +401,68 @@ impl Machines {
         body
     }
 
-    /// Another machine (or the same again): a new core there; the old one is stopped. Its requests still waiting
-    /// fail as sent (their outcome is unknown); nothing is sent again.
+    /// Replace the remote connection or return to the local core. Selecting the local core again restarts it.
     fn connect(&self, app: &AppHandle, machine: Option<Machine>) {
         let mut now = self.now.lock().unwrap();
-        let core = launch(app, &self.generation, &machine, &self.local, self.read_only);
-        let old = std::mem::replace(&mut *now, Now { machine, core });
-        thread::spawn(move || old.core.stop());
-        desktop::queue(app, &json!({"count": 0})); // not the count of the machine before; the new core's first event sets it
+        self.generation.fetch_add(1, Ordering::SeqCst); // ignore events from the previous remote connection
+        *REMOTE.lock().unwrap() = machine.as_ref().map(|m| m.name.clone());
+        crate::notify::machine_changed(app);
+        if let Some(machine) = machine {
+            let remote = launch_remote(app, &self.generation, machine, &self.local, self.read_only);
+            if let Some((_, old)) = now.remote.replace(remote) {
+                thread::spawn(move || old.stop());
+            }
+        } else {
+            if now.remote.is_none() || now.local.status()["state"] == "failed" {
+                now.local.stop();
+                now.local = start_local(app, &self.local);
+            }
+            if let Some((_, old)) = now.remote.take() {
+                thread::spawn(move || old.stop());
+            }
+        }
     }
 }
 
-fn launch(app: &AppHandle, generation: &Arc<AtomicU64>, machine: &Option<Machine>, local: &[String], read_only: bool) -> Arc<Core> {
-    let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
-    *REMOTE.lock().unwrap() = machine.as_ref().map(|m| m.name.clone());
-    let (events, current) = (app.clone(), generation.clone());
-    let on_event = move |event: &str, body: &Value| {
-        if current.load(Ordering::SeqCst) != mine {
-            return; // a core of the machine before
-        }
+fn start_local(app: &AppHandle, command: &[String]) -> Arc<Core> {
+    let app = app.clone();
+    Core::start(Launch::local(command.to_vec()), move |event, body| {
+        let (handle, event, body) = (app.clone(), event.to_owned(), body.clone());
+        let _ = app.run_on_main_thread(move || forward_event(&handle, None, &event, &body));
+    })
+}
+
+fn launch_remote(app: &AppHandle, generation: &Arc<AtomicU64>, machine: Machine, local: &[String],
+                 read_only: bool) -> (Machine, Arc<Core>) {
+    let mine = generation.load(Ordering::SeqCst);
+    let (events, current, source) = (app.clone(), generation.clone(), machine.name.clone());
+    eprintln!("[aqt desktop] machine {} ({})", machine.name, machine.destination);
+    let core = Core::start(remote_launch(machine.clone(), local.to_vec(), read_only, 1), move |event, body| {
+        let (app, current, source) = (events.clone(), current.clone(), source.clone());
+        let (event, body) = (event.to_owned(), body.clone());
+        let _ = events.run_on_main_thread(move || {
+            if current.load(Ordering::SeqCst) == mine {
+                forward_event(&app, Some(source), &event, &body);
+            }
+        });
+    });
+    (machine, core)
+}
+
+fn forward_event(app: &AppHandle, source: Option<String>, event: &str, body: &Value) {
+    let selected = source == remote_name();
+    if matches!(event, "queue" | "connection") {
+        crate::notify::core_event(app, source, event, body);
+    }
+    if selected {
         match event {
-            "queue" => desktop::queue(&events, body),
-            "connection" => tell_page(&events, body),
+            "sessions" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.eval("window.aqtSessions && window.aqtSessions()");
+                }
+            }
+            "connection" => tell_page(app, body),
             _ => {}
-        }
-    };
-    match machine {
-        None => Core::start(Launch::local(local.to_vec()), on_event),
-        Some(machine) => {
-            eprintln!("[aqt desktop] machine {} ({})", machine.name, machine.destination);
-            Core::start(remote_launch(machine.clone(), local.to_vec(), read_only, 1), on_event)
         }
     }
 }
@@ -422,8 +478,8 @@ fn view(app: &AppHandle, machines: &Machines) -> Value {
     let now = machines.now.lock().unwrap();
     json!({
         "machines": list(app).iter().map(|m| json!({"name": m.name, "destination": m.destination})).collect::<Vec<_>>(),
-        "current": now.machine.as_ref().map(|m| json!({"name": m.name, "destination": m.destination})),
-        "state": now.core.status(),
+        "current": now.machine().map(|m| json!({"name": m.name, "destination": m.destination})),
+        "state": now.core().status(),
     })
 }
 

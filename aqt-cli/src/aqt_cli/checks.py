@@ -217,6 +217,8 @@ def trail_command() -> list[str]:
     by a path that stays valid (the ``aqt`` on PATH when it is this one, else the AppImage file in CLI mode),
     because an AppImage is mounted at a new place on every start."""
     if getattr(sys, "frozen", False):
+        if launcher := bundled_hook_launcher():
+            return [str(launcher), "trail"]
         for name in NAMES:
             found = shutil.which(name)
             if is_this(found, name):
@@ -555,6 +557,58 @@ def check_packages(ctx: Context) -> Result:
 NAMES = ("aqt", "aqt-toolkit")
 
 
+def appimage_path() -> Path | None:
+    image = os.environ.get("APPIMAGE")
+    return Path(image) if image and platform.IS_LINUX and getattr(sys, "frozen", False) else None
+
+
+def _appimage_bin() -> Path:
+    return Path.home() / ".local" / "bin"
+
+
+def bundled_hook_launcher() -> Path | None:
+    """The Linux bundle's launcher that agents can use without inheriting the app's PATH."""
+    if not (platform.IS_LINUX and getattr(sys, "frozen", False)):
+        return None
+    folder = _appimage_bin() if appimage_path() else Path("/usr/bin")
+    for name in NAMES:
+        path = folder / name
+        if path.is_file() and os.access(path, os.X_OK) and is_this(str(path), name):
+            return path
+    return None
+
+
+def step_command(_ctx: Context) -> None:
+    """Install the first free name for the AppImage without replacing another program."""
+    image = appimage_path()
+    if image is None:
+        return
+    if not (image.is_absolute() and image.is_file() and os.access(image, os.X_OK)):
+        raise StepFailed(Text("cli.check.command.image_missing", "AQT could not find an executable AppImage at {path}.",
+                              path=str(image)))
+    folder = _appimage_bin()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in NAMES:
+            try:
+                (folder / name).symlink_to(image)
+                return
+            except FileExistsError:
+                if bundled_hook_launcher():
+                    return
+    except PermissionError as error:
+        raise StepFailed(Text("cli.check.command.write_denied",
+                              "AQT does not have permission to write its launcher in {folder}.",
+                              folder=str(folder))) from error
+    except OSError as error:
+        raise StepFailed(Text("cli.check.command.write_failed",
+                              "AQT could not write its launcher in {folder} (system error {number}).",
+                              folder=str(folder), number=error.errno)) from error
+    raise StepFailed(Text("cli.check.command.names_taken",
+                          "AQT could not install its launcher because both aqt and aqt-toolkit already exist in {folder}.",
+                          folder=str(folder)))
+
+
 def this_command(name: str = "aqt") -> Path | None:
     """The program of this ``aqt`` (or ``aqt-toolkit``): the desktop app's frozen runtime (from an AppImage: the
     AppImage file, which runs it), else the console script beside this interpreter."""
@@ -616,10 +670,14 @@ def toolkit_version(path: str) -> str | None:
 
 
 def check_command(ctx: Context) -> Result:
-    """Which AQT command agents run: hooks call ``aqt`` (or ``aqt-toolkit``, see ``command_name``) from PATH.
-    A warning only when that is not AQT's command, or AQT of another version; the same version installed
-    elsewhere (a clone, a uv tool) is worth knowing, nothing more."""
+    """Which AQT command agents run: the Linux bundle's launcher, or aqt/aqt-toolkit from PATH."""
     from . import __version__
+    if launcher := bundled_hook_launcher():
+        return Result(OK, Text("cli.check.command.launcher_ok", "Agents can run AQT at {path}.", path=str(launcher)),
+                      data={"name": launcher.name, "path": str(launcher)})
+    if image := appimage_path():
+        return Result(WARN, Text("cli.check.command.launcher_missing", "Install the AQT launcher so agents can report."),
+                      _command_fix(image), data={"name": "aqt", "this": str(image), "in_app": "aqt_command"})
     name = command_name()
     found = shutil.which(name)
     mine = this_command(name)
@@ -627,7 +685,6 @@ def check_command(ctx: Context) -> Result:
     other = (Text("cli.check.command.other_aqt", "; the first aqt on PATH ({aqt}) is another program", aqt=data["aqt"])
              if name == "aqt-toolkit" and data["aqt"] else "")
     if not found:
-        data["in_app"] = "aqt_command" if getattr(sys, "frozen", False) and os.environ.get("APPIMAGE") else None
         return Result(WARN, Text("cli.check.command.missing", "no {name} command on PATH{other}: the hooks aqt project "
                                  "init writes cannot run", name=name, other=other),
                       _command_fix(mine), data=data, can_apply=False)
@@ -1163,7 +1220,7 @@ def check_egress(ctx: Context) -> Result:
 
 CHECKS: list[Check] = [
     Check("packages", check_packages),
-    Check("command", check_command),
+    Check("command", check_command, step_command, "install the AQT launcher for agent hooks"),
     Check("trail.init", check_trail_init, step_trail_init, "create the trail (aqt-trail init)"),
     Check("service", check_service, step_service,
           lambda ctx: f"register and start the logon task {TASK} (Task Scheduler)" if platform.IS_WINDOWS

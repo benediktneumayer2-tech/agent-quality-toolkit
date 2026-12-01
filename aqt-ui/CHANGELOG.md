@@ -1,5 +1,71 @@
 # Changelog
 
+## Unreleased
+
+- A person **confirms a manual check in the app**: the gate case with MANUAL_VERIFY_REQUIRED and the Checks step of
+  the change page show one item at a time (what the plan says, where it stands and what the agent wrote, shown as
+  data) with *I checked it: confirm* and *It does not hold: ask for changes*. Confirming writes the record of
+  `aqt-change attest` under the signer whose key the passphrase unlocked (`POST /api/change/<project>/<plan>/attest`),
+  bound to the plan version shown; the gate is evaluated again. The pad says *You confirm*, not *You sign*, for a
+  record that carries no signature (also for CAPA decisions). `aqt-change attest` takes an optional actor and finds
+  the plan by its full path.
+- "Copy for the agent" on an overdue investigation or an expiring qualification asks the agent for the texts, never
+  for a command line; block 4 says that recording the step needs a terminal for now, and the requalification command
+  names the AI reviewer's run where the subject is one. Disconnect says what stays in the folder and how to remove it.
+- *More* holds Activity, Projects, Records, Settings and Help, each with one sentence saying when you go there; every
+  part of Records is one click from *More*. **Records** (`/records/<part>`) replaces Evidence and the Changes page:
+  audit trail (with its state, *Verify again* and the review), held pages and trusted sources, agent actions,
+  deviations, qualifications, *Verify a signature*, and past sessions with the **log check** (the session log against
+  the hash AQT wrote to the audit trail, `GET /api/sessions/<id>/check`). Record lists are tables in a Wide window and
+  stack into rows below 600 px; a record opens in a sheet. A link to one record selects it whatever list or state it
+  is in, and the evidence checks (ALCOA++) show in place. Addresses of 0.3 (`/evidence/...`, `/changes`) keep working.
+  A lost observation or a session that was not observed leaves the queue once a person marks it as seen on its
+  Activity page (`POST /api/sessions/<id>/seen`, recorded as `ui.session.seen`); the session stays listed.
+- **Projects** lists the connected folders with their light; a project's page (`/projects/<n>`) shows what the agents
+  get there, its changes, its observed sessions and folders, and **Disconnect** (`POST /api/projects/disconnect`:
+  AQT stops listing the folder; nothing in it changes). The **change page** reads like a case, with Plan, Checks,
+  Review, Gate and Release as a five-segment meter and the options of the step that waits.
+- **Settings**: You, Recording, Notifications, Appearance and language, Observation, Machines, App and updates, each
+  row with one sentence of what it does; the checks of `aqt status` sit under *Diagnostics*. Test mode can be switched
+  off (`POST /api/settings/test-mode`) and the log review's values returned to the built-in ones
+  (`POST /api/trail/review-params/reset`), both recorded under the person's ID, also from their cases. **Help** holds
+  the practice case, the keys, the words and the `aqt` command.
+- The header readout, the Overview's headline, the REC lamp, the status rows and the count now come from one state
+  (`static/state.js`). "Quiet" and "Nothing needs you" appear only while recording works, setup is done, the log is
+  not in doubt and no case waits; otherwise the Overview says what is true and offers one primary action. REC reads
+  *Rec off* in red while nothing is recorded, every row with a problem opens its fix, and a row that only informs is
+  no longer a key.
+- `aqt core --stdio`: the `count` of a `queue` event is now the number of cases in lane `now`, the number the app
+  shows; `items` still holds the whole queue.
+- Every case opens in the same four blocks: its kind, subject and age with one sentence of what happened, *Why it
+  matters*, the *Evidence* in a screen, and *Your options*, each an equal key with its consequence and a line saying
+  whether it can be undone. A case without a decision in the app offers *Copy for the agent* (a request to paste into
+  the agent's session; nothing is recorded) and *Check again*; terminal commands, IDs and hashes sit under *Details*.
+  Held content is *handed over*, plans and actions are *approved*, a finished change is *released*; handing over a
+  held page still needs the whole page on screen first. On open the case title has the focus, so Enter and Space do
+  nothing, and a read-only window explains itself where the options would be.
+- Every signature goes through one sign pad, a sheet from the bottom: what you sign, who signs, the reason, the
+  passphrase (with show and hide), *What exactly is signed?* and one *Sign* key. A wrong passphrase keeps the pad open.
+  After signing, a *Recorded* module shows the record and offers the next case, or *Hide* (back to the Overview in a
+  browser).
+- The Overview takes each case's lane from the core (`lane`), names rows by kind and subject, and opens a change in
+  progress on its change page.
+- The page is the AQT companion's Instrument shell: one header (back key or the AQT mark, one status readout,
+  a REC lamp that is green while the trail's writer runs, and *More*), one fluid column of at most 760 px, no rail,
+  no inspector column and no top-level tabs. The colouring follows the system (Studio grey or Night shift) or is
+  chosen under *More* (also Lagoon and Cold steel); fonts (Barlow, Barlow Condensed, IBM Plex Mono) and an icon
+  sprite are bundled, so the CSP stays `'self'`. `aqt ui` serves the fonts from `static/fonts/`.
+- The Overview (`/`) groups the queue into *Needs you now*, *For later* and *In progress*, says "Nothing needs
+  you" with three quiet lines when nothing waits, and shows one notice with its fix when AQT itself needs a
+  hand. It redraws itself when the queue changes, on each queue event of the desktop app and when the window
+  becomes visible, keeping the scroll position and the focused row.
+- *More* holds Projects, Changes, Evidence, Settings and a new *Help* page (`/help`: keys and words), the
+  colouring and the language; in the desktop app also *Keep on top* and *Wide view*, when the app offers them.
+  Every 0.3.0 page stays reachable and takes the new colours through a variable bridge. Esc closes a menu or
+  sheet, else goes back one level.
+- Overview cases carry `lane` and `state`. Writer and spool cases escalate after sustained interruptions.
+- Stdio `queue` events include the current cases and their states, plus a `--lang en|de` option for titles.
+
 ## 0.3.0 — 2026-11-14
 
 - Packaging: released at 0.3.0, the version of every AQT package; the other AQT packages it needs are required at `>=0.3,<0.4`.

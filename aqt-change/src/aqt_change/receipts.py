@@ -322,12 +322,16 @@ def _run_one(ledger, argv, plan, rel, item_id, junit, timeout, echo) -> dict:
     return ledger.emit(record)
 
 
-def attest(ledger: Ledger, plan_path: str, item: str, evidence: list[str], reason: str) -> dict:
+def attest(ledger: Ledger, plan_path: str, item: str, evidence: list[str], reason: str, *,
+           who: dict | None = None) -> dict:
+    """Record evidence for a manual verification item. ``who`` is the actor of the record; by default the one
+    running this (an agent context is an agent; ``aqt-change attest``). AQT's app passes the person whose key the
+    passphrase just unlocked, after its own human check; the record is the same otherwise."""
     if not reason or not reason.strip():
         raise usage("reason_required", "attest needs --reason")
     rel, plan = read_plan(ledger, plan_path)
     require_valid(plan, rel)
-    if status(ledger, rel)["state"] == "unregistered":
+    if status(ledger, ledger.abs(rel))["state"] == "unregistered":      # by its full path: no working-directory guess
         raise refused("plan_unregistered", f"{rel} is not registered")
     found = plan.item(item)
     if not found or found.section != "verification":
@@ -341,7 +345,7 @@ def attest(ledger: Ledger, plan_path: str, item: str, evidence: list[str], reaso
             files.append({"path": relpath, "sha256": bytes_hash(ledger.abs(relpath).read_bytes())})
         except FileNotFoundError as error:
             raise usage("evidence_missing", f"evidence file not found: {relpath}") from error
-    who = current_actor(ledger.config.actor)
+    who = who or current_actor(ledger.config.actor)
     data = {"plan_id": plan.id, "plan_ref": plan.id, "item": item, "kind": "manual", "argv": [],
             "exit_code": 0, "passed": True, "outcome": "attested", "counts": {}, "evidence": files,
             "tree_fingerprint": ledger.fingerprint([rel], scope=plan.declared_paths, plan_id=plan.id),

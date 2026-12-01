@@ -108,8 +108,10 @@ class ChangesView:
             plan["error"] = str(error)
             return plan
         try:
+            from aqt_change.plan import basis_hash
             self._details(ledger, plan, public, items, evidence, with_release)
             plan["open_tasks"] = [{"id": t.id, "text": t.text} for t in parsed.tasks if not t.checked]
+            plan["basis"] = basis_hash(parsed)             # a person's confirmation is bound to this plan version
         except Exception as error:  # noqa: BLE001 - one malformed mirror line must not take down the queue
             problem = Text("ui.changes.plan_unreadable", "plan {plan} cannot be shown: {error}", plan=plan["plan_id"],
                            error=f"{type(error).__name__}: {error}")
@@ -123,10 +125,15 @@ class ChangesView:
                     reasons=[{**r, "text": REASONS.get(r.get("code"), r.get("code"))} for r in public["reasons"]],
                     approval=public.get("approval"), finish=public.get("finish"),
                     evaluated_at=public.get("evaluated_at"), reviews=public.get("reviews", []))
+        plan["waivers"] = [{"item": text_field(w, "item"), "reason": text_field(w, "reason")}
+                           for w in public.get("waivers") or [] if isinstance(w, dict)]
         for item_id, item in items.items():
+            attested = ledger.record(item["receipt"]) if item.get("manual") and item.get("receipt") else None
             plan["receipts"].append({"item": item_id, "text": item.get("text"), "state": item.get("state"),
                                      "manual": item.get("manual"), "receipt": item.get("receipt"),
                                      "attested_by": item.get("attested_by"),
+                                     "attest_reason": text_field(attested, "reason"),        # agent-written: data
+                                     "attest_actor": text_field((attested or {}).get("actor"), "id"),
                                      "commands": [{"command": c.get("command"), "state": c.get("state"),
                                                    "receipt": c.get("receipt"), "counts": c.get("counts"),
                                                    "outcome": c.get("outcome")}
@@ -230,6 +237,61 @@ class ChangesView:
         return {"project": position, "root": str(root), "plan": plan, "steps": timeline(plan),
                 "release_policy": policy, "signers": _signers(),
                 "installed": {"aqt-change": True, "aqt-signoff": installed("aqt_signoff")}}
+
+    def attest_item(self, index, plan_id: str, *, item: str, shown_basis: str, reason: str, passphrase: str,
+                    signer_id: str | None, human_check: Callable) -> dict:
+        """A person confirms one manual verification item: the same function and record as ``aqt-change attest``
+        (a ``change.receipt`` with ``outcome: attested``), under the signer whose key the passphrase unlocked. The
+        record carries no signature, as on the command line. Bound to the plan version shown (its semantic hash) and
+        the item; refused from an agent (recorded), for an item that is not manual or that a person already
+        confirmed, and without a reason."""
+        from aqt_change import ChangeError, Ledger
+        from aqt_change.plan import basis_hash
+        from aqt_change.plans import read_plan
+        from aqt_change.receipts import Freshness, attest, evaluate
+        from aqt_evidence import actor
+        require("aqt_change", "aqt-change")
+        root = self.projects[self.project_index(index)]
+        plan_id = plan_ref(plan_id)
+        so = open_signoff(passphrase=passphrase, human_check=human_check)
+
+        def confirm():
+            guard_first(so, "change.attest", signer_id)          # an agent is refused and recorded first
+            signer = so.signer_entry(signer_id or None)
+            if not (reason or "").strip():
+                raise UsageProblem(Text("ui.changes.reason_required", "A reason is required."))
+            try:
+                ledger = Ledger.open(root)
+                state = next((x for x in ledger.plan_states()
+                              if str(x.get("plan_id") or Path(str(x.get("path"))).stem) == plan_id), None)
+                if state is None:
+                    raise NotFound(f"no plan {plan_id} in {root}")
+                rel = state["path"]
+                _, plan = read_plan(ledger, str(ledger.abs(rel)))
+                entry = evaluate(ledger, plan, Freshness(ledger)).get(item)
+            except ChangeError as error:
+                raise UsageProblem(message(error)) from error
+            if basis_hash(plan) != shown_basis:
+                raise Stale(Text("ui.changes.plan_changed", "the plan changed since it was shown; nothing was recorded. "
+                                 "Look at the check again."))
+            if entry is None or not entry.get("manual"):
+                raise UsageProblem(Text("ui.changes.not_manual", "{item} is not a manual check of this plan",
+                                        item=str(item)[:40]))
+            if entry.get("state") == "ok" and entry.get("attested_by") == "human":
+                raise Stale(Text("ui.changes.already_confirmed", "a person already confirmed {item}; nothing was "
+                                 "recorded", item=item))
+            so.unlock(signer, "change attest")                  # a wrong passphrase stops here, recorded by aqt-signoff
+            try:
+                return attest(ledger, str(ledger.abs(rel)), item, [], reason.strip(), who=actor("human", signer.id))
+            except ChangeError as error:
+                raise UsageProblem(message(error)) from error
+        stored, refusal = signoff_call(so, confirm)
+        if refusal:
+            return refusal
+        self.forget(root)                                       # the gate is evaluated again
+        done = Text("ui.changes.attested", "check {item} confirmed", item=item)
+        return {"ok": True, "message": done, **coded_fields("message", done), "record_id": stored.get("id"),
+                "record_type": stored.get("type"), "time": stored.get("time"), "item": item}
 
     def sign_release(self, index, plan_id: str, *, shown_record: str, shown_sha256: str, shown_path: str,
                      reason: str, passphrase: str, signer_id: str | None, human_check: Callable) -> dict:
@@ -678,8 +740,12 @@ def timeline(plan: dict) -> list[dict]:
     plan_codes = having("approval_")
     steps.append({"id": "plan", "codes": plan_codes, "state": "done" if approval.get("state") == "signed"
                   else "evidence" if not approval.get("record") else "person" if plan_codes else "open"})
-    person = having(*PERSON_CHECK_CODES)
-    waiting = having(*CHECK_CODES)
+    manual = {r.get("item") for r in plan.get("receipts") or [] if isinstance(r, dict) and r.get("manual")}
+    reasons = [r for r in plan.get("reasons") or [] if isinstance(r, dict)]
+    by_person = [r for r in reasons if r.get("code") in ("receipt_missing", "receipt_stale") and r.get("item") in manual]
+    person = having(*PERSON_CHECK_CODES) + [r["code"] for r in by_person]
+    waiting = [r.get("code", "") for r in reasons if r not in by_person
+               and any(r.get("code", "") == n or (n.endswith("_") and r.get("code", "").startswith(n)) for n in CHECK_CODES)]
     steps.append({"id": "checks", "codes": waiting + person,
                   "state": "evidence" if waiting else "person" if person else "done"})
     person = having(*PERSON_REVIEW_CODES)

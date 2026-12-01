@@ -5,10 +5,15 @@ fn main() {
         "core_request",
         "save_file",
         "desktop_settings",
-        "show_notifications",
+        "overview_seen",
+        "window_state",
+        "set_window_mode",
+        "set_keep_on_top",
+        "hide_window",
         "pick_folder",
         "machines",
         "updates",
     ]);
+    println!("cargo:rerun-if-changed=icons/tray"); // built into the app by src/tray_icons.rs
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).expect("tauri-build failed");
 }

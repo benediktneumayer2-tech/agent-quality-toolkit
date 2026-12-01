@@ -17,28 +17,33 @@ OLD = ("/health", "/trail", "/quarantine", "/signatures", "/capa", "/qualificati
 
 def test_areas_setup_and_old_addresses_are_the_page_shell(env, ui_factory):
     client = ui_factory()
-    for page in ("/", "/changes", "/projects", "/evidence", "/evidence/trail", "/evidence/signatures",
-                 "/evidence/quarantine", "/evidence/capa", "/evidence/qualifications", "/evidence/export",
-                 "/settings", "/welcome", *OLD):
+    for page in ("/", "/projects", "/projects/0", "/projects/12", "/records", "/records/trail", "/records/held",
+                 "/records/actions", "/records/deviations", "/records/qualifications", "/records/signatures",
+                 "/records/sessions", "/settings", "/welcome", "/help",
+                 # the addresses of 0.3, which the page sends to their new place
+                 "/changes", "/evidence", "/evidence/trail", "/evidence/signatures", "/evidence/quarantine",
+                 "/evidence/capa", "/evidence/qualifications", "/evidence/export", *OLD):
         status, raw, _ = client.get(page, key=False)
         assert status == 200 and b'<script type="module" src="/static/app.js">' in raw, page
-    for page in ("/evidence/nothing", "/evidence/trail/x", "/setup", "/projects/x"):
+    for page in ("/evidence/nothing", "/evidence/trail/x", "/setup", "/projects/x", "/projects/0/x", "/records/nothing",
+                 "/records/trail/x"):
         assert client.get(page, key=False)[0] == 404, page
 
 
 def test_the_page_sends_every_old_view_to_its_new_place():
     app = (STATIC / "app.js").read_text()
     moved = app[app.index("const MOVED = {"):app.index("};", app.index("const MOVED = {"))]
-    for old in OLD:
-        assert re.search(rf'"{old}": "/(settings|evidence/\w+)"', moved), old
+    for old in (*OLD, "/evidence", "/evidence/trail", "/evidence/quarantine", "/evidence/capa", "/evidence/export", "/changes"):
+        assert re.search(rf'"{old}": "/(settings|records|records/\w+|projects)"', moved), old
     assert 'history.replaceState(null, "", moved + location.search + location.hash)' in app
 
 
 def test_the_passphrase_stays_in_page_memory_only():
     app = (STATIC / "app.js").read_text()
-    writes = re.findall(r"(?:local|session)Storage\.setItem\(([^,]+),", app)
-    assert sorted(writes) == ['"aqt-ui-key"', '"aqt-ui-lang"'], writes
-    assert "pendingPass = \"\"" in app                 # dropped once the signing key is made
+    scripts = "".join(path.read_text() for path in sorted(STATIC.glob("*.js")))
+    writes = re.findall(r"(?:local|session)Storage\.setItem\(([^,]+),", scripts)
+    assert sorted(writes) == ['"aqt-ui-key"', '"aqt-ui-lang"', '"aqt-ui-text"', '"aqt-ui-theme"'], writes      # text: the text size
+    assert "pendingPass" not in app       # the first run makes the key from the field at once; nothing is held
 
 
 def test_the_overview_says_whether_setup_is_needed(trail, signer, ui_factory):
@@ -149,7 +154,7 @@ def test_record_the_outcome_of_an_action_that_ran_unseen(trail, signer, ui_facto
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
 def test_the_page_scripts_parse_as_modules(tmp_path):
     """The browser loads app.js as an ES module; a syntax error there leaves an empty window."""
-    for name in ("app.js", "i18n.js", "messages.js", "text.js"):
+    for name in ("app.js", "i18n.js", "messages.js", "text.js", "theme.js", "icons.js", "state.js", "activity.js"):
         copy = tmp_path / (Path(name).stem + ".mjs")
         copy.write_text((STATIC / name).read_text(encoding="utf-8"), encoding="utf-8")
         done = subprocess.run(["node", "--check", str(copy)], capture_output=True, text=True, timeout=60)

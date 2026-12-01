@@ -5,7 +5,11 @@
 mod core;
 mod desktop;
 mod machines;
+mod notify;
+mod tray;
+mod tray_icons;
 mod updates;
+mod window;
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -78,10 +82,15 @@ async fn core_session(machines: State<'_, Machines>) -> Result<Value, String> {
 /// The core's answer; else {"message", "sent"}: `sent` when the request had reached the core (or the SSH
 /// connection to it) and no answer came, so its outcome is unknown. The app never sends it again.
 #[tauri::command]
-async fn core_request(machines: State<'_, Machines>, method: String, path: String, body: Option<Value>) -> Result<Value, Value> {
+async fn core_request(app: AppHandle, machines: State<'_, Machines>, method: String, path: String, body: Option<Value>) -> Result<Value, Value> {
+    let body = body.unwrap_or(Value::Null);
+    if matches!(method.as_str(), "GET" | "POST") && path.split('?').next() == Some(desktop::AUTOSTART_ROUTE) {
+        return desktop::autostart_route(&app, &machines, &method, body).await
+            .map_err(|error| json!({"message": error.message, "sent": error.sent}));
+    }
     let core = machines.core();
     let answer = core
-        .request(&method, &path, body.unwrap_or(Value::Null))
+        .request(&method, &path, body)
         .await
         .map_err(|error| json!({"message": error.message, "sent": error.sent}))?;
     if answer.get("status").and_then(Value::as_u64) == Some(200) {
@@ -232,37 +241,54 @@ fn main() {
             core_request,
             save_file,
             desktop::desktop_settings,
-            desktop::show_notifications,
+            notify::overview_seen,
+            window::window_state,
+            window::set_window_mode,
+            window::set_keep_on_top,
+            window::hide_window,
             pick_folder,
             machines::machines,
             updates::updates
         ])
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if desktop::keep_running(window.app_handle()) {
-                    api.prevent_close();
-                    let _ = window.hide();
+        .on_window_event(|native, event| {
+            let app = native.app_handle();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if let Some(main) = app.get_webview_window("main") {
+                        if desktop::close_to_tray(app) {
+                            api.prevent_close();
+                            desktop::hide_or_minimize(&main);
+                        } else {
+                            window::save_geometry(&main);
+                        }
+                    }
                 }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    if let Some(main) = app.get_webview_window("main") {
+                        window::geometry_changed(main);
+                    }
+                }
+                WindowEvent::Focused(true) => {
+                    if let Some(main) = app.get_webview_window("main") {
+                        window::finish_mode_switch(&main);
+                    }
+                    let _ = native.request_user_attention(None);
+                    #[cfg(target_os = "macos")]
+                    notify::activation(app);
+                }
+                _ => {}
             }
         })
         .setup(move |app| {
             if !smoke_mode {
                 updates::start(app.handle()); // an agreed update installs here, before the core starts
             }
-            // this computer's core, or the core of the machine chosen in Settings, started over SSH
+            // This computer's core and, when selected, the core of a machine over SSH.
+            notify::init(app.handle(), read_only);
             let machines = Machines::start(app.handle(), core_command(app.handle(), read_only), read_only);
             app.manage(machines);
-            let tray = !smoke_mode && desktop::wait_for_tray_host(if hidden { 10 } else { 0 });
-            let tray = tray && desktop::create_tray(app.handle()).map_err(|e| eprintln!("[aqt desktop] no tray: {e}")).is_ok();
-            if !tray && !smoke_mode {
-                eprintln!("[aqt desktop] no tray icon here: closing the window quits the app");
-            }
             let (nav, popup) = (app.handle().clone(), app.handle().clone());
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("/".into()))
-                .title("Agent Quality Toolkit")
-                .inner_size(1280.0, 820.0)
-                .min_inner_size(720.0, 480.0)
-                .visible(!(hidden && tray))
+            let builder = WebviewWindowBuilder::new(app.handle(), "main", WebviewUrl::App("/".into()))
                 .on_navigation(move |url| {
                     let inside = is_app_page(url);
                     if !inside {
@@ -279,8 +305,15 @@ fn main() {
                         let _ = PAGE_LOADED.set(ms());
                         desktop::page_loaded(&window);
                     }
-                })
-                .build()?;
+                });
+            window::build(app.handle(), builder, hidden)?;
+            tray::refresh(app.handle());
+            if !smoke_mode {
+                tray::start(app.handle());
+            }
+            if !hidden {
+                desktop::show(app.handle());
+            }
             // aqt:// links: the one this start was given, and those of later starts and clicks
             let links = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
@@ -301,9 +334,18 @@ fn main() {
         .build(context)
         .expect("could not build the app");
     app.run(|app, event| match event {
-        RunEvent::Exit => app.state::<Machines>().core().stop(),
+        RunEvent::Exit => {
+            if let Some(main) = app.get_webview_window("main") {
+                window::save_geometry(&main);
+            }
+            app.state::<Machines>().stop();
+        }
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => desktop::show(app), // a click on the Dock icon
+        RunEvent::Reopen { .. } => {
+            if !notify::activation(app) {
+                desktop::show(app);
+            }
+        }
         _ => {}
     });
 }

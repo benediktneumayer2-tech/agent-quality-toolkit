@@ -28,7 +28,8 @@ from pathlib import Path
 
 from aqt_evidence import Text, text_join
 
-from .checks import FAIL, OK, SKIP, WARN, Check, Context, Result, StepSkipped, _trail, command_name
+from .checks import (FAIL, NAMES, OK, SKIP, WARN, Check, Context, Result, StepSkipped, _trail,
+                     bundled_hook_launcher, command_name)
 from .tools import TOOLS
 
 MODULES = {"aqt-trail": "aqt_trail", "aqt-quarantine": "aqt_quarantine", "aqt-change": "aqt_change",
@@ -36,10 +37,7 @@ MODULES = {"aqt-trail": "aqt_trail", "aqt-quarantine": "aqt_quarantine", "aqt-ch
            "aqt-sensei": "aqt_sensei", "aqt-ui": "aqt_ui"}
 
 # aqt-trail's Claude Code hooks (manual 4.8, aqt-trail/examples/claude-code-hooks.json): (event, matcher).
-# Hooks call the one stable command `aqt <tool> ...`: the same name for a pip or uv install and for the
-# desktop app's runtime (/usr/bin/aqt from the .deb, ~/.local/bin/aqt for the AppImage), never the path of an
-# interpreter or of an app folder that can move. Where another aqt (aqtinstall's) comes first on PATH they
-# call its second name, `aqt-toolkit <tool> ...` (checks.command_name).
+# The Linux bundle's hooks call its installed launcher by path. Pip and uv hooks use aqt or aqt-toolkit on PATH.
 TRAIL_HOOK = "aqt trail hook claude-code"
 SCRIPTS = {script: name for name, (_module, script, _dist) in TOOLS.items()}      # aqt-trail -> trail
 TRAIL_EVENTS = (("SessionStart", None), ("UserPromptSubmit", None), ("PreToolUse", "*"), ("PostToolUse", "*"),
@@ -62,8 +60,7 @@ DECISIONS = {
 }
 
 BEGIN, END = "<!-- aqt:begin -->", "<!-- aqt:end -->"
-# The agent-instruction texts name the commands as `{aqt} <tool> ...`: `aqt` (or `aqt-toolkit`, see
-# checks.command_name), which every installation has, also the desktop app's runtime without `aqt-change`.
+# The agent instructions use the same command as the hooks.
 CHANGE_MD = """## Change control (aqt-change)
 
 - Work on a change under a plan: `{aqt} change plan new plans/<id>.md --id <id> --title "<title>"`, fill in the
@@ -240,8 +237,13 @@ def read_settings(ctx: ProjectContext, path: Path) -> dict | None:
     return data
 
 
+def agent_command() -> str:
+    launcher = bundled_hook_launcher()
+    return shlex.quote(str(launcher)) if launcher else command_name()
+
+
 def stable_command(command: str, name: str = "aqt") -> str:
-    """``aqt-quarantine hook claude-code`` -> ``aqt quarantine hook claude-code`` (``name``: aqt or aqt-toolkit)."""
+    """``aqt-quarantine hook claude-code`` -> ``aqt quarantine hook claude-code``, with the selected command."""
     first, _, rest = command.partition(" ")
     if first == "aqt":
         first, _, rest = rest.partition(" ")
@@ -257,7 +259,7 @@ def _snippet_hooks(tool: str, snippet: dict, name: str) -> list[tuple]:
 def wanted_hooks() -> list[tuple[str, str, str | None, str]]:
     """(tool, event, matcher, command) for the installed tools, ordered by event as in manual 4.8."""
     hooks = []
-    name = command_name()
+    name = agent_command()
     if installed("aqt-trail"):
         hooks += [("aqt-trail", event, matcher, stable_command(TRAIL_HOOK, name)) for event, matcher in TRAIL_EVENTS]
     if installed("aqt-quarantine"):
@@ -289,23 +291,36 @@ def _command(value) -> str:
     return " ".join(["aqt" if program == "aqt-toolkit" else program, *parts[1:]])
 
 
-def _has_hook(data: dict, event: str, matcher, command: str) -> bool:
+def _hook_handlers(data: dict, event: str, matcher):
     for group in data.get("hooks", {}).get(event, []):
-        if _matcher(group.get("matcher")) == _matcher(matcher) and any(
-                _command(handler.get("command", "")) == _command(command) for handler in group.get("hooks", [])):
-            return True
-    return False
+        if _matcher(group.get("matcher")) == _matcher(matcher):
+            yield from group.get("hooks", [])
+
+
+def _legacy_commands(command: str) -> tuple[str, ...]:
+    """The PATH-based commands older versions wrote in the project."""
+    program, *args = shlex.split(command)
+    return tuple(shlex.join([name, *args]) for name in NAMES) if Path(program).is_absolute() else ()
+
+
+def _has_hook(data: dict, event: str, matcher, command: str, *, migrate: bool) -> bool:
+    legacy = _legacy_commands(command) if migrate else ()
+    normalized = _command(command)
+    return any(value not in legacy and _command(value) == normalized
+               for handler in _hook_handlers(data, event, matcher) if (value := handler.get("command")))
 
 
 def deny_rules() -> list[str]:
     rules = []
+    launcher = bundled_hook_launcher()
+    names = (*NAMES, shlex.quote(str(launcher))) if launcher else NAMES
     for dist, subcommands in DECISIONS.items():
         if installed(dist):
             tool = dist.removeprefix("aqt-")
             for sub in subcommands:
-                rules += [f"Bash({dist} {sub}:*)", f"Bash(aqt {tool} {sub}:*)", f"Bash(aqt-toolkit {tool} {sub}:*)"]
+                rules += [f"Bash({dist} {sub}:*)", *(f"Bash({name} {tool} {sub}:*)" for name in names)]
     if installed("aqt-ui"):
-        rules += ["Bash(aqt-ui:*)", "Bash(aqt ui:*)", "Bash(aqt-toolkit ui:*)"]
+        rules += ["Bash(aqt-ui:*)", *(f"Bash({name} ui:*)" for name in names)]
     from aqt_evidence import state_dir
     edit = [state_dir(), config_dir()]
     if installed("aqt-quarantine"):
@@ -338,7 +353,9 @@ def claude_state(ctx: ProjectContext) -> tuple[dict, list[tuple], list[str]]:
         data = read_settings(ctx, path)
         if data is not None:
             sources[path] = data
-    hooks = [hook for hook in wanted_hooks() if not any(_has_hook(data, *hook[1:]) for data in sources.values())]
+    target = settings_target(ctx)
+    hooks = [hook for hook in wanted_hooks()
+             if not any(_has_hook(data, *hook[1:], migrate=path == target) for path, data in sources.items())]
     present = {rule for data in sources.values() for rule in data.get("permissions", {}).get("deny", [])
                if isinstance(rule, str)}
     return sources, hooks, [rule for rule in deny_rules() if rule not in present]
@@ -391,6 +408,11 @@ def _merge_settings(ctx: ProjectContext, hooks: bool, deny: bool = True) -> None
     data = sources.get(target, {})
     if hooks:
         for _tool, event, matcher, command in missing_hooks:
+            legacy = _legacy_commands(command)
+            old = next((h for h in _hook_handlers(data, event, matcher) if h.get("command") in legacy), None)
+            if old is not None:
+                old["command"] = command
+                continue
             group = {} if matcher is None else {"matcher": matcher}
             group["hooks"] = [{"type": "command", "command": command}]
             data.setdefault("hooks", {}).setdefault(event, []).append(group)
@@ -415,7 +437,7 @@ def instructions_block() -> str:
         parts += [CLAUDE_MD.strip(), ""]
     if installed("aqt-change"):
         parts += [CHANGE_MD.strip(), ""]
-    return "\n".join([*parts, PERSON_MD.strip(), END]).replace("{aqt}", command_name())
+    return "\n".join([*parts, PERSON_MD.strip(), END]).replace("{aqt}", agent_command())
 
 
 def with_block(text: str, block: str) -> str:
@@ -680,19 +702,22 @@ def check_git_hook(ctx: ProjectContext) -> Result:
     if not hook.exists():
         return Result(WARN, Text("cli.project.git_hook.missing", "no git commit-msg hook: commits are not checked for valid "
                                  "AQT-* trailers (optional)"),
-                      f"{command_name()} change hooks install-git")
+                      f"{agent_command()} change hooks install-git")
     text = hook.read_text(encoding="utf-8", errors="replace")
     if any(f"{program} hook commit-msg" in text
-           for program in ("aqt_change.cli", "aqt-change", "aqt change", "aqt-toolkit change")):
+           for program in ("aqt_change.cli", "aqt-change", "aqt change", "aqt-toolkit change")) or any(
+               _command(line[5:]) == "aqt change hook commit-msg $1" for line in text.splitlines()
+               if line.startswith("exec ")):
         return Result(OK, Text("cli.project.git_hook.ok", "the commit-msg hook runs aqt-change ({file})", file=show(ctx, hook)))
     return Result(WARN, f"{show(ctx, hook)} does not run aqt-change: AQT-* trailers are not checked (optional)",
-                  f"add the line  {command_name()} change hook commit-msg \"$1\"  to {show(ctx, hook)}", can_apply=False)
+                  f"add the line  {agent_command()} change hook commit-msg \"$1\"  to {show(ctx, hook)}", can_apply=False)
 
 
 def step_git_hook(ctx: ProjectContext) -> None:
     from aqt_change.hooks import install_git_hook
     from aqt_change.ledger import Ledger
-    ctx.say(f"wrote {show(ctx, install_git_hook(Ledger.open(ctx.root), name=command_name()))}")
+    launcher = bundled_hook_launcher() or command_name()
+    ctx.say(f"wrote {show(ctx, install_git_hook(Ledger.open(ctx.root), name=launcher))}")
 
 
 # -- committed -------------------------------------------------------------------------------

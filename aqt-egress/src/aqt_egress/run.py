@@ -59,7 +59,7 @@ def _log_to(path: Path):
 
 
 class Terminated(SystemExit):
-    """SIGTERM or SIGHUP before the proxy took over the signals: end the box, then exit."""
+    """A termination signal before the proxy took over: end the box, then exit."""
 
 
 def _terminate(signum, _frame):
@@ -71,7 +71,10 @@ def run(command: list[str], *, project: Path, settings: Settings, private_tmp: b
         raise ValueError("no command given (aqt egress run -- COMMAND ...)")
     # from the start: a SIGTERM/SIGHUP while the box is being set up ends the box (the except below),
     # instead of killing this process with no cleanup
-    previous = {signum: signal.signal(signum, _terminate) for signum in (signal.SIGTERM, signal.SIGHUP)}
+    signals = [signal.SIGTERM, signal.SIGHUP]
+    if aqt_platform.IS_MACOS:
+        signals.extend((signal.SIGINT, signal.SIGQUIT))
+    previous = {signum: signal.signal(signum, _terminate) for signum in signals}
     try:
         return _run(command, project=project, settings=settings, private_tmp=private_tmp, say=say)
     finally:
@@ -189,7 +192,21 @@ async def _serve(box: BoxProcess, sockets: dict, addon: Egress, ca_dir: Path, up
     servers = await serve_listeners(master, addon, sockets)
     transports = [(await loop.create_datagram_endpoint(lambda: ResolverProtocol(addon.on_lookup), sock=sockets[name]))[0]
                   for name in ("dns", "dns6") if name in sockets]
-    loop.add_signal_handler(signal.SIGINT, lambda: None)        # the terminal's Ctrl-C is for the boxed command
+    keyboard_signals = (signal.SIGINT,)
+    if aqt_platform.IS_MACOS:
+        keyboard_signals += (signal.SIGQUIT,)
+
+        def forward(signum):
+            if box.process.poll() is None:
+                try:
+                    os.killpg(box.init_pid, signum)
+                except ProcessLookupError:
+                    pass
+
+        for signum in keyboard_signals:
+            loop.add_signal_handler(signum, forward, signum)
+    else:
+        loop.add_signal_handler(signal.SIGINT, lambda: None)    # the terminal's Ctrl-C is for the boxed command
     for signum in (signal.SIGTERM, signal.SIGHUP):
         loop.add_signal_handler(signum, box.process.terminate)
 
@@ -223,6 +240,6 @@ async def _serve(box: BoxProcess, sockets: dict, addon: Egress, ca_dir: Path, up
             await asyncio.wait_for(running, 5)
     except (asyncio.TimeoutError, Exception) as error:  # noqa: BLE001 - shutting down anyway
         log(f"proxy shutdown: {error!r}")
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for signum in (*keyboard_signals, signal.SIGTERM, signal.SIGHUP):
         loop.remove_signal_handler(signum)
     return code

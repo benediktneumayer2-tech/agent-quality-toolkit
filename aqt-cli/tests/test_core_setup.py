@@ -4,15 +4,19 @@ HOME and XDG folders and a fake ``systemctl --user`` (conftest.env)."""
 
 import json
 import os
+import shlex
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
 from aqt_evidence import platform
 from aqt_signoff.settings import load_settings
 from aqt_trail.config import load_config
+from aqt_trail.state import init_state, open_writer
 
-from aqt_cli import checks
+from aqt_cli import checks, project
 from aqt_ui.config import UiConfig
 from aqt_ui.core import Core
 from aqt_ui.guard import Guard, Mode
@@ -51,6 +55,68 @@ def set_up_machine(core, systemd, start_writer):
     for step in ("trail.init", "service", "writer"):
         status, body = post(core, "/api/setup/apply", {"check": step})
         assert status == 200 and body["ok"], (step, body)
+
+
+@LINUX_SYSTEMD
+def test_recorder_reuses_the_socket_before_touching_the_service_manager(systemd, start_writer):
+    init_state(load_config())
+    start_writer()
+    systemd.available = True
+    status, answer = post(core_for(), "/api/setup/apply", {"check": "writer"})
+    assert status == 200 and answer["ok"] and not answer["hosted"] and not answer["applied"]
+    assert systemd.calls == []
+
+
+@LINUX_SYSTEMD
+def test_recorder_still_installs_and_starts_with_systemd(systemd, start_writer):
+    systemd.available = True
+    systemd.on_start = start_writer
+    status, answer = post(core_for(), "/api/setup/apply", {"check": "writer"})
+    assert status == 200 and answer["ok"] and answer["applied"] and not answer["hosted"]
+    assert checks.unit_path().is_file() and ("enable", "--now", "aqt-trail") in systemd.calls
+
+
+def test_recorder_is_hosted_restarted_and_stopped_without_a_service_manager():
+    core = core_for()
+    config = load_config()
+    try:
+        core.trail.verify_now(wait=True)  # the desktop starts before any trail exists
+        status, answer = post(core, "/api/setup/apply", {"check": "writer"})
+        assert status == 200 and answer["ok"] and answer["hosted"]
+        deadline = time.monotonic() + 5
+        while True:
+            overview = get(core, "/api/overview")[1]
+            assert overview["status"]["state"] in ("unverified", "intact")
+            if not overview["status"]["verifying"]:
+                assert overview["status"]["state"] == "intact"
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        first = core.recorder._child
+        assert first is not None and checks._writer_head(config)
+        first.kill()  # this test owns the child
+        first.wait(timeout=5)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not checks._writer_head(config, timeout=0.2):
+            time.sleep(0.05)
+        assert core.recorder._child is not first and checks._writer_head(config)
+    finally:
+        core.recorder.close()
+    assert not checks._writer_head(config)
+    last = json.loads(config.trail_path.read_text().splitlines()[-1])
+    assert last["action"] == "service.stop"
+
+
+def test_recorder_reports_the_lock_when_its_socket_is_unreachable():
+    config = load_config()
+    init_state(config)
+    writer = open_writer(config)  # owns the lock without listening on this socket
+    try:
+        status, answer = post(core_for(), "/api/setup/apply", {"check": "writer"})
+        assert status == 200 and not answer["ok"] and answer["reason_code"] == "recorder_locked"
+        assert answer["socket"] == str(config.socket_path) and answer["error"] == str(config.state / "trail.lock")
+    finally:
+        writer.close()
 
 
 def home_text() -> str:
@@ -134,7 +200,9 @@ def test_read_only_and_agent_cores_refuse_every_setup_change(tmp_path, systemd, 
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     for core in (core_for(Mode(False, "started with --read-only", explicit=True)), core_for(parent=AGENT)):
-        for path, body in (("/api/setup/apply", {"check": "trail.init"}), ("/api/setup/enrol", enrol_body()),
+        for path, body in (("/api/setup/apply", {"check": "command"}), ("/api/setup/apply", {"check": "trail.init"}),
+                           ("/api/setup/apply", {"check": "writer"}),
+                           ("/api/setup/enrol", enrol_body()),
                            ("/api/projects/connect", {"path": str(repo), "items": ["instructions", "ui.project"]})):
             status, answer = post(core, path, body)
             assert status == 403 and answer["ok"] is False, (path, answer)
@@ -172,10 +240,186 @@ def test_project_preview_writes_nothing_and_connect_applies_only_the_chosen_item
     rows = {row["id"]: row for row in done["checks"]}
     assert rows["claude.hooks"]["result"] == "ok" and rows["claude.deny"]["result"] == "warn"
 
+    assert get(core, "/api/overview")[1]["project_count"] == 1
     status, listed = get(core, "/api/projects")
     assert status == 200 and [p["root"] for p in listed["projects"]] == [str(repo.resolve())]
     assert core.config.projects and core.changes is not None                       # the core read ui.toml again
-    assert listed["can_disconnect"] is False
+    assert listed["can_disconnect"] is True                                      # Projects › Disconnect
+
+
+def test_guided_setup_resumes_each_step_with_no_service_manager(tmp_path):
+    route = "/api/setup/state"
+    steps = ["cover", "recorder", "you", "project", "try", "tray"]
+
+    def expect(core, step, case_id=None):
+        done = steps if step == "done" else steps[:steps.index(step)]
+        expected = {"step": step, "done": done, "resume": step not in ("cover", "done")}
+        if case_id:
+            expected["practice_case"] = case_id
+        assert get(core, route) == (200, expected)
+
+    first = core_for()
+    expect(first, "cover")
+    assert post(first, route, {"step": "tray"})[0] == 409
+    assert post(first, route, {"done": "cover"})[0] == 200
+    expect(core_for(), "recorder")
+    assert post(first, route, {"step": "recorder"})[0] == 409
+
+    try:
+        assert post(first, "/api/setup/apply", {"check": "trail.init"})[1]["ok"]
+        expect(core_for(), "recorder")
+        assert post(first, "/api/setup/apply", {"check": "writer"})[1]["hosted"]
+        assert post(first, route, {"step": "recorder"})[0] == 200
+    finally:
+        first.recorder.close()
+    second = core_for()
+    try:
+        expect(second, "you")
+        second.recorder.resume()
+        assert second.recorder.hosted
+        assert post(second, "/api/setup/enrol", enrol_body())[1]["ok"]
+        expect(core_for(), "project")
+        project = tmp_path / "project"
+        project.mkdir()
+        assert post(second, "/api/projects/connect", {"path": str(project), "items": ["ui.project"]})[1]["ok"]
+        expect(core_for(), "try")
+        assert post(second, route, {"step": "try"})[0] == 409
+        case_id = post(second, "/api/setup/practice", {})[1]["case_id"]
+        expect(core_for(), "try", case_id)
+        assert post(second, route, {"step": "try", "skip": True})[0] == 409
+        case = f"/api/quarantine/{case_id}"
+        shown = get(second, case)[1]
+        status, result = post(second, f"{case}/release", {"reason": "Guided practice", "passphrase": PASSPHRASE,
+                                                         "content_sha256": shown["content_sha256"]})
+        assert status == 200 and result["ok"], result
+        expect(core_for(), "tray")
+        assert post(second, route, {"step": "tray"})[0] == 200
+        expect(core_for(), "done")
+        assert post(second, route, {"step": "tray"})[1]["resume"] is False
+    finally:
+        second.recorder.close()
+
+
+def test_git_init_only_initializes_a_connected_folder_and_enables_its_checks(tmp_path):
+    project_path = tmp_path / "project"
+    project_path.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    core = core_for()
+    route = "/api/projects/git-init"
+    assert post(core, route, {"project": str(other)})[0] == 400
+    assert not (other / ".git").exists()
+    assert post(core, "/api/projects/connect", {"path": str(project_path), "items": ["ui.project"]})[1]["ok"]
+    before = get(core, "/api/projects")[1]["projects"][0]
+    rows = {row["id"]: row for row in before["checks"]}
+    assert rows["project"]["details"]["fix"] == "git init" and "fix" not in rows["project"]
+    assert rows["project"]["explanation_code"] == "ui.project.choose_git_init"
+    assert not before["git"] and rows["change.settings"]["result"] == "skip"
+    get(core, "/api/changes")                                 # prime the cache before the write
+
+    assert post(core, route, {"project": str(project_path)}) == (200, {"ok": True})
+    after = get(core, "/api/projects")[1]["projects"][0]
+    rows = {row["id"]: row for row in after["checks"]}
+    assert after["git"] and rows["change.settings"]["result"] == "warn"
+    assert get(core, "/api/changes")[1]["projects"][0]["error"] is None
+    config = project_path / ".git" / "config"
+    before = (config.read_bytes(), config.stat().st_mtime_ns)
+    assert post(core, route, {"project": str(project_path)}) == (200, {"ok": True})
+    assert (config.read_bytes(), config.stat().st_mtime_ns) == before
+
+
+@LINUX_SYSTEMD
+def test_appimage_setup_records_from_the_saved_hook_without_path(tmp_path, monkeypatch, start_writer):
+    core = core_for()
+    assert post(core, "/api/setup/apply", {"check": "trail.init"})[1]["ok"]
+    start_writer()
+
+    # Stand in for the AppImage's CLI entry point, using the real toolkit and writer.
+    image = tmp_path / "AQT.AppImage"
+    image.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m aqt_cli.cli "$@"\n')
+    image.chmod(0o755)
+    monkeypatch.setenv("APPIMAGE", str(image))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("HOME", str(tmp_path / "home with spaces"))
+    assert post(core, "/api/setup/apply", {"check": "command"})[1]["ok"]
+    command_check = next(row for row in get(core, "/api/setup")[1]["checks"] if row["id"] == "command")
+    assert command_check["result"] == "ok" and Path(command_check["data"]["path"]).is_absolute()
+
+    repo = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    status, done = post(core, "/api/projects/connect",
+                        {"path": str(repo), "items": ["claude.hooks", "ui.project", "git.hook"]})
+    assert status == 200 and done["ok"], done
+    assert {"claude.hooks", "ui.project", "git.hook"} <= set(done["done"])
+    settings = json.loads((repo / ".claude/settings.json").read_text())
+    command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert shlex.split(command) == [command_check["data"]["path"], "trail", "hook", "claude-code"]
+    payload = {"hook_event_name": "PreToolUse", "session_id": "setup-test", "tool_name": "Read",
+               "tool_input": {"file_path": "example.txt"}, "cwd": str(repo)}
+    subprocess.run(command, shell=True, cwd=repo, input=json.dumps(payload), text=True, check=True)
+    records = [json.loads(line) for line in load_config().trail_path.read_text().splitlines()]
+    assert any(row["action"] == "tool.call" and row["data"]["source"]["session"] == "setup-test" for row in records)
+
+
+@LINUX_SYSTEMD
+def test_connecting_from_an_appimage_installs_the_launcher_before_the_hooks(tmp_path, monkeypatch):
+    image = tmp_path / "AQT.AppImage"
+    image.touch(mode=0o755)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("APPIMAGE", str(image))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    repo = tmp_path / "project"
+    repo.mkdir()
+    status, done = post(core_for(), "/api/projects/connect", {"path": str(repo), "items": ["claude.hooks", "claude.deny"]})
+    assert status == 200 and done["ok"], done
+    launcher = checks.bundled_hook_launcher()
+    assert launcher == Path.home() / ".local/bin/aqt"
+    settings = json.loads((repo / ".claude/settings.json").read_text())
+    assert all(shlex.split(handler["command"])[0] == str(launcher)
+               for groups in settings["hooks"].values() for group in groups for handler in group["hooks"])
+    ctx = project.ProjectContext(root=repo)
+    assert project.check_hooks(ctx).result == checks.OK
+
+
+@LINUX_SYSTEMD
+def test_launcher_install_failure_is_coded_and_leaves_existing_commands_alone(tmp_path, monkeypatch):
+    image = tmp_path / "AQT.AppImage"
+    image.touch(mode=0o755)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("APPIMAGE", str(image))
+    bin_dir = Path.home() / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    for name in checks.NAMES:
+        (bin_dir / name).write_text("other program")
+    status, answer = post(core_for(), "/api/setup/apply", {"check": "command"})
+    assert status == 200 and not answer["ok"]
+    assert answer["error_code"] == "cli.check.command.names_taken"
+    assert answer["error_args"] == {"folder": str(bin_dir)}
+    assert all((bin_dir / name).read_text() == "other program" for name in checks.NAMES)
+
+
+@LINUX_SYSTEMD
+def test_reconnecting_updates_existing_project_hooks_in_place(tmp_path, monkeypatch):
+    repo = tmp_path / "project"
+    repo.mkdir()
+    core = core_for()
+    selection = {"path": str(repo), "items": ["claude.hooks"]}
+    assert post(core, "/api/projects/connect", selection)[1]["ok"]  # the old, PATH-based hooks
+    path = repo / ".claude/settings.json"
+    before = json.loads(path.read_text())
+    image = tmp_path / "AQT.AppImage"
+    image.touch(mode=0o755)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("APPIMAGE", str(image))
+    assert post(core, "/api/setup/apply", {"check": "command"})[1]["ok"]
+    assert post(core, "/api/projects/connect", selection)[1]["backups"] == 1
+    after = json.loads(path.read_text())
+    assert {event: len(groups) for event, groups in before["hooks"].items()} == \
+        {event: len(groups) for event, groups in after["hooks"].items()}
+    assert all(shlex.split(handler["command"])[0] == str(checks.bundled_hook_launcher())
+               for groups in after["hooks"].values() for group in groups for handler in group["hooks"])
+    assert project.check_hooks(project.ProjectContext(root=repo)).result == checks.OK
 
 
 @pytest.mark.parametrize("path", ["", "relative/dir", "/does/not/exist"])

@@ -4,29 +4,61 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python: ["3.11", "3.12", "3.13"]
+        include:
+          # ubuntu-latest is 26.04 now; 24.04 is the other stock Ubuntu people run. Both keep AppArmor's
+          # restriction on unprivileged user namespaces, which AQT's admin step lifts for its own helper only.
+          - os: ubuntu-24.04
+            python: "3.12"
     steps:
       - uses: actions/checkout@v7.0.1
       # setup-uv publishes no major tags since v8; v10.3.3 is an immutable release tag
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: ${{ matrix.python }}
-      - name: Install bubblewrap, tmux and nftables for optional checks and the aqt-egress box
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap tmux nftables
-      - name: All package suites and the integration demo (aqt-egress on Python 3.12+ only)
+      - name: Install bubblewrap, strace, tmux and nftables for optional checks and the observation box
+        if: matrix.os != 'ubuntu-24.04'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap strace tmux nftables
+      - name: Install bubblewrap, tmux and nftables and leave strace for AQT
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap tmux nftables
+          if [ -x /usr/bin/strace ]; then
+            sudo apt-get remove -y strace
+          fi
+          test ! -e /usr/bin/strace
+      - name: AQT's admin step for the box - the exact script the app runs through pkexec, here through sudo
+        run: |
+          script=$(PYTHONPATH=aqt-ui/src:aqt-spec/src python3 -c 'from aqt_ui.box_setup import install_plan; print(install_plan()["command"][-1])')
+          sudo /bin/sh -c "$script"
+          ls -l /usr/local/libexec/aqt/bwrap /etc/apparmor.d/aqt-bwrap
+      - name: Enable the legacy tty ioctl on the runner for the Linux seccomp test
+        if: matrix.python != '3.11'
+        run: sudo sysctl -w dev.tty.legacy_tiocsti=1
+      - name: All package suites and the integration demo (aqt-egress on Python 3.12+ only; its observed sessions fail here instead of skipping)
         run: scripts/test_all.sh
   test-macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.12"
-      - name: All package suites and the integration demo (with real Seatbelt runs of the sensei sandbox and the egress box, and a real LaunchAgent under a test label)
+      - name: All package suites, including the observed-session acceptance in the real Seatbelt box
+        env:
+          S6_MAC_EVIDENCE: ${{ runner.temp }}/s6-session-mac.jsonl
         run: scripts/test_all.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: macos-activity-session
+          path: ${{ runner.temp }}/s6-session-mac.jsonl
+          if-no-files-found: error
   test-windows:
     runs-on: windows-latest
     env:
@@ -40,9 +72,16 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.12"
-      - name: All package suites and the integration demo in Git Bash (the sensei sandbox and the egress box say they are not available on Windows)
+      - name: All package suites and the integration demo in Git Bash, including Windows Activity
         shell: bash
+        env:
+          S6_WINDOWS_SESSION_ARTIFACT: ${{ runner.temp }}/s6-session-win.jsonl
         run: scripts/test_all.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: s6-session-win
+          path: ${{ runner.temp }}/s6-session-win.jsonl
+          if-no-files-found: error
   clean-install:
     runs-on: ubuntu-latest
     steps:

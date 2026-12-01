@@ -143,10 +143,10 @@ def commit_msg(ledger: Ledger, message_file: str, require: bool = False) -> tupl
     return 0, ""
 
 
-def install_git_hook(ledger: Ledger, name: str = "aqt") -> Path:
+def install_git_hook(ledger: Ledger, name: str | Path = "aqt") -> Path:
     """Write the commit-msg hook. It runs this interpreter with ``-m aqt_change.cli``; from the desktop app's
     frozen runtime, whose path can change (an AppImage is mounted at a new place on every start), it runs the
-    stable command ``aqt change`` from PATH instead (``name``: ``aqt-toolkit`` where another aqt comes first)."""
+    stable AQT command instead (``name``: an absolute launcher path, ``aqt`` or ``aqt-toolkit``)."""
     if not ledger.git:
         raise ChangeError("git_required", "not a Git repository", exit_code=2)
     hooks = ledger.git.hooks_dir()
@@ -155,9 +155,10 @@ def install_git_hook(ledger: Ledger, name: str = "aqt") -> Path:
         raise ChangeError("hook_exists", f"{target} already exists; add 'aqt change hook commit-msg \"$1\"' to it "
                           "yourself", exit_code=1)
     hooks.mkdir(parents=True, exist_ok=True)
-    if name not in ("aqt", "aqt-toolkit"):
+    if name not in ("aqt", "aqt-toolkit") and not Path(name).is_absolute():
         raise ValueError(f"not a name of the AQT command: {name!r}")
-    program = f"{name} change" if getattr(sys, "frozen", False) else f"{shlex.quote(sys.executable)} -m aqt_change.cli"
+    program = (f"{shlex.quote(str(name))} change" if getattr(sys, "frozen", False)
+               else f"{shlex.quote(sys.executable)} -m aqt_change.cli")
     target.write_text(GIT_SHIM.format(program=program), encoding="utf-8")
     target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return target

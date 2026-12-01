@@ -124,8 +124,10 @@ def test_checkpoint_op_uses_only_the_configured_tsa(server, config):
     # The built-in TEST ONLY authority in the writer's own state stays available (marked test: in the anchor).
     response = request(config.socket_path, {"op": "checkpoint", "anchor": True, "tsa_url": "test:"})
     assert response["ok"] and response["anchor"]["data"]["tsa"]["url"] == "test:"
-    server.anchor["tsa_url"] = "test:" + str(config.state / "configured")
-    response = request(config.socket_path, {"op": "checkpoint", "anchor": True, "tsa_url": server.anchor["tsa_url"]})
+    url = "test:" + (config.state / "configured").as_posix()
+    config.source.parent.mkdir(parents=True, exist_ok=True)
+    config.source.write_text(f'[anchor]\ntsa_url = "{url}"\n', encoding="utf-8")
+    response = request(config.socket_path, {"op": "checkpoint", "anchor": True, "tsa_url": url})
     assert response["ok"] and (config.state / "configured").exists()
 
 

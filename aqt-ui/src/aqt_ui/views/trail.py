@@ -38,22 +38,37 @@ import re
 import tempfile
 import threading
 import time
+from collections.abc import MutableMapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 from aqt_evidence import SinkError, Text, platform, spool_file
 
+from ..config import replace_text
 from . import NotFound, Stale, UsageProblem, coded_fields, coded_list, fingerprint, message, refusal_text
 
 REASON_CHARS = 200
 PAGE = 100          # records per page in the Trail view
 MAX_PAGE = 500
 KEEP_SHEETS = 20    # worksheets kept for signing, newest
+TIMESTAMP_LOCK = threading.Lock()
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _https_endpoint(url) -> bool:
+    if not isinstance(url, str) or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        return bool(parts.scheme == "https" and parts.hostname and parts.username is None and parts.port != 0
+                    and not parts.fragment)
+    except ValueError:
+        return False
 
 
 def parse_time(value) -> datetime | None:
@@ -141,6 +156,7 @@ class TrailIndex:
         self.last_anchor: str | None = None       # time of the newest anchor that counts (anchored_seq)
         self.reviews: list[dict] = []             # trail.review rows; their signatures are checked on use
         self.enrolments: list[dict] = []          # signoff.key.enrolled/revoked rows: what registry keys count
+        self.hooks: list[dict] = []
         self.refused: list[dict] = []
         self.by_id: dict[str, int] = {}          # record id -> position in rows
         self.version = 0                          # grows with every change of rows
@@ -159,6 +175,8 @@ class TrailIndex:
             self.enrolments.append(row)
         if kind.endswith(".refused"):
             self.refused.append(row)
+        if row.get("_hook"):
+            self.hooks.append(row)
 
     def refresh(self) -> list[dict]:
         from aqt_trail.review import anchored_seq
@@ -187,6 +205,9 @@ class TrailIndex:
                         try:
                             record = json.loads(line)
                             row = compact(record, position, len(line))
+                            if row["type"] == "trail.import":
+                                from ..activity_reports import outside_hook
+                                row["_hook"] = outside_hook(record)
                             if row["type"] == "trail.anchor":
                                 row["_anchored"] = _counts_as_anchor(record, anchored_seq, self.test_tsa)
                             self._add(row)
@@ -295,9 +316,10 @@ class TrailView:
 
     # -- verification ----------------------------------------------------------------------------------
     def verify_now(self, wait: bool = False) -> bool:
-        """Start a full verification in the background; False if one is already running."""
+        """Start verifying an existing trail in the background."""
+        self.fresh_config()
         with self._lock:
-            if self.running:
+            if self.running or not self.config.trail_path.exists():
                 return False
             self.running = True
         thread = threading.Thread(target=self._verify, daemon=True, name="aqt-ui-verify")
@@ -380,7 +402,7 @@ class TrailView:
         rows = self.index.refresh()
         if not self.config.trail_path.exists():
             state = "missing"
-        elif check is None or check.get("error"):
+        elif check is None or check.get("error") or check.get("missing"):
             state = "unverified"
         elif changed:
             state = "changed"
@@ -410,21 +432,59 @@ class TrailView:
         }
 
     # -- external time stamp and the review parameters, from the page ----------------------------------
+    def timestamp(self) -> dict:
+        self.fresh_config()
+        url = self.config.section("anchor").get("tsa_url")
+        return {"url": url if isinstance(url, str) and url else None}
+
+    def set_timestamp(self, body: dict) -> dict:
+        import tomlkit
+        from tomlkit.exceptions import TOMLKitError
+
+        url = body.get("url")
+        if "url" not in body or (url is not None and not _https_endpoint(url)):
+            raise UsageProblem(Text("ui.timestamp.https", "Enter an HTTPS address for the time-stamp service."))
+        with TIMESTAMP_LOCK:
+            path = self._toml_path().resolve()
+            try:
+                doc = tomlkit.parse(path.read_text(encoding="utf-8")) if path.exists() else tomlkit.document()
+                anchor = doc["anchor"] if "anchor" in doc else tomlkit.table()
+                if not isinstance(anchor, MutableMapping):
+                    raise ValueError("anchor settings are not a table")
+                if url is None:
+                    if "tsa_url" in anchor:
+                        del anchor["tsa_url"]
+                        replace_text(path, doc.as_string())
+                elif anchor.get("tsa_url") != url:
+                    if "anchor" not in doc:
+                        doc.add("anchor", anchor)
+                    anchor["tsa_url"] = url
+                    replace_text(path, doc.as_string())
+            except (OSError, ValueError, TOMLKitError) as error:
+                explanation = Text("ui.timestamp.save_failed", "AQT could not save the time-stamp service. Open Details.")
+                return {"ok": False, "message": explanation, **coded_fields("message", explanation),
+                        "details": type(error).__name__}
+            return self.timestamp()
+
     def anchor_now(self) -> dict:
         """Sign the head and add an RFC 3161 time stamp now, as ``aqt-trail checkpoint --anchor``: through the
         writer, from the time-stamp service set in trail.toml ([anchor] tsa_url). Only the head's hash is sent."""
         from aqt_trail.client import request
-        tsa_url = self.config.section("anchor").get("tsa_url", "")
+        tsa_url = self.timestamp()["url"]
         if not tsa_url:
-            return {"ok": False, "reason_code": "no_tsa", "message": "no time-stamp service is set: add tsa_url under "
-                    "[anchor] in trail.toml"}
+            explanation = Text("ui.timestamp.choose_settings", "Open Settings to choose a time-stamp service.")
+            return {"ok": False, "reason_code": "no_tsa", "message": explanation, **coded_fields("message", explanation)}
         try:
             response = request(self.config.socket_path, {"op": "checkpoint", "anchor": True, "tsa_url": tsa_url},
                                timeout=float(self.config.section("anchor").get("timeout_s", 10)) + 20)
         except (SinkError, OSError, ValueError) as error:
-            return {"ok": False, "reason_code": "writer_down", "message": f"the trail writer does not answer: {error}"}
+            explanation = Text("ui.timestamp.writer_down", "Open the recording case to restart the recorder.")
+            return {"ok": False, "reason_code": "writer_down", "message": explanation,
+                    **coded_fields("message", explanation), "details": type(error).__name__}
         if not response.get("ok"):
-            return {"ok": False, "reason_code": "tsa_failed", "message": str(response.get("message") or "no time stamp")}
+            explanation = Text("ui.timestamp.try_again", "AQT could not add a time stamp. Check the service in Settings.")
+            return {"ok": False, "reason_code": "tsa_failed", "message": explanation,
+                    **coded_fields("message", explanation), "details": response.get("code")}
         anchor = response.get("anchor") or {}
         return {"ok": True, "record_id": anchor.get("id"), "time": anchor.get("time"),
                 "seq": (response.get("checkpoint") or {}).get("seq")}
@@ -485,6 +545,85 @@ class TrailView:
                                     "kept_at": _stamp()}, indent=2, default=str), encoding="utf-8")
         return {"ok": True, "kept": sorted(differs), "record_id": stored.get("id"), "time": stored.get("time"),
                 "spooled": bool(getattr(sink, "last_spooled", False))}
+
+    def _edit_toml(self, section: str, keys) -> list[str]:
+        """Remove ``keys`` from ``[section]`` of trail.toml (comments and the rest stay); returns the keys removed."""
+        import tomlkit
+        path = self._toml_path().resolve()
+        doc = tomlkit.parse(path.read_text(encoding="utf-8"))
+        table = doc.get(section)
+        removed = [key for key in keys if isinstance(table, MutableMapping) and key in table]
+        for key in removed:
+            del table[key]
+        if removed:
+            replace_text(path, doc.as_string())
+        return removed
+
+    @staticmethod
+    def _desk_person() -> dict:
+        person = _person()
+        if person is None:
+            raise UsageProblem(Text("ui.settings.identity_first",
+                                    "Set up your signing identity first: this change is recorded under your ID."))
+        return person
+
+    def _settings_record(self, kind: str, action: str, person: dict, *, reason: str, before: dict, after: dict,
+                         data: dict) -> dict:
+        """A changed trail.toml setting on record, under the person at this desk (as ``ui.review_params.kept``)."""
+        from aqt_evidence import content_hash, new_record, open_sink, subject
+        record = new_record(kind, person, action, subject=subject("file", str(self._toml_path()), sha256=content_hash(after)),
+                            reason=reason, before=before, after=after, data=data)
+        sink = open_sink()
+        stored = sink.append(record)
+        return {"record_id": stored.get("id"), "time": stored.get("time"),
+                "spooled": bool(getattr(sink, "last_spooled", False))}
+
+    def _toml_failed(self, error: Exception) -> dict:
+        explanation = Text("ui.settings.save_failed", "AQT could not change the setting. Open Details.")
+        return {"ok": False, "message": explanation, **coded_fields("message", explanation), "details": type(error).__name__}
+
+    def end_test_mode(self) -> dict:
+        """Switch test mode off from the page: remove ``test_tsa`` from ``[anchor]`` of trail.toml, on record
+        (``ui.test_mode.off``). Switching it on stays a deliberate edit of trail.toml."""
+        from tomlkit.exceptions import TOMLKitError
+        if not self.test_mode():
+            return {"ok": True, "changed": False}
+        person = self._desk_person()
+        with TIMESTAMP_LOCK:
+            try:
+                self._edit_toml("anchor", ["test_tsa"])
+            except (OSError, ValueError, TOMLKitError) as error:
+                return self._toml_failed(error)
+        self.fresh_config()
+        self.index.invalidate()                  # TEST ONLY anchors no longer count: read the anchors again
+        stored = self._settings_record("ui.test_mode.off", "off", person, reason="switched test mode off in AQT",
+                                       before={"test_tsa": True}, after={"test_tsa": None}, data={"section": "anchor"})
+        return {"ok": True, "changed": True, **stored}
+
+    def reset_review_params(self, shown: dict) -> dict:
+        """Use the built-in review parameters: remove the values of ``[review]`` in trail.toml that differ from them
+        (as shown to the person), on record (``ui.review_params.reset``). Test mode has its own switch."""
+        from tomlkit.exceptions import TOMLKitError
+        differs = {key: value for key, value in self.review_profile()["differs_from_builtin"].items() if key != "test_tsa"}
+        shown = {key: value for key, value in (shown if isinstance(shown, dict) else {}).items() if key != "test_tsa"}
+        if not differs:
+            return {"ok": True, "reset": []}
+        if self._params_digest(shown) != self._params_digest(differs):
+            raise Stale("trail.toml changed since the page showed it; look at the parameters again")
+        person = self._desk_person()
+        with TIMESTAMP_LOCK:
+            try:
+                self._edit_toml("review", sorted(differs))
+            except (OSError, ValueError, TOMLKitError) as error:
+                return self._toml_failed(error)
+        self.fresh_config()
+        stored = self._settings_record(
+            "ui.review_params.reset", "reset", person,
+            reason="returned the review parameters of trail.toml to the built-in ones",
+            before={key: value["value"] for key, value in sorted(differs.items())},
+            after={key: value["builtin"] for key, value in sorted(differs.items())},
+            data={"digest": self._params_digest(differs), "params": differs})
+        return {"ok": True, "reset": sorted(differs), **stored}
 
     def test_mode(self) -> bool:
         """``[anchor] test_tsa = true``: TEST ONLY anchors count, here and in reviews (as in aqt-trail)."""

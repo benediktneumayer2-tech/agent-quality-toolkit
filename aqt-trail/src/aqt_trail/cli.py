@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_context, load_public_key, load_signer,
-                          new_id, new_record, require_human, state_dir, subject)
+                          new_id, new_record, platform, require_human, state_dir, subject)
 
 from . import __version__, anchors, importers
 from .alcoa import alcoa_report, export_dry_run, render as render_alcoa
@@ -99,7 +99,7 @@ def cmd_serve(args, config):
     if sys.stderr is None:    # started without a console (the Windows logon task): messages go to writer.log
         log = open(config.state / "writer.log", "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = log
-    return run_service(config)
+    return run_service(config, parent_fd=sys.stdin.fileno() if args.parent_stdin else None)
 
 
 def _test_mode(args, config) -> bool:
@@ -178,11 +178,21 @@ def cmd_event(args, config):
 def cmd_hook(args, config):
     """Never block the agent: always exit 0; problems go to stderr (and the spool)."""
     try:
+        if platform.IS_WINDOWS and (pipe := os.environ.get("AQT_ACTIVITY_HOOK_PIPE")):
+            from aqt_evidence.pipes import request
+            raw = sys.stdin.buffer.read(16 * 1024 * 1024)
+            line = json.dumps({"input": raw.decode("utf-8")}).encode() + b"\n"
+            if json.loads(request(pipe, line, timeout=5)).get("ok") is not True:
+                print("aqt-trail hook: the session launcher refused the report", file=sys.stderr)
+            return 0
         raw = sys.stdin.buffer.read()
         session = importers.claude_hook(raw, excerpt_chars=int(config.section("import")["excerpt_chars"]))
         records, _ = importers.to_records(session)
+        activity_session = os.environ.get("AQT_UNOBSERVED_SESSION")
         for record in records:
             record["id"] = new_id()  # each hook call is one event; no derived id needed
+            if activity_session:
+                record["data"]["activity_session"] = activity_session
         _, _, refused = _send(config, records, timeout=2.0)
         for line in refused:
             print(f"aqt-trail hook: refused {line}", file=sys.stderr)
@@ -545,7 +555,8 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     add("init", cmd_init, "create the state directory and the service key").add_argument("--log-id")
-    add("serve", cmd_serve, "run the writer service on the Unix socket")
+    add("serve", cmd_serve, "run the writer service on the Unix socket").add_argument(
+        "--parent-stdin", action="store_true", help=argparse.SUPPRESS)
     add("status", cmd_status, "writer, head, spool, anchor and review status").add_argument(
         "--test-tsa", action="store_true", help="count anchors from the TEST ONLY authority")
     add("append", cmd_append, "append records (JSON or JSONL) from a file or stdin").add_argument("file", nargs="?", default="-")
