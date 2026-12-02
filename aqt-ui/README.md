@@ -1,10 +1,6 @@
-# aqt-ui — one local page for the person who supervises the agents
+# aqt-ui — AQT in the desktop app and browser
 
-Part of the **Agent Quality Toolkit (AQT)**. The toolkit's command-line tools are many; the person who has to act on their results is usually not the agent but you: a quality manager or a developer who supervises AI coding agents. `aqt-ui` gives you one web page on your own machine that answers **"Is everything in order, and what needs me?"** and lets you deal with each item.
-
-It is optional. It reads the same files and calls the same package functions as the command-line tools, which keep working exactly as before, with or without it. It adds no record types and no new authority: every decision is signed with your passphrase-protected key and written by the owning package into the one audit trail, exactly as the command line would.
-
-![Home: the "Needs you" queue, one line per case, most urgent first](docs/screenshots/home-queue.png)
+`aqt-ui` provides the interface for the [Agent Quality Toolkit](../README.md). Open **Overview** to see what needs your decision, **Sessions** to inspect what your agents did, and **Log** to verify or export the trail. The desktop app uses the same interface as the local `aqt ui` web page. Both use the packages' existing commands and records.
 
 ## Start
 
@@ -31,11 +27,9 @@ Optional settings in `~/.config/aqt/ui.toml`:
 ```toml
 port = 0                      # 0 = a free port at each start
 open_browser = true
-review_due_days = 7           # "Needs you": no signed trail review for this long
-qualification_warn_days = 30  # "Needs you": a qualification expires within this many days
-
-[changes]
-projects = ["~/code/my-project"]   # repositories whose aqt-change gates to show
+quality_module = false        # enable deviations, qualification and log reviews
+review_due_days = 7           # days between signed trail reviews, when enabled
+qualification_warn_days = 30  # warn this long before a qualification expires
 ```
 
 Everything else (trail location, evidence sink, signer registry) comes from the other tools' own settings and environment variables, so the page sees what the command line sees.
@@ -55,7 +49,7 @@ IDs or states change. Its body has `count` (the cases in lane `now`), `items` (t
 and `removed` (an array of IDs). Each entry in `items` and `new` has `id`, `key`, `lane`, `state`,
 `title`, `kind` (the overview's `view`) and `args`. Start the core with `--lang de` for German
 queue titles or `--lang en` for the default English titles. The first event provides the full
-queue in `items` and empty `new` and `removed` arrays for the 0.3.0 shell.
+queue in `items` and empty `new` and `removed` arrays.
 
 Use `id` and `state` together to detect a case worth surfacing again. A case that clears, including
 a held case decided by another process, leaves `items` and its ID appears in `removed`.
@@ -89,50 +83,31 @@ The `unanchored` case covers an Enduring failure for a missing time stamp.
 
 ## What the page shows
 
-The page is one flow: the queue of what needs you, one page per case, and one page per change. The rail is sorted by what you do, not by tool: **Needs you**, **Changes**, **Projects**, **Evidence**, and **Settings** at its foot. The addresses of 0.2 (`/health`, `/trail`, `/quarantine`, `/signatures`, `/capa`, `/qualifications`) lead to their new place, so bookmarks keep working.
+The navigation is **Overview · Sessions · Log · More**. Bookmarks for `/activity` and `/records/sessions` open **Sessions**. Other `/records/…` links lead to **Log**.
 
-**First run.** While there is no trail or no signer, the page opens on a setup in six steps: welcome and language; who you are (name and role; the ID is made from the name, shown, and can be changed under *Customise*, checked as you type); your passphrase (typed twice, never stored); the audit trail and its background writer (aqt setup's own steps, each ticked off, with the fix when one fails); the first project (as below); done. A read-only page explains why it cannot set anything up.
+| Where | What you do |
+|---|---|
+| **Overview** | Act on cases under **Needs you now**. **For later** shows items that can wait, and **In progress** shows changes for projects with change checks enabled. |
+| **Sessions** | Start an observed session, follow or stop a running session, and inspect earlier sessions. Each finished session can be checked against the hash in the audit trail. |
+| **Log** | Verify and export the trail, browse records, review held pages and trusted sources, approve prepared actions and verify signatures. With the optional quality process on, **Deviations** and **Qualifications** also appear here. |
+| **More** | Open **Projects**, **Settings** or **Help**. |
 
-**The status pill** at the top right says *Everything in order*, or the most important problem with its one fix (for example *Trail writer stopped — Restart*). **Settings** lists `aqt status` with a *Fix* for every problem the toolkit can fix itself and the command for the others, then your identity, the trail's health, the language, the `aqt` command and a short glossary (the everyday word first, the GMP term beside it). **Projects** lists the connected folders with `aqt project status`; *Connect a project…* shows, file by file, what `aqt project init` would add (hooks, deny rules, the agent-instruction block, the aqt-change settings, the listing in AQT, the commit-msg hook), each item can be left out, every changed file is backed up first and nothing is committed. Disconnecting is not offered yet.
+Setup starts the recorder and asks for your name and signing passphrase. The role and signer ID are under **Details**. Connect a folder in setup or from **More → Projects → Connect a project…**. AQT previews the files it will change and backs them up before writing. **Change checks** start off for newly connected folders. To enable them, select the option when connecting or switch it on from the project's page. From that page you can also **Remove AQT from this folder…** with your passphrase and a reason. The CLI equivalent is `aqt project remove`.
 
-**Home is the queue (*Needs you*).** One line per case, most urgent first: what it is, why it needs you and how long it has been waiting. A plan of a configured project has one line, for the step it stops at: its version to approve, a gate that is not GO, or a finished GO change to sign as released (*Release to sign*). An empty queue says "Everything in order" with the trail status line. Keys: `j` and `k` move through the queue, `Enter` opens a case, `n` opens the next case, `Escape` closes a sheet; letters never act while you type in a field.
+Under **More → Settings → You**, **Replace my key…** uses the current key to approve its replacement. **Recording → Test mode** is a switch. Enabling it lets test time stamps count and asks for your passphrase. **Optional parts → Quality process** enables deviations, corrective actions, qualification and periodic signed log reviews. The quality process starts off. **Appearance and language** sets the display language and text size.
 
-**One page per case** (`/case/<id>`, so reload and back work). At the top the subject and its STOP point: what waits for whom (a red STOP when it waits for you). In the middle the evidence: the highlighted passages and the content (quarantine), the reasons and failing or stale receipts (gate), the action's specification and hash, the candidate's source (CAPA), the review parameters and worksheet (trail review), the refused attempts. At the bottom the allowed decisions, each with one sentence on its consequence and a button with a verb and an object. The button opens the **signing sheet**, the same for every signature: one sentence of what you sign (the meaning, the subject and a short summary), your ID, the reason and the passphrase, and *What exactly is signed?* with the content's hash; a wrong passphrase keeps the sheet open with a calm message. *Show as command* gives the equivalent `aqt` command; after a decision the page shows the record ID and time and offers **Next case** (`n`). Cases without a decision on the page (writer down, spool, trail changed, unanchored head, review parameters, overdue deviations, an expiring qualification) show the evidence and the exact command to run in your terminal. A read-only server hides the decisions and says why in a ribbon; when the trail writer is down, a banner on every page gives the command to start it.
+Open a case to read its evidence and choose an action. Signing shows the subject, meaning and content hash, and asks for a reason and your passphrase. A held page must be shown in full before you can hand it over. **Details** gives the command where a step needs the terminal. The optional quality views can record an investigation or corrective action and approve or reject a qualification run. Defaults allow one person to complete the workflow. Team policies can require a second person. [Signing and review policies](../docs/manual.md#54-one-developer-or-a-small-team).
 
-![A case page: a held page, its STOP point, the evidence and the decision](docs/screenshots/case-quarantine.png)
+On Linux, **Sessions → Files read** shows the files opened by programs in the session. A session's own mounts can make coverage partial. On macOS, session **Details** shows the upper bound on program starts across the Mac during the session, alongside how many AQT saw in the session. [Observation coverage by platform](../README.md#what-aqt-observes-on-each-platform).
 
-**One page per change** (`/change/<project>/<plan>`): the plan's timeline **Plan → Checks → Review → Gate → Release**, each step with its state (done, waits for you, waits for evidence) and its evidence, the current STOP marked. When the gate is GO and the change is finished, the page offers **Sign released** and shows whether the change is released, with the signatures and the manifest to download. A prepared action is not shown on the change page: nothing in its specification names the change it belongs to.
+### How decisions are recorded
 
-![The change page: the timeline with the STOP at Release](docs/screenshots/change-release.png)
+- Handing over held content, declaring a threat or trusting a source writes the same records as the quarantine commands. Trust affects later content from a source.
+- Plan approval, action approval and release signing use aqt-signoff. A change page traces **Plan → Checks → Review → Gate → Release** and offers release signing when the finished change has a fresh GO gate.
+- The optional deviation views use aqt-capa to record investigations and corrective actions. Corrective-action approval signs the implementation record. The optional qualification view uses aqt-validate and binds the decision to the exact report shown.
+- With the quality process enabled, **Log** can prepare a review worksheet and sign the digest of the displayed worksheet. The review follows the policy in `trail.toml`.
 
-**Evidence and Settings** keep every record reachable for a closer look; auditors use them read-only:
-
-| View | What you see | What you can decide here |
-|---|---|---|
-| Settings | Trail status (intact or broken from which record), writer and spool, test mode and the review parameters (both from `trail.toml`, which any process of your user can edit: test mode and parameters that differ from aqt-trail's built-in defaults are also cases in the queue), ALCOA++ per attribute, tool health, refused attempts of the last 24 hours | – |
-| Evidence: Audit trail | Records page by page (100 at a time, newest first) with filters kept in the address, claimed actor next to the observed process chain and its chain status (a human claim the writer could not confirm is marked "unconfirmed", as in the review), detached signatures with their verification status, the stored record as text, verification on demand | **Sign the audit-trail review** (prepare the worksheet, which shows the profile's parameters and, prominently, those that differ from the built-in defaults and test mode; set a disposition per finding, sign); **download a verification bundle** (no passphrase, records nothing) |
-| Evidence: Held pages | Held and warned cases with the suspicious passages highlighted and hidden characters made visible, the full content in pages of 200,000 characters; trusted sources | **Release** (once the whole content was on screen) or **declare a threat** (the highlights are enough, because a threat keeps the content withheld); **trust a source** until a date, or revoke that trust |
-| Changes (an area) | Release gates (GO, NO-GO, MANUAL) with every reason in words, receipts with their test counts, approval state, a link to each change page; prepared actions | **Approve the plan version** shown; **approve** or **reject** a prepared action |
-| Evidence: Signatures | Verify a file, record or hash, with the signature manifest to download; the signer registry | – |
-| Evidence: Deviations and CAPA | Candidates first when there are any, deviations with their timeline, effectiveness results, trend summary | **Accept** or **dismiss** a candidate, **approve** an implemented corrective action, **close** a deviation |
-| Evidence: Qualifications | Qualified detectors and AI reviewers, valid until when, recorded requalification triggers, the thresholds file in use | – |
-
-The case pages use the same panels and the same server checks as these views.
-
-How each decision is recorded, as the command line does it:
-
-- **Trust a source** is `aqt-quarantine trust-source`: a signed `quarantine.source.trusted` record. Trust only lowers the band for content that arrives later from that domain; it releases no held case, and the page says so.
-- **Approve the plan version** is `aqt-signoff sign --record <approval target> --meaning approved` over the plan version the gate shows. The project folder comes from `ui.toml` and is passed explicitly.
-- **Sign released** is `aqt-signoff sign --record <change.finish record> --meaning released`, as in step 11 of the change workflow. In this order: the agent check, before the signer is even looked up (a refusal is recorded as `signoff.refused`); the plan by its registered id and the file shown; a fresh gate evaluation, not the one-minute cache, which must be GO (NO-GO and MANUAL are refused, nothing is signed); the `change.finish` record must be this change's: aqt-change's local copy names it, but that copy can be written by the agent's user, so the record signed is the copy in the evidence aqt-signoff reads, and it must be a `change.finish` record of this plan and file, the same as the local copy, in the trail when a trail is in use (as aqt-change confirms receipts), with a commit (or recorded head) in this repository's history that carries the `AQT-Finish` trailer, and the plan's latest finish; and it must be a finish of what the fresh gate evaluated: the plan version accepted now, the receipts the gate counts now and, when finish committed, HEAD or a commit with HEAD's files (after `finish --no-commit` the record names only the head before the change, shown as such; receipts and plan version bind it). After later commits, checks or plan versions the page says the change moved on and asks to finish it again; the page shows the finished commit next to HEAD, the record's own author next to the sender the trail writer observed, and names the commit (and HEAD when it differs) in the signature subject; otherwise the page shows the discrepancy instead of a release state, the queue lists it, and nothing can be signed; that record and its hash must be the ones shown; a valid "released" signature by the same signer refuses a second one; then aqt-signoff's own rules of `[policy.released]` in `signoff.toml` (roles, distinct from the author), which the page shows, and the unlock of your key. Whether a change is released is verified as `aqt-signoff verify --record <change.finish record> --require released` does, without recording anything.
-- **CAPA:** aqt-capa records accept, dismiss, a deviation's investigation and close without a signature, under the identity it is given. The page first unlocks the chosen signer's key with your passphrase (a failed unlock is recorded as `signoff.auth.failed`) and then lets aqt-capa record the decision under that signer. The record names the signer but carries no signature, so the record alone does not prove who decided. A corrective action is approved as aqt-capa recommends: an aqt-signoff signature with the meaning "approved" over its implementation record, which aqt-capa then reports as `signed-verified`. Closing needs a recorded investigation and, with actions, a passed effectiveness check; a deviation without actions can be closed with a justification. The investigation (Records › Deviations › the deviation, or the overdue case) is `aqt-capa investigate` (`POST /api/capa/<dev>/investigate`): the form's fields are the command's flags, all empty at first, with the categories and the number of whys from aqt-capa; it is bound to the deviation's version as shown (409 when another record came since) and refused from an agent (recorded as `capa.refused`). A corrective action is planned (`POST /api/capa/<dev>/actions`, `aqt-capa action plan`), its change recorded by a person who made it (`POST /api/capa/actions/<id>/implement`, `aqt-capa action implement` with a reason, bound to the file's content shown: 409 when it changed) or by the agent with its own command, and cancelled with a reason (`.../cancel`). The person who implemented an action never approves it in the app. Decisions about a deviation are bound to its version: its latest CAPA record and the records of its actions' approvals (an approval in the app is a signature, not a CAPA record); approving is bound to the action's state and implementation record.
-- **Qualification:** a test run that waits for a decision is found in the evidence (`validate.report`), its folder in AQT's runs folder (where `aqt-validate detector|reviewer run` writes it without `--out`); `GET /api/qualifications` lists it under `waiting`. `POST /api/qualifications/decide` is `aqt-validate qualify` with approve or reject, under the signer whose key the passphrase unlocked (no signature, as on the command line), bound to the report's hash (409 when the report or the waiting run changed). A run that is not `meets` is only rejected; a run whose protocol is not the one locked for its subject now is not decided.
-- **Audit-trail review** is `aqt-trail review run` and `review sign`. The independence rule holds: a person who acted in the reviewed period cannot sign its review, and a refused attempt is recorded as `trail.refused`. The page signs the worksheet that this server prepared and showed you, not the `worksheet.json` file, which any process of your user could edit in between.
-
-**Language.** The switch in the top bar shows English (the default) or German labels, with German quality terms (Freigabe, Abweichung, Wirksamkeitsprüfung, Audit Trail, Prüfpunkt, Bedeutung der Unterschrift). The choice stays in the browser's `localStorage`. Evidence, record content and the tools' own messages are never translated.
-
-![The queue in German](docs/screenshots/home-de.png)
-
-Opening or refreshing a page never writes evidence. Two tools keep working state of their own when they are read, as their command lines do: aqt-capa refreshes its candidate index, and `aqt-change gate` may note that a plan's history moved on.
+Opening or refreshing a page writes no evidence. With the relevant features enabled, the CAPA view can refresh its candidate index and a change gate can update its local plan state.
 
 ## Security model
 
@@ -155,17 +130,12 @@ A detached signature in the record inspector is shown with its status against th
 
 What this does not protect against, as for the rest of the toolkit: an agent that learns your passphrase; an agent that drives your own browser and gets you to type the passphrase into a decision it prepared (the decision panel therefore shows plainly who signs, with which meaning, over which content); and a same-user process that deliberately works around the checks, for example one that detaches from the agent and clears its environment, reads the private login page before the browser does, or swaps the trail file exactly while it is being verified. A same-user process can read the files the page shows anyway. The agent checks are a guard, not a boundary. The passphrase is the real control.
 
-## Limits of version 0.3
+## Limits of version 0.4
 
-- The browser page takes decisions on Linux only: it finds the program behind each request in `/proc/net/tcp`. On macOS and Windows, use the desktop app. A light design; a quiet dark variant follows the system setting.
-- Signing a file or a record other than a plan version or a finished change, the rarer CAPA steps of a person (opening or reclassifying a deviation by hand, extending an effectiveness window) and writing or locking a validation protocol stay in the terminal for now. A deviation's investigation and its corrective action, and the decision on a qualification run, are recorded in the app.
+- The browser page accepts decisions on Linux, where it identifies the program behind each request using `/proc/net/tcp`. On macOS and Windows, use the desktop app for decisions.
+- Adding a person, changing policies, signing files, using Sensei or Egress, manually opening or reclassifying a deviation, extending its effectiveness window, and writing or locking a qualification protocol use the terminal or settings files.
 - Large trails: the Trail list is paged on the server, and the Overview reuses what it derived from the trail until the trail grows. With 50,000 records the first request reads the trail once (about 0.6 s); after that the Overview and any page answer in a few milliseconds (measured by the test suite). The full verification still reads the whole trail, at start and on demand; records added since are shown as "not yet verified". After the file changed, the status hashes the verified part once more to see that it is unchanged.
-- Gate evaluation runs `aqt-change gate` for each configured plan and is cached for a minute.
-- aqt-sensei's owner decisions stay in the terminal by design.
-
-![Phone: a case page in one column](docs/screenshots/phone-case.png)
-
-The screenshots come from a throw-away demo environment (synthetic projects, demo signers, `example` domains), seeded and captured by a script running inside an AI agent session. That is why ALCOA++ "attributable" fails in the queue: the toolkit noticed the agent, as it should ("enduring" fails because an offline demo has no RFC 3161 anchor). Started inside an agent session the real `aqt-ui` is read-only; the pictures with decisions on were taken with the same test set-up the test suite uses.
+- For projects with change checks enabled, gate evaluation runs `aqt-change gate` for each configured plan and is cached for a minute.
 
 ## Tests
 

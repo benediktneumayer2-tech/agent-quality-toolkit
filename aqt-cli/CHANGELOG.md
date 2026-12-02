@@ -1,11 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-02
 
-- The desktop app remembers Slim and Wide window layouts and the Keep on top preference. The tray toggles
-  the window. On desktops without a tray, closing minimises AQT by default and the title shows the queue count.
-- Setup keeps the name and passphrase fields in place when trail verification completes. Live hints update after
-  a short pause in typing.
+### New
+
+- The AQT Companion gives you one desktop app for setup, observed sessions and signed decisions. The navigation is **Overview · Sessions · Log · More**. It adds macOS sessions in a Seatbelt sandbox and Windows sessions in a Job Object. The accessibility pass was checked against WCAG 2.1 AA.
+- File reads are recorded by default in observed Linux sessions. **Sessions** shows what each program opened in the project and allowed folders. A session's own mounts turn **Files read** to **Partly** with an amber explanation.
+- In the app you can **Replace my key**, **Remove AQT from this folder** (also `aqt project remove`), and switch **Test mode** on or off. Replacing a key uses your current passphrase. Removing AQT or turning test mode on also asks for your passphrase.
+- On macOS, session **Details** shows the upper bound on program starts across the Mac during that session, alongside how many AQT saw in the session.
+- Linux observation and UI tests now run on native arm64 in CI. The Linux desktop installers are for x86_64.
+- The desktop app remembers Slim and Wide window layouts and the Keep on top preference. The tray toggles the window. On desktops without a tray, closing minimises AQT by default and the title shows the queue count.
+
+### Behaves differently
+
+- The quality process is optional and off by default. Turn it on under **More → Settings → Optional parts → Quality process** for deviations, corrective actions, qualification and periodic signed log reviews. It includes in-app investigation, corrective-action and qualification decisions. One person can use the full workflow with the default signing policies.
+- **Change checks** (plan approval, checks and release signing) start off for newly connected folders. You can turn them on per project.
+- The observed Linux sandbox refuses `io_uring`. Recording file opens slows file scans. The Linux release benchmark for AQT's test script with read recording took 1.245× the untraced time. Separately, tracing `set_robust_list` cut the program-tracing benchmark from 5.0 s to 0.07 s for four Python threads and from 1.47 s to 0.04 s for ripgrep over 43,000 files.
+
+### Known limits
+
+- Linux was checked by a person using real Claude Code. macOS and Windows were checked by automated tests with a stand-in for the agent, never with a real agent or by a person. No person has started the packaged Windows app.
+- A terminal or settings file is still needed to add another person, adjust policies, sign files, run the Sensei advisor or script Egress. It is also needed to open or reclassify a deviation by hand, extend an effectiveness window, and write or lock a qualification protocol.
+
+### Upgrade
+
+No migration steps are needed. Sessions recorded before 0.4.0 contain no file-read records.
 
 ## 0.3.1 — 2026-12-01
 

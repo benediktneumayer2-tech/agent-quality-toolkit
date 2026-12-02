@@ -1,15 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-02
 
-- `investigation_choices()` says what an investigation may hold (root-cause and factor categories, one to five whys),
-  and `Capa.check_investigation` checks one without recording it. An error names its input in `CapaError.field`
-  (`whys`, `root_cause`, `root_category`, `factors`) and carries a message code. `investigate` now also refuses an
-  empty why and an empty root cause.
-- `action_choices()` gives the kinds of action and the default effectiveness window; `Capa.check_plan` checks a plan
-  without recording it (errors name `kind`, `target`, `description` or the window). `implement` takes
-  `expected_sha256` (the content the caller was shown; another content now raises `Changed`, nothing is recorded) and
-  a `reason`, also as `action implement --reason`: the audit trail refuses a person's implementation without one.
+- `[approval].allow_self_approval` defaults to `true`. One person can approve their own corrective action.
+- `investigation_choices()` and `Capa.check_investigation` expose and check the investigation fields. Empty whys and root causes are refused.
+- `action_choices()` and `Capa.check_plan` expose and check the corrective-action fields. `Capa.implement` can bind the decision to the expected file hash and takes a reason for a person's implementation (`action implement --reason`).
 
 ## 0.3.1 — 2026-12-01
 

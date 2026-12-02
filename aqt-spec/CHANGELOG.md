@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 — 2026-12-02
+
+- The shared Seatbelt profile builder supports the minimal profile used by observed macOS sessions.
+
 ## 0.3.1 — 2026-12-01
 
 - Version bump only, to match the other AQT packages.

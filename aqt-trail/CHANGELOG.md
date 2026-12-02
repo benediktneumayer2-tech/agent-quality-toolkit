@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0 — 2026-12-02
+
+- `[review].require_independent_reviewer` defaults to `false`. A person can sign a review of a period in which they acted. Set it to `true` if your review needs a different person.
+- The app can start and supervise the recorder. The recorder reads saved time-stamp settings on each request, so changes take effect without restarting it.
+
 ## 0.3.1 — 2026-12-01
 
 - Version bump only, to match the other AQT packages.
