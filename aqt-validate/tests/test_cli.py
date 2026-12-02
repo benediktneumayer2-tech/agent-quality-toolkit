@@ -3,6 +3,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 from aqt_evidence import validate_record
 from aqt_validate.cli import main
 from conftest import attack_items, benign_items, detector_project, read_records, write_jsonl
@@ -49,6 +51,14 @@ def test_protocol_and_detector_flow(aqt_env, capsys):
     assert all(link["ref"] in ids for r in recs for link in r.get("links", []))
     assert first["record"] in ids
     assert main(["check", "--protocol", str(protocol), "--observed-fp", "5/2"]) == 2
+
+
+@pytest.mark.parametrize("at_least", [0, 2])
+def test_protocol_lock_refuses_out_of_range_agreement(aqt_env, capsys, at_least):
+    protocol = detector_project(aqt_env.tmp / "p", hold_rule=f"at_least = {at_least}")
+    assert main(["protocol", "lock", str(protocol), "--reason", "approve limits"]) == 2
+    assert "at_least must be between 1 and the number of detectors" in capsys.readouterr().err
+    assert read_records(aqt_env.sink) == []
 
 
 def test_plugins_listing(aqt_env, capsys):
