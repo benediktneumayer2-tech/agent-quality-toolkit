@@ -188,11 +188,11 @@ def ui_factory(env):
     from aqt_ui.server import App, make_server
     started = []
 
-    def start(*, mode=None, peer=HUMAN_PEER, config=None, environ=None):
+    def start(*, mode=None, peer=HUMAN_PEER, config=None, environ=None, quality_module=False):
         mode = mode or Mode(True)
         lines: list[str] = []
         guard = Guard(mode, environ=environ if environ is not None else {}, peer_lookup=lambda c, s: peer)
-        app = App(config or UiConfig(), mode, guard, log=lines.append)
+        app = App(config or UiConfig(quality_module=quality_module), mode, guard, log=lines.append)
         server = make_server(app, 0)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()

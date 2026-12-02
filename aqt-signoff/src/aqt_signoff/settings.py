@@ -64,7 +64,8 @@ class Settings:
     claim_grace_ms: int = 660_000      # never shorter than run_timeout_ms (see claim_grace)
     run_timeout_ms: int = 600_000
     policies: dict[str, Policy] = field(default_factory=dict)
-    action_policy: Policy = field(default_factory=lambda: Policy(1, [], True))
+    action_policy: Policy = field(default_factory=Policy)
+    require_independent_role_change: bool = False
 
     @property
     def claim_grace(self) -> int:
@@ -109,6 +110,7 @@ def load_settings(*, config: str | os.PathLike | None = None, registry=None, key
         signer=main.get("signer"),
         passphrase_min_length=int(main.get("passphrase_min_length", 12)),
         run_timeout_ms=int(main.get("run_timeout_ms", 600_000)),
+        require_independent_role_change=main.get("require_independent_role_change") is True,
     )
     # A shorter configured grace (the old example said 300000) is raised to run_timeout_ms by ``claim_grace``.
     settings.claim_grace_ms = int(main.get("claim_grace_ms", settings.run_timeout_ms + 60_000))
@@ -117,5 +119,5 @@ def load_settings(*, config: str | os.PathLike | None = None, registry=None, key
             raise UsageError(f"policy for unknown meaning {meaning!r}")
         settings.policies[meaning] = Policy.from_dict(value)
     if "actions" in data:
-        settings.action_policy = Policy.from_dict(data["actions"], default_distinct=True)
+        settings.action_policy = Policy.from_dict(data["actions"])
     return settings

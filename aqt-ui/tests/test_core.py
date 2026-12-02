@@ -54,7 +54,8 @@ def test_ready_event_first_and_end_of_input_exits_cleanly(env):
     raw, ready, answers = run(core)
     assert answers == {} and raw.count(b"\n") == 1
     assert ready["body"] == {**core.session_info(), "protocol": PROTOCOL}
-    assert set(ready["body"]) == {"mode", "version", "installed", "install", "projects", "platform", "protocol"}
+    assert set(ready["body"]) == {"mode", "version", "installed", "install", "projects", "platform", "protocol", "features"}
+    assert ready["body"]["features"] == {"quality_module": False}
 
 
 def test_get_round_trip_against_a_trail(trail, held_case):

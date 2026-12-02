@@ -279,7 +279,7 @@ class Registry:
             if signer.role != ev.enrolled_role:
                 ev.problems.append(f"registry role {signer.role!r} differs from the enrolled role {ev.enrolled_role!r} "
                                    f"(a role changes with 'aqt-signoff signers approve {signer.id} --key KEY --role "
-                                   "ROLE' by another signer)")
+                                   "ROLE')")
         if signer.name != state.name:
             ev.notes.append(f"registry name {signer.name!r} differs from the enrolled name {state.name!r}")
         st = _data(request).get("signature", {}).get("statement", {})
@@ -404,16 +404,17 @@ class TtyAuthenticator:
 class StaticPassphrase:
     """Fixed passphrase for tests and for embedding code that runs its own prompt. Never read from env."""
 
-    def __init__(self, passphrase: str | bytes):
+    def __init__(self, passphrase: str | bytes, *, new: str | bytes | None = None):
         self.value = passphrase.encode("utf-8") if isinstance(passphrase, str) else passphrase
+        self.new = new if new is not None else passphrase
 
     def passphrase(self, signer: SignerEntry, purpose: str) -> bytes:
         return self.value
 
     def new_passphrase(self, signer_id: str, min_length: int) -> bytes:
-        if len(self.value) < min_length:
+        if len(self.new) < min_length:
             raise UsageError(f"the passphrase must have at least {min_length} characters", code="weak_passphrase")
-        return self.value
+        return self.new.encode("utf-8") if isinstance(self.new, str) else self.new
 
 
 def unlock(registry: Registry, signer: SignerEntry, authenticator: Authenticator, purpose: str) -> Signer:

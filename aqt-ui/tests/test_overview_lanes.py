@@ -25,7 +25,7 @@ def trail_status(core, monkeypatch):
     status = core.trail.status()
     status["writer"]["running"] = True
     status["state"] = "intact"
-    monkeypatch.setattr(core.trail, "status", lambda: status)
+    monkeypatch.setattr(core.trail, "status", lambda **_options: status)
     return status
 
 
@@ -121,6 +121,7 @@ def test_gate_verdict_changes_state_at_the_same_id(core, monkeypatch):
 
 
 def test_capa_and_qualification_lanes(core, monkeypatch):
+    core.config.quality_module = True
     monkeypatch.setattr(overview, "capa_counts", lambda _: {"candidates": 2, "overdue": 1})
     rows = [{"subject_id": state, "state": state, "kind": "detector", "valid_until": "2026-01-01T00:00:00Z",
              "days_left": days_left, "triggers": ["drift"] if state == "triggered" else []}
@@ -181,6 +182,7 @@ def test_missing_trail_after_a_restart_uses_existing_writer_lock(env):
 
 
 def test_later_trail_lanes_and_overlapping_alcoa(core, trail_status, monkeypatch):
+    core.config.quality_module = True
     differences = {"skew_ms": {"value": 6000, "builtin": 5000}}
     trail_status.update(state="problems", records=1, last_review="2020-01-01T00:00:00Z", test_mode=True,
                         check={"problems": ["verification found a bad signature"]},

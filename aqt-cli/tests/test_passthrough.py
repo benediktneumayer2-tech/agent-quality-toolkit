@@ -119,7 +119,7 @@ def test_the_toolkit_declares_every_tool_command_as_its_package_does():
 def test_aqt_core_speaks_json_lines_on_stdio_and_ends_with_its_input():
     secret = "read-only-passphrase-9"
     requests = [{"id": "s", "method": "GET", "path": "/api/session", "body": None},
-                {"id": "d", "method": "POST", "path": "/api/capa/candidates/C1/accept", "body": {"passphrase": secret}}]
+                {"id": "d", "method": "POST", "path": "/api/signers/replace-key", "body": {"passphrase": secret}}]
     done = subprocess.run([sys.executable, "-m", "aqt_cli.cli", "core", "--stdio", "--read-only"], capture_output=True,
                           input=b"".join(json.dumps(r).encode() + b"\n" for r in requests), timeout=60)
     assert done.returncode == 0, done.stderr.decode()

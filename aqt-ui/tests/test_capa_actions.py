@@ -84,7 +84,7 @@ def plan(client, dev, version, **extra):
 
 def test_plan_agent_implements_person_approves_window_passes_close(investigated, ui_factory, trail, monkeypatch):
     (dev, other), root = investigated
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     data = shown(client, dev)
     assert states(data) == ["done", "person", "open", "open", "open"]
@@ -143,7 +143,7 @@ def test_plan_agent_implements_person_approves_window_passes_close(investigated,
 
 def test_cancel_a_changed_file_refuses_approval_and_not_effective_leads_to_a_further_plan(investigated, ui_factory, trail):
     (dev, other), root = investigated
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     status, result, _ = plan(client, dev, shown(client, dev)["version"])
     first = result["action_id"]
@@ -183,9 +183,9 @@ def test_cancel_a_changed_file_refuses_approval_and_not_effective_leads_to_a_fur
     assert states(shown(client, dev)) == ["done", "evidence", "open", "open", "open"]
 
 
-def test_an_implementation_recorded_by_the_only_person_is_not_approved_by_them(investigated, ui_factory, trail):
+def test_the_only_person_can_approve_their_implementation(investigated, ui_factory, trail, env):
     (dev, _), root = investigated
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     action = plan(client, dev, shown(client, dev)["version"])[1]["action_id"]
     data = shown(client, dev)
@@ -211,16 +211,25 @@ def test_an_implementation_recorded_by_the_only_person_is_not_approved_by_them(i
     data = shown(client, dev)
     implemented = data["actions"][0]
     assert implemented["implementer"] == SIGNER and [s["id"] for s in data["signers"]] == [SIGNER]   # the only person
-    assert states(data) == ["done", "done", "other", "open", "open"]             # waits for another person
-    status, result, _ = client.post(f"/api/capa/actions/{action}/approve",
-                                    body(reason="mine", expected_hash=implemented["implemented_hash"]))
+    assert states(data) == ["done", "done", "person", "open", "open"]
+    path = f"/api/capa/actions/{action}/approve"
+    approval = body(reason="Checked the rule", expected_hash=implemented["implemented_hash"])
+    config = env / "config/aqt/capa.toml"
+    original = config.read_text()
+    config.write_text(original + "\n[approval]\nallow_self_approval = false\n")
+    assert states(shown(client, dev)) == ["done", "done", "other", "open", "open"]
+    status, result, _ = client.post(path, approval)
     assert status == 400 and result["message_code"] == "ui.capa.own_implementation", result
     assert not [r for r in trail_records(trail) if r["type"] == "signoff.signature"]
+    config.write_text(original)
+    status, result, _ = client.post(path, approval)
+    assert status == 200 and result["record_type"] == "signoff.signature", result
+    assert shown(client, dev)["actions"][0]["approval"]["by"] == SIGNER
 
 
 def test_plan_errors_name_their_field_and_refusals_record_nothing(investigated, ui_factory, trail):
     (dev, _), _root = investigated
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     version = shown(client, dev)["version"]
     for change, field in (({"kind": "repair"}, "kind"), ({"target": "../outside.md"}, "target"), ({"description": ""}, "description"),
@@ -230,8 +239,8 @@ def test_plan_errors_name_their_field_and_refusals_record_nothing(investigated, 
     status, result, raw = plan(client, dev, version, passphrase="wrong-pass-123")
     assert status == 403 and result["reason_code"] == "auth_failed" and b"wrong-pass-123" not in raw
     assert plan(client, dev, "rec_old")[0] == 409
-    for refusing in (ui_factory(mode=Mode(False, "started with --read-only", explicit=True)),
-                     ui_factory(peer=["curl", "bash", "claude", "systemd"])):
+    for refusing in (ui_factory(quality_module=True, mode=Mode(False, "started with --read-only", explicit=True)),
+                     ui_factory(quality_module=True, peer=["curl", "bash", "claude", "systemd"])):
         refusing.login()
         assert plan(refusing, dev, version)[0] == 403
     assert [r["data"]["attempted_action"] for r in trail_records(trail) if r["type"] == "capa.refused"][-1] == "action.plan"

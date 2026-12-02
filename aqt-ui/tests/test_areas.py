@@ -104,13 +104,13 @@ def test_add_a_time_stamp_from_the_page(trail, signer, ui_factory, env):
 
 def test_keeping_the_review_values_closes_the_case_until_they_change(trail, signer, ui_factory, env):
     from aqt_ui.guard import Mode
-    refusing = ui_factory(mode=Mode(False, "started with --read-only", explicit=True))
+    refusing = ui_factory(quality_module=True, mode=Mode(False, "started with --read-only", explicit=True))
     refusing.login()
     assert refusing.post("/api/trail/review-params/keep", {"params": {}})[0] == 403
     (env / "config/aqt").mkdir(parents=True, exist_ok=True)
     toml = env / "config/aqt/trail.toml"
     toml.write_text("[review]\nrepeated_failures = 100000\n")
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     differs = client.get("/api/trail/status")[1]["status"]["review_profile"]["differs_from_builtin"]
     assert "review_params" in {n["code"] for n in client.get("/api/overview")[1]["needs"]}
@@ -124,7 +124,7 @@ def test_keeping_the_review_values_closes_the_case_until_they_change(trail, sign
     assert kept["data"]["digest"] and kept["observed"] and "sig" not in kept["data"]
     assert "review_params" not in {n["code"] for n in client.get("/api/overview")[1]["needs"]}
     toml.write_text("[review]\nrepeated_failures = 99\n")
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     assert "review_params" in {n["code"] for n in client.get("/api/overview")[1]["needs"]}
 

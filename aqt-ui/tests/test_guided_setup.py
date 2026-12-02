@@ -26,6 +26,7 @@ def post(core, path, body=None):
 @pytest.mark.parametrize("option", ["release", "threat"])
 def test_practice_is_a_real_hold_and_signed_decision_without_a_capa_candidate(trail, held_case, option):
     core = core_for()
+    core.config.quality_module = True
     notices = {lang: QueueWatch(core, lang=lang) for lang in ("en", "de")}
     for notice in notices.values():
         notice.poll()

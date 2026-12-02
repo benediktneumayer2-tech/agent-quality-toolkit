@@ -496,7 +496,8 @@ def cmd_review_sign(args, config):
                               dispositions=_pairs(args.disposition, "disposition"), notes=_pairs(args.note, "note"),
                               reason=args.reason, conclusion=args.conclusion, registry=registry,
                               name=args.name, role=args.role, tz=args.tz or config.section("review")["timezone"],
-                              log_id=log_id, keys=keys)
+                              log_id=log_id, keys=keys,
+                              require_independent_reviewer=config.require_independent_reviewer)
     except ReviewRefused as refused:
         return _refuse_review(config, args.reviewer, refused.code, refused.message)
     except ValueError as error:

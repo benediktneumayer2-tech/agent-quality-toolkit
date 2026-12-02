@@ -90,6 +90,8 @@ class ProjectContext(Context):
     root: Path = field(default_factory=Path.cwd)   # the git top level, or the directory itself
     git: bool = False                              # root is a git repository
     local: bool = False                            # aqt project init --local: write .claude/settings.local.json
+    change_checks: bool = True
+    ui_config: Path | None = None
 
 
 def resolve_root(directory: str | os.PathLike | None) -> tuple[Path, bool]:
@@ -256,7 +258,7 @@ def _snippet_hooks(tool: str, snippet: dict, name: str) -> list[tuple]:
             for event, groups in snippet.get("hooks", {}).items() for group in groups for handler in group["hooks"]]
 
 
-def wanted_hooks() -> list[tuple[str, str, str | None, str]]:
+def wanted_hooks(*, change_checks: bool = True) -> list[tuple[str, str, str | None, str]]:
     """(tool, event, matcher, command) for the installed tools, ordered by event as in manual 4.8."""
     hooks = []
     name = agent_command()
@@ -265,7 +267,7 @@ def wanted_hooks() -> list[tuple[str, str, str | None, str]]:
     if installed("aqt-quarantine"):
         from aqt_quarantine.cli import CLAUDE_SNIPPET
         hooks += _snippet_hooks("aqt-quarantine", CLAUDE_SNIPPET, name)
-    if installed("aqt-change"):
+    if change_checks and installed("aqt-change"):
         from aqt_change.hooks import SNIPPET
         hooks += _snippet_hooks("aqt-change", SNIPPET, name)
     order = {event: number for number, event in enumerate(EVENT_ORDER)}
@@ -354,7 +356,7 @@ def claude_state(ctx: ProjectContext) -> tuple[dict, list[tuple], list[str]]:
         if data is not None:
             sources[path] = data
     target = settings_target(ctx)
-    hooks = [hook for hook in wanted_hooks()
+    hooks = [hook for hook in wanted_hooks(change_checks=ctx.change_checks)
              if not any(_has_hook(data, *hook[1:], migrate=path == target) for path, data in sources.items())]
     present = {rule for data in sources.values() for rule in data.get("permissions", {}).get("deny", [])
                if isinstance(rule, str)}
@@ -371,7 +373,7 @@ def check_hooks(ctx: ProjectContext) -> Result:
         _sources, missing, _deny = claude_state(ctx)
     except SettingsError as error:
         return _settings_fail(error)
-    wanted = wanted_hooks()
+    wanted = wanted_hooks(change_checks=ctx.change_checks)
     tools = list(dict.fromkeys(hook[0] for hook in wanted))
     if not wanted:
         return Result(SKIP, Text("cli.project.hooks.no_tools", "none of aqt-trail, aqt-quarantine and aqt-change is installed"))
@@ -401,13 +403,17 @@ def check_deny(ctx: ProjectContext) -> Result:
                   data={"target": show(ctx, settings_target(ctx)), "missing": missing})
 
 
-def _merge_settings(ctx: ProjectContext, hooks: bool, deny: bool = True) -> None:
+def _merge_settings(ctx: ProjectContext, hooks: bool, deny: bool = True, *, change_only: bool = False) -> None:
     sources, missing_hooks, missing_deny = claude_state(ctx)
     missing_deny = missing_deny if deny else []      # the desktop app lets the person leave the deny rules out
     target = settings_target(ctx)
     data = sources.get(target, {})
+    applied = bool(missing_deny)
     if hooks:
-        for _tool, event, matcher, command in missing_hooks:
+        for tool, event, matcher, command in missing_hooks:
+            if change_only and tool != "aqt-change":
+                continue
+            applied = True
             legacy = _legacy_commands(command)
             old = next((h for h in _hook_handlers(data, event, matcher) if h.get("command") in legacy), None)
             if old is not None:
@@ -418,7 +424,8 @@ def _merge_settings(ctx: ProjectContext, hooks: bool, deny: bool = True) -> None
             data.setdefault("hooks", {}).setdefault(event, []).append(group)
     if missing_deny:
         data.setdefault("permissions", {}).setdefault("deny", []).extend(missing_deny)
-    write_file(ctx, target, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    if applied:
+        write_file(ctx, target, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def step_hooks(ctx: ProjectContext) -> None:
@@ -430,12 +437,12 @@ def step_deny(ctx: ProjectContext) -> None:
 
 
 # -- agent instructions ----------------------------------------------------------------------
-def instructions_block() -> str:
+def instructions_block(*, change_checks: bool = True) -> str:
     parts = [BEGIN, "<!-- Written by aqt project init: a rerun replaces the text between these markers. -->", ""]
     if installed("aqt-quarantine"):
         from aqt_quarantine.cli import CLAUDE_MD
         parts += [CLAUDE_MD.strip(), ""]
-    if installed("aqt-change"):
+    if change_checks and installed("aqt-change"):
         parts += [CHANGE_MD.strip(), ""]
     return "\n".join([*parts, PERSON_MD.strip(), END]).replace("{aqt}", agent_command())
 
@@ -444,12 +451,34 @@ def with_block(text: str, block: str) -> str:
     """``text`` with ``block`` in place of its aqt block, or appended when it has none."""
     starts, ends = text.count(BEGIN), text.count(END)
     if not starts and not ends:
+        if not block:
+            return text
         gap = "" if not text else "\n" if text.endswith("\n") else "\n\n"
         return f"{text}{gap}{block}\n"
     start, end = text.find(BEGIN), text.find(END)
     if starts != 1 or ends != 1 or end < start:
         raise ValueError(f"has unmatched or repeated {BEGIN} / {END} markers")
+    if not block and text[end + len(END):].startswith("\n"):
+        end += 1
     return text[:start] + block + text[end + len(END):]
+
+
+def _change_instructions(text: str, on: bool) -> str:
+    """Edit just the generated plan instructions, preserving any other installed rules."""
+    if BEGIN not in text and END not in text:
+        if not on:
+            return text
+        block = "\n".join((BEGIN, "", CHANGE_MD.strip().replace("{aqt}", agent_command()), "", END))
+        return with_block(text, block)
+    with_block(text, "")                  # check the markers before slicing the block
+    start, end = text.index(BEGIN), text.index(END)
+    body = text[start:end]
+    body = re.sub(r"(?ms)^## Change control \(aqt-change\)\n.*?(?=^## |\Z)", "", body)
+    if on:
+        body = body.rstrip() + "\n\n" + CHANGE_MD.strip().replace("{aqt}", agent_command()) + "\n\n"
+    if body.strip() == BEGIN:
+        return with_block(text, "")
+    return with_block(text, body + END)
 
 
 def instruction_files(ctx: ProjectContext) -> list[Path]:
@@ -466,7 +495,7 @@ def instruction_files(ctx: ProjectContext) -> list[Path]:
 
 def _instruction_edits(ctx: ProjectContext) -> list[tuple[Path, str, str]]:
     """(file, state, new text) for each instruction file; state: current, missing, outdated or new."""
-    block, edits = instructions_block(), []
+    block, edits = instructions_block(change_checks=ctx.change_checks), []
     for path in instruction_files(ctx):
         if not path.exists():
             edits.append((path, "new", block + "\n"))
@@ -552,6 +581,8 @@ def plans_in_progress(ctx: ProjectContext) -> list[str]:
 
 
 def check_change(ctx: ProjectContext) -> Result:
+    if not ctx.change_checks:
+        return Result(SKIP, "Change checks are off for this folder.")
     if not installed("aqt-change"):
         return Result(SKIP, Text("cli.project.change.not_installed", "aqt-change is not installed"))
     if not ctx.git:
@@ -599,9 +630,8 @@ _PROJECTS = re.compile(r"^(\s*projects\s*=\s*\[)(.*)(\]\s*(#.*)?)$")
 
 
 def ui_config_path() -> Path:
-    from aqt_ui.config import config_home
-    value = os.environ.get("AQT_UI_CONFIG")
-    return Path(value).expanduser() if value else config_home() / "ui.toml"
+    from aqt_ui.config import ui_config_path as path
+    return path()
 
 
 def _project_entry(root: Path) -> str:
@@ -617,7 +647,7 @@ def _listed(projects, root: Path) -> bool:
 
 def _ui_edit(ctx: ProjectContext) -> tuple[str, str | None, str]:
     """(state, new text or None, fix): state ok, new, append, rewrite or manual."""
-    path, entry = ui_config_path(), _project_entry(ctx.root)
+    path, entry = ctx.ui_config or ui_config_path(), _project_entry(ctx.root)
     add = f"add {json.dumps(entry)} to projects under [changes] in {show(ctx, path)}"
     line = f"projects = [{json.dumps(entry)}]"
     if not path.exists():
@@ -661,7 +691,7 @@ def _ui_edit(ctx: ProjectContext) -> tuple[str, str | None, str]:
 def check_ui(ctx: ProjectContext) -> Result:
     if not installed("aqt-ui"):
         return Result(SKIP, Text("cli.project.ui.not_installed", "aqt-ui is not installed"))
-    path = ui_config_path()
+    path = ctx.ui_config or ui_config_path()
     try:
         state, _text, fix = _ui_edit(ctx)
     except (tomllib.TOMLDecodeError, OSError, UnicodeDecodeError) as error:
@@ -680,11 +710,17 @@ def step_ui(ctx: ProjectContext) -> None:
     state, text, fix = _ui_edit(ctx)
     if text is None:
         raise StepSkipped(fix)
-    write_file(ctx, ui_config_path(), text)
+    if not ctx.change_checks:
+        import tomlkit
+        from aqt_ui.config import set_project_checks
+        doc = tomlkit.parse(text)
+        set_project_checks(doc, ctx.root, False)
+        text = doc.as_string()
+    write_file(ctx, ctx.ui_config or ui_config_path(), text)
 
 
 def _ui_does(ctx: ProjectContext) -> str:
-    return f"add this repository to [changes] projects in {show(ctx, ui_config_path())}"
+    return f"add this repository to [changes] projects in {show(ctx, ctx.ui_config or ui_config_path())}"
 
 
 # -- git commit-msg hook ---------------------------------------------------------------------
@@ -718,6 +754,128 @@ def step_git_hook(ctx: ProjectContext) -> None:
     from aqt_change.ledger import Ledger
     launcher = bundled_hook_launcher() or command_name()
     ctx.say(f"wrote {show(ctx, install_git_hook(Ledger.open(ctx.root), name=launcher))}")
+
+
+def _deny_rule_id(rule) -> str:
+    """Also recognise command rules written with a previous version's launcher path."""
+    if not isinstance(rule, str):
+        return ""
+    if rule.startswith("Bash(") and rule.endswith(")"):
+        return f"Bash({_command(rule[5:-1])})"
+    return rule
+
+
+def _without_hooks(data: dict, commands: set[str]) -> bool:
+    changed = False
+    for event, groups in list(data.get("hooks", {}).items()):
+        kept_groups = []
+        for group in groups:
+            handlers = group.get("hooks", [])
+            kept = [h for h in handlers if h.get("type") != "command" or _command(h.get("command")) not in commands]
+            if kept == handlers:
+                kept_groups.append(group)
+                continue
+            changed = True
+            if kept:
+                kept_groups.append({**group, "hooks": kept})
+        if groups and not kept_groups:
+            del data["hooks"][event]
+        elif kept_groups != groups:
+            data["hooks"][event] = kept_groups
+    return changed
+
+
+def _git_uninstall_edit(hook: Path) -> tuple[Path, str | None] | None:
+    """Remove only the installer shim, preserving a user's hook or additions to the shim."""
+    if not hook.is_file() or hook.is_symlink():
+        return None
+    text = hook.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines(keepends=True)
+    marker = "# installed by aqt-change: checks AQT-* commit trailers"
+    for index, line in enumerate(lines[:-1]):
+        if line.strip() != marker or not lines[index + 1].startswith("exec "):
+            continue
+        command = lines[index + 1][5:].strip()
+        try:
+            args = shlex.split(command)
+        except ValueError:
+            continue
+        bundled = _command(command) == "aqt change hook commit-msg $1"
+        python = len(args) == 6 and args[1:] == ["-m", "aqt_change.cli", "hook", "commit-msg", "$1"]
+        if bundled or python:
+            kept = "".join(lines[:index] + lines[index + 2:])
+            return hook, None if kept.strip() == "#!/bin/sh" else kept
+    return None
+
+
+def uninstall_project_edits(ctx: ProjectContext, *, change_only: bool = False) -> list[tuple[Path, str | None]]:
+    """Prepare the removal of project-local installer entries before changing any files."""
+    commands = {"aqt change hook claude-code"}
+    deny = set()
+    if not change_only:
+        commands.update(_command(command) for _, _, _, command in wanted_hooks())
+        deny = {_deny_rule_id(rule) for rule in deny_rules()}
+    edits: list[tuple[Path, str | None]] = []
+    for path in (ctx.root / ".claude/settings.json", ctx.root / LOCAL_SETTINGS):
+        data = read_settings(ctx, path)
+        if data is None:
+            continue
+        changed = _without_hooks(data, commands)
+        rules = data.get("permissions", {}).get("deny", [])
+        kept = [rule for rule in rules if _deny_rule_id(rule) not in deny]
+        if kept != rules:
+            data["permissions"]["deny"] = kept
+            changed = True
+        if changed:
+            edits.append((path, json.dumps(data, indent=2, ensure_ascii=False) + "\n"))
+    for path in instruction_files(ctx):
+        if path.exists():
+            text = path.read_text(encoding="utf-8")
+            new = _change_instructions(text, False) if change_only else with_block(text, "")
+            if new != text:
+                edits.append((path, new))
+    for path, _ in edits:
+        if not path.resolve().is_relative_to(ctx.root):
+            raise ValueError(f"{show(ctx, path)} links outside the project folder")
+    if not change_only and ctx.git and installed("aqt-change"):
+        git_edit = _git_uninstall_edit(_commit_msg_hook(ctx))
+        if git_edit is not None:
+            edits.append(git_edit)
+    return edits
+
+
+def apply_project_edits(ctx: ProjectContext, edits: list[tuple[Path, str | None]]) -> None:
+    for path, text in edits:
+        if text is None:
+            _backup(ctx, path)
+            path.unlink()
+        else:
+            write_file(ctx, path, text)
+
+
+def enable_change_checks(ctx: ProjectContext) -> None:
+    """Install the change checks without adding the optional recording or deny rules."""
+    from aqt_change.config import PROJECT_FILE
+    settings_path = ctx.root / PROJECT_FILE
+    result = check_change(ctx)
+    if result.result in (FAIL, SKIP) or (not settings_path.exists() and not result.can_apply):
+        raise ValueError(str(result.explanation))
+    edits = []
+    for path in instruction_files(ctx):
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        new = _change_instructions(text, True)
+        if new != text:
+            if not path.resolve().is_relative_to(ctx.root):
+                raise ValueError(f"{show(ctx, path)} links outside the project folder")
+            edits.append((path, new))
+    if not settings_target(ctx).exists() and (ctx.root / LOCAL_SETTINGS).is_file():
+        ctx.local = True
+    if not settings_target(ctx).resolve().is_relative_to(ctx.root):
+        raise ValueError(f"{show(ctx, settings_target(ctx))} links outside the project folder")
+    _merge_settings(ctx, hooks=True, deny=False, change_only=True)
+    apply_project_edits(ctx, edits)
+    if not settings_path.exists():
+        step_change(ctx)
 
 
 # -- committed -------------------------------------------------------------------------------

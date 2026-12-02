@@ -11,7 +11,8 @@ the panel and lets aqt-capa record the decision only after the passphrase has un
 unlock is recorded by aqt-signoff as ``signoff.auth.failed``). The record names that signer but carries no
 signature, so the record alone does not prove who decided (a limit of aqt-capa). A corrective action is approved as
 the CLI recommends: an aqt-signoff signature with the meaning "approved" over the implementation record (approval
-state ``signed-verified``), never by its implementer. Decisions about a deviation are bound to ``version_of`` it.
+state ``signed-verified``), with implementers excluded when the policy requires it. Decisions about a deviation
+are bound to ``version_of`` it.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ def version_of(shown: dict) -> str | None:
     return ";".join([last or "-", *approvals]) if approvals else last
 
 
-def steps(shown: dict) -> list[dict]:
+def steps(shown: dict, *, allow_self_approval: bool = True) -> list[dict]:
     """Investigation -> Action -> Approval -> Effect -> Closed, each ``done``, ``person`` (waits for a person),
     ``other`` (waits for a person other than the one it would name: the approval of an action a person implemented),
     ``evidence`` (waits for the agent's work or for time to pass), ``open`` (not reached) or ``skipped`` (a deviation
@@ -64,9 +65,9 @@ def steps(shown: dict) -> list[dict]:
         implemented = last["state"] in ("implemented", "approved")
         approved = bool((last.get("approval") or {}).get("approved"))
         result = (last.get("effect") or {}).get("result") if approved else None
-        own = str(last.get("implementer") or "").startswith("human:")      # a person implemented it: another approves
+        other = not allow_self_approval and str(last.get("implementer") or "").startswith("human:")
         state.update(action="done" if implemented else "evidence",
-                     approval="done" if approved else ("other" if own else "person") if implemented else "open",
+                     approval="done" if approved else ("other" if other else "person") if implemented else "open",
                      effect="done" if result == "effective" else "person" if result == "not-effective"
                      else "evidence" if approved else "open")
     state["closed"] = "done" if closed else "person" if state["effect"] == "done" else "open"
@@ -135,7 +136,7 @@ class CapaView:
         if not recorded:
             shown["investigation"] = None        # an agent's draft is not the investigation; the person records it
         shown["event"] = self.event(shown)
-        shown["steps"] = steps(shown)
+        shown["steps"] = steps(shown, allow_self_approval=capa.cfg.allow_self_approval)
         dev = shown["deviation"]
         shown["can_close_without_action"] = (dev["state"] not in ("open", "closed") and dev["severity"] != "critical"
                                              and not any(a["state"] != "cancelled" for a in shown["actions"]))
@@ -382,7 +383,7 @@ class CapaView:
                     or expected_hash != act["implemented_hash"] or capa.approval(act)["approved"]:
                 raise Stale(Text("ui.capa.action_changed", "the action is not the one shown; nothing was signed. "
                                  "Look at the deviation again."))
-            if act["implementer"] == signer.id:         # never in the app, whatever [approval] allows
+            if act["implementer"] == signer.id and not capa.cfg.allow_self_approval:
                 raise UsageProblem(Text("ui.capa.own_implementation", "{signer} implemented {action}; another person "
                                         "approves it", signer=signer.id, action=action_id))
             if capa.verify(action_id)[0]["status"] != "ok":

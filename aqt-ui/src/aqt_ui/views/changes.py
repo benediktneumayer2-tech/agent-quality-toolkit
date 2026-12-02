@@ -81,8 +81,9 @@ def gate_cli(root: Path, rel: str) -> dict:
 
 
 class ChangesView:
-    def __init__(self, projects: list[Path]):
+    def __init__(self, projects: list[Path], change_checks: dict[Path, bool] | None = None):
         self.projects = list(projects)
+        self.off = {p.resolve() for p, on in (change_checks or {}).items() if not on}
         self._cache: dict[str, tuple[float, dict]] = {}
         self._lock = threading.Lock()
         self._release_locks: dict[str, threading.Lock] = {}
@@ -181,7 +182,10 @@ class ChangesView:
         if not PROJECT_INDEX.fullmatch(text) or int(text) >= len(self.projects):
             raise UsageProblem(Text("ui.changes.no_project", "project {project} is not configured in ui.toml "
                                     "[changes] projects", project=text[:20]))
-        return int(text)
+        position = int(text)
+        if self.projects[position].resolve() in self.off:
+            raise Stale("Change checks are off for this project. Open Projects again.")
+        return position
 
     def project_root(self, index) -> Path:
         return self.projects[self.project_index(index)]
@@ -204,7 +208,7 @@ class ChangesView:
     def gates(self, *, fresh: bool = False) -> list[dict]:
         if not installed("aqt_change"):
             return []
-        return [self._cached(root, fresh) for root in self.projects]
+        return [self._cached(root, fresh) for root in self.projects if root.resolve() not in self.off]
 
     def fresh_plan(self, root: Path, plan_id: str, *, evidence: Callable[[], list],
                    with_release: bool = False) -> dict | None:
@@ -450,6 +454,8 @@ class ChangesView:
             signer = so.signer_entry(signer_id or None)
             if project is None:
                 raise UsageProblem(f"{root} is not a configured project")
+            if project.resolve() in self.off:
+                raise Stale("Change checks are off for this project. Open Projects again.")
             try:
                 ledger = Ledger.open(project)
             except (ChangeError, OSError) as error:
@@ -787,7 +793,7 @@ def spec_problem(view: dict) -> str | None:
     return None
 
 
-def signoff_call(so, call: Callable) -> tuple:
+def signoff_call(so, call: Callable, *, auth_failure_record: bool = True) -> tuple:
     """(result, None) or (None, refusal) for a call into aqt-signoff, with its errors in UI terms."""
     from aqt_signoff import AuthFailed, Conflict, NotFound as SignoffNotFound, Refused, SignoffError, UsageError
     try:
@@ -800,7 +806,8 @@ def signoff_call(so, call: Callable) -> tuple:
         words = Text("ui.signoff.unlock_failed", "the key could not be unlocked ({code})",
                      code=getattr(error, "code", "auth_failed"))
         return None, {"ok": False, "message": words, **coded_fields("message", words), "reason_code": "auth_failed",
-                      "reason_text": refusal_text("auth_failed"), "record_id": _last_record(so, "signoff.auth.failed")}
+                      "reason_text": refusal_text("auth_failed"),
+                      "record_id": _last_record(so, "signoff.auth.failed") if auth_failure_record else None}
     except Conflict as error:
         raise Stale(message(error)) from error
     except SignoffNotFound as error:

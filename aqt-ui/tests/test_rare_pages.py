@@ -12,8 +12,9 @@ from aqt_ui.guard import Mode
 AGENT = ["python3", "claude", "systemd"]
 
 
-def refusing_clients(ui_factory):
-    for client in (ui_factory(mode=Mode(False, "started with --read-only", explicit=True)), ui_factory(peer=AGENT)):
+def refusing_clients(ui_factory, **options):
+    for client in (ui_factory(mode=Mode(False, "started with --read-only", explicit=True), **options),
+                   ui_factory(peer=AGENT, **options)):
         client.login()
         yield client
 
@@ -65,10 +66,10 @@ def test_use_the_built_in_review_values_on_record(trail, signer, ui_factory, env
     toml = env / "config/aqt/trail.toml"
     toml.parent.mkdir(parents=True, exist_ok=True)
     toml.write_text("[review]\nrepeated_failures = 100000\n# kept\n")
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     differs = client.get("/api/trail/status")[1]["status"]["review_profile"]["differs_from_builtin"]
-    for refusing in refusing_clients(ui_factory):
+    for refusing in refusing_clients(ui_factory, quality_module=True):
         assert refusing.post("/api/trail/review-params/reset", {"params": differs})[0] == 403
     stale = {key: {**value, "value": 5} for key, value in differs.items()}
     assert client.post("/api/trail/review-params/reset", {"params": stale})[0] == 409

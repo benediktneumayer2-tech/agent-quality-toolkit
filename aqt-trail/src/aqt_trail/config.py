@@ -80,6 +80,10 @@ class Config:
         return self.values[name]
 
     @property
+    def require_independent_reviewer(self) -> bool:
+        return self.section("review").get("require_independent_reviewer") is True
+
+    @property
     def trail_path(self) -> Path:
         return self.state / "trail.jsonl"
 

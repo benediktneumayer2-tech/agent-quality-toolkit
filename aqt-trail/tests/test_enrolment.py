@@ -202,7 +202,7 @@ def review_since(config, since, signer, reviewer):
                                            workdays=[1, 2, 3, 4, 5, 6, 7]))
     sheet = run_review(records, profile, log_id="trail_test", since=since)
     return build_review(sheet, records, reviewer_id=reviewer, signer=signer, dispositions={"all": "ok"}, notes={},
-                        reason="weekly", conclusion="no concerns", registry=load_registry())
+                        reason="weekly", conclusion="no concerns", registry=load_registry(), require_independent_reviewer=True)
 
 
 def test_self_signed_enrolment_through_the_writer_waits_for_approval(signoff, trail, env, tmp_path):

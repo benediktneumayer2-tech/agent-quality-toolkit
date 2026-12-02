@@ -415,7 +415,8 @@ class Signoff:
             message = error.args[0] if error.args and isinstance(error.args[0], str) else str(error)
             raise self.refuse(attempted, who, code, message, error.context.markers) from None
 
-    def unlock(self, signer: SignerEntry, purpose: str, *, adopt: bool = True, require_counting: bool = True):
+    def unlock(self, signer: SignerEntry, purpose: str, *, adopt: bool = True, require_counting: bool = True,
+               record_auth_failure: bool = True):
         """The signer's key, unlocked with a freshly entered passphrase. A key that is in the registry
         but has no enrolment record yet (made by another tool) gets one now (``adopt``); a key whose
         registry entry contradicts its enrolment record, or (``require_counting``) whose enrolment
@@ -423,12 +424,13 @@ class Signoff:
         try:
             key = unlock(self.registry, signer, self.authenticator, purpose)
         except AuthFailed as error:
-            try:
-                self.emit(self.record("signoff.auth.failed", self.signer_actor(signer), "auth.failed",
-                                      subject=make_subject("signer", signer.id),
-                                      data={"signer": signer.id, "operation": purpose, "code": error.code}))
-            except (SinkError, ValueError):
-                pass
+            if record_auth_failure:
+                try:
+                    self.emit(self.record("signoff.auth.failed", self.signer_actor(signer), "auth.failed",
+                                          subject=make_subject("signer", signer.id),
+                                          data={"signer": signer.id, "operation": purpose, "code": error.code}))
+                except (SinkError, ValueError):
+                    pass
             raise
         if adopt:
             self._ensure_enrolled(signer, key, require_counting=require_counting)
@@ -513,14 +515,14 @@ class Signoff:
                              f"{', '.join(map(str, self._pre_trail_files()))}; import them once first with "
                              "'aqt-signoff signers import' (run by a signer listed there)", code="import_needed")
 
-    def init_signer(self, signer_id: str, name: str, role: str, *, add_key: bool = False) -> dict:
+    def init_signer(self, signer_id: str, name: str, role: str, *, add_key: bool = False,
+                    replace_only: bool = False) -> dict:
         """Create a signer (or a new key for an existing signer) and record the enrolment request.
 
         The first signer counts at once (bootstrap). Every later enrolment counts after another enrolled
         signer approves it (``approve_enrolment``). ``add_key`` for a signer whose active key counts is a
-        rotation: the old key approves the new one and is revoked (same role; a role change is approved
-        by another signer). ``add_key`` for a signer without an active key records a new request with
-        ``role`` (default: the signer's role)."""
+        rotation: the old key approves the new one and is revoked. A team can require another signer
+        for role changes. Without an active key, ``add_key`` records a new request (unless replacing only)."""
         who = actor("human", signer_id, role=role or None, display=name or None)
         self.require_human("init", who)
         registry = self.reload_registry()
@@ -533,8 +535,12 @@ class Signoff:
                 evidence = self.trust().key_evidence(active.key_id, signer.id)
                 if evidence is not None and evidence.counts and not evidence.revoked_at:
                     return self._rotate(signer, role)
+                if replace_only:
+                    raise Conflict("the active key no longer counts; reload the signer")
                 raise UsageError(f"{signer_id} still has an active key {active.key_id} that does not count; revoke "
                                  "it first", code="active_key")
+            if replace_only:
+                raise Conflict("there is no active key to replace; reload the signer")
             requested = (role or "").strip() or signer.role
         else:
             signer = registry.add_signer(signer_id, name, role)
@@ -567,13 +573,15 @@ class Signoff:
     def _rotate(self, signer: SignerEntry, role: str | None) -> dict:
         """Replace the signer's counting key: the new key's request, approved by the old key, then the
         old key's revocation, both signed by it. Returns the request record."""
-        if role and role.strip() and role.strip() != signer.role:
+        role = (role or "").strip() or signer.role
+        role_change = role != signer.role
+        if role_change and self.settings.require_independent_role_change:
             raise UsageError(f"a role change is approved by another enrolled signer: "
-                             f"'aqt-signoff signers approve {signer.id} --key KEY --role {role.strip()}'",
+                             f"'aqt-signoff signers approve {signer.id} --key KEY --role {role}'",
                              code="role_change")
         registry = self.registry
         old = signer.active_key()
-        old_key = self.unlock(signer, "rotate your key (current passphrase)")
+        old_key = self.unlock(signer, "rotate your key (current passphrase)", record_auth_failure=False)
         passphrase = self.authenticator.new_passphrase(signer.id, self.settings.passphrase_min_length)
         path = registry.key_path(signer.id)
         fresh = path.with_name(f"{path.stem}.new.key")
@@ -585,10 +593,11 @@ class Signoff:
             _, public = load_public_key(f"{fresh}.pub")
             new_key = load_signer(fresh, passphrase=passphrase)
             entry = registry.add_key(signer, public, self.now())
-            request = self._enrolment_record(signer, new_key, entry, reason="Key rotated: new key")
+            request = self._enrolment_record(signer, new_key, entry, role=role, reason="Key rotated: new key")
             stored = self.emit(request, new_key)
-            approval = self.emit(self._approval_record(signer, old_key, request, signer.id, entry, signer.role,
-                                                       f"Key rotation from {old.key_id}"), old_key)
+            approval = self.emit(self._approval_record(signer, old_key, request, signer.id, entry, role,
+                                                       f"Key rotation from {old.key_id}",
+                                                       self_role_change=role_change), old_key)
             approved_at = parse_time(approval.get("time") or self.now())     # the trail writer's time
             revoked_at = format_time(max(self.clock(), approved_at + timedelta(microseconds=1)))
             self.emit(self.signed_record(
@@ -601,6 +610,7 @@ class Signoff:
             registry.retire_key_file(signer.id, old.key_id)
             os.replace(fresh, path)
             os.replace(f"{fresh}.pub", f"{path}.pub")
+            signer.role = role
             registry.save()
         except BaseException:
             for leftover in (fresh, Path(f"{fresh}.pub")):
@@ -610,10 +620,12 @@ class Signoff:
         return stored
 
     def _approval_record(self, approver: SignerEntry, key, request: dict, signer_id: str, entry, role: str,
-                         reason: str) -> dict:
+                         reason: str, *, self_role_change: bool = False) -> dict:
         data = request.get("data") or {}
         enrolment = {"signer": signer_id, "name": data.get("name"), "role": role, "request": request["id"],
                      "request_sha256": record_content_hash(request)}
+        if self_role_change:
+            enrolment["self_role_change"] = True
         return self.signed_record(
             ENROLLED, "enroll", signer=approver, key=key, meaning="approved", reason=reason, envelope_meaning=False,
             subject=make_subject("key", entry.key_id, sha256=bytes_hash(entry.public_pem.encode("ascii"))),
@@ -624,13 +636,10 @@ class Signoff:
     def approve_enrolment(self, signer_id: str, key_id: str, *, role: str | None = None,
                           approver_id: str | None = None, reason: str | None = None) -> dict:
         """Approve the enrolment of ``key_id`` for ``signer_id`` (or change the signer's role to ``role``),
-        signed with the approver's passphrase. The approver's key must count; nobody approves their own
-        enrolment or role. Returns the approval record; the registry follows it (key and role)."""
+        signed with a counting key. A signer may change the role of their own counting key when the
+        team policy permits it. The registry follows the approval record."""
         registry = self.reload_registry()
         approver = self.signer_entry(approver_id)
-        if approver.id == signer_id:
-            raise UsageError("nobody approves their own enrolment or role; another enrolled signer does (a key "
-                             f"rotation is 'aqt-signoff init --id {signer_id} --add-key')", code="self_approval")
         who = self.signer_actor(approver)
         self.require_human("approve-enrolment", who)
         history = self.trust().history
@@ -642,6 +651,12 @@ class Signoff:
             raise UsageError(f"key {key_id} has conflicting enrolment records; it cannot be approved "
                              "(see 'aqt-signoff signers check')", code="enrolment_conflict")
         role = (role or "").strip() or (history.current_role(signer_id) if state.start else state.role)
+        own = approver.id == signer_id
+        if own and (self.settings.require_independent_role_change or not state.start or not approver.active_key()
+                    or approver.active_key().key_id != key_id or role == history.current_role(signer_id)):
+            raise UsageError("another enrolled signer must approve this enrolment or role change (to replace "
+                             f"your active key, run 'aqt-signoff init --id {signer_id} --add-key')",
+                             code="self_approval")
         key = self.unlock(approver, f"approve the enrolment of {signer_id} ({role})")
         mine = self.trust().key_evidence(key.key_id, approver.id)
         if mine is None or mine.revoked_at:
@@ -649,7 +664,8 @@ class Signoff:
                 "signoff.refused.no_active_key", "the key of {signer} is revoked", signer=approver.id))
         entry = KeyEntry(key_id, state.public_pem, state.time)
         record = self._approval_record(approver, key, state.request, signer_id, entry, role,
-                                       reason or (f"Enrolment of {signer_id} as {role} approved"))
+                                       reason or (f"Enrolment of {signer_id} as {role} approved"),
+                                       self_role_change=own)
         stored = self.emit(record, key)
         try:
             target = registry.get(signer_id)

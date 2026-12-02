@@ -60,7 +60,7 @@ def comparable(record: dict, dev_id: str) -> dict:
 
 def test_record_the_investigation_in_the_app_as_the_command_does(overdue, ui_factory, trail, monkeypatch):
     first, second = overdue
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     dev = accept(client, first)
     status, shown, _ = client.get(f"/api/capa/{dev}")
@@ -110,7 +110,7 @@ def test_record_the_investigation_in_the_app_as_the_command_does(overdue, ui_fac
 
 
 def test_a_wrong_passphrase_a_stale_version_a_wrong_input_read_only_and_an_agent_record_nothing(overdue, ui_factory, trail):
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     dev = accept(client, overdue[0])
     shown = client.get(f"/api/capa/{dev}")[1]
@@ -126,7 +126,7 @@ def test_a_wrong_passphrase_a_stale_version_a_wrong_input_read_only_and_an_agent
                           ({"root_cause": " "}, "root_cause"), ({"factors": [{"category": "luck", "text": "x"}]}, "factors")):
         status, result, _ = client.post(path, {**request, **change})
         assert status == 400 and result["field"] == field and result["message_code"].startswith("capa.error."), result
-    for refusing in (ui_factory(mode=Mode(False, "started with --read-only", explicit=True)), ui_factory(peer=AGENT_PEER)):
+    for refusing in (ui_factory(quality_module=True, mode=Mode(False, "started with --read-only", explicit=True)), ui_factory(quality_module=True, peer=AGENT_PEER)):
         refusing.login()
         assert refusing.post(path, request)[0] == 403
     refusal = [r for r in trail_records(trail) if r["type"] == "capa.refused"][-1]
@@ -171,7 +171,7 @@ def test_accept_investigate_and_close_without_an_action_in_webkit(env, lang):
     ("investigated", None, ["done", "person", "open", "open", "open"]),
     ("actions", {"state": "planned"}, ["done", "evidence", "open", "open", "open"]),
     ("actions", {"state": "implemented"}, ["done", "done", "person", "open", "open"]),
-    ("actions", {"state": "implemented", "implementer": "human:qm"}, ["done", "done", "other", "open", "open"]),
+    ("actions", {"state": "implemented", "implementer": "human:qm"}, ["done", "done", "person", "open", "open"]),
     ("actions", {"state": "implemented", "approved": True, "result": "pending"}, ["done", "done", "done", "evidence", "open"]),
     ("actions", {"state": "implemented", "approved": True, "result": "not-effective"}, ["done", "done", "done", "person", "open"]),
     ("actions", {"state": "approved", "approved": True, "result": "effective"}, ["done", "done", "done", "done", "person"]),

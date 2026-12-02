@@ -290,7 +290,7 @@ def reviewer(trail, signer):
 
 
 def test_review_signs_the_worksheet_shown_even_if_the_file_is_edited(trail, reviewer, held_case, ui_factory):
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     status, sheet, _ = client.post("/api/trail/review/run", {"since": reviewer})
     assert status == 200 and sheet["findings"] and sheet["worksheet_sha256"].startswith("sha256:")
@@ -313,10 +313,10 @@ def test_review_signs_the_worksheet_shown_even_if_the_file_is_edited(trail, revi
 
 
 def test_review_of_a_worksheet_not_prepared_here_is_refused(trail, held_case, reviewer, ui_factory):
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     status, sheet, _ = client.post("/api/trail/review/run", {})
-    other = ui_factory()                    # another server never showed this worksheet
+    other = ui_factory(quality_module=True)                    # another server never showed this worksheet
     other.login()
     status, result, _ = other.post(f"/api/trail/review/{sheet['id']}/sign", {
         "head": sheet["scope"]["head"], "worksheet_sha256": sheet["worksheet_sha256"], "dispositions": {"all": "ok"},
@@ -328,7 +328,7 @@ def test_review_of_a_worksheet_not_prepared_here_is_refused(trail, held_case, re
                                                  "read-only flag does not stop new files in a folder)")
 def test_review_runs_and_signs_when_the_trail_state_is_not_writable(trail, reviewer, held_case, ui_factory):
     from aqt_evidence import state_dir
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     os.chmod(trail.state, 0o555)              # separate-user mode: the state belongs to the writer's account
     try:
@@ -346,7 +346,7 @@ def test_review_runs_and_signs_when_the_trail_state_is_not_writable(trail, revie
 def test_needs_you_counts_only_valid_reviews_and_writer_anchors(trail, reviewer, held_case, ui_factory, env):
     from aqt_evidence import new_record
     from aqt_trail.client import TrailClient, request
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
 
     def state():
@@ -360,11 +360,11 @@ def test_needs_you_counts_only_valid_reviews_and_writer_anchors(trail, reviewer,
     (env / "config/aqt").mkdir(parents=True, exist_ok=True)
     (env / "config/aqt/trail.toml").write_text('[anchor]\ntsa_url = "test:"\n')
     from aqt_ui.config import UiConfig
-    client = ui_factory(config=UiConfig(review_due_days=0))
+    client = ui_factory(config=UiConfig(quality_module=True, review_due_days=0))
     client.login()
     last_review, last_anchor, needs = state()
     assert last_review is None and last_anchor is None and {"review_due", "unanchored"} <= needs
-    client = ui_factory()                                    # the review is due again only after 7 days
+    client = ui_factory(quality_module=True)                                    # the review is due again only after 7 days
     client.login()
     status, sheet, _ = client.post("/api/trail/review/run", {"since": reviewer})
     status, result, _ = client.post(f"/api/trail/review/{sheet['id']}/sign", {
@@ -394,14 +394,14 @@ def test_needs_you_counts_only_valid_reviews_and_writer_anchors(trail, reviewer,
 def test_an_edited_trail_toml_shows_test_mode_and_review_parameters(trail, reviewer, held_case, ui_factory, env):
     """trail.toml belongs to the user's account: test mode and review thresholds that differ from aqt-trail's
     built-in defaults are shown in the status, the Needs-you queue and the worksheet before anyone signs."""
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     status = client.get("/api/trail/status")[1]["status"]
     assert status["test_mode"] is False and status["review_profile"]["differs_from_builtin"] == {}
     assert not {"test_mode", "review_params"} & {n["code"] for n in client.get("/api/overview")[1]["needs"]}
     (env / "config/aqt").mkdir(parents=True, exist_ok=True)
     (env / "config/aqt/trail.toml").write_text("[review]\nrepeated_failures = 100000\n[anchor]\ntest_tsa = true\n")
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     status = client.get("/api/trail/status")[1]["status"]
     assert status["test_mode"] is True

@@ -122,6 +122,8 @@ def record_hook(event: dict, session: str) -> None:
 
 
 async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None, allow_peer=None) -> asyncio.Server:
+    from .activity_events import stamp
+
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         result = {"exit": 2, "stdout": "", "stderr": UNAVAILABLE}
         try:
@@ -133,9 +135,10 @@ async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None,
             argv = request["argv"]
             if argv == ["trail", "hook", "claude-code"]:
                 event = hook_input(request, directory.name)
+                received_at = stamp() if on_hook is not None else None
                 await asyncio.to_thread(record_hook, event, directory.name)
                 if on_hook is not None:
-                    on_hook(event)
+                    on_hook(event, received_at=received_at)
                 result = {"exit": 0, "stdout": "", "stderr": ""}
                 return
             if argv == ["quarantine", "hook", "claude-code"]:
