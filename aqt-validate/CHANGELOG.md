@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-02
 
 - `waiting_runs(records, state_dir)` lists the test runs that wait for a decision, from the evidence (the newest issued
   test report per subject and kind that no qualification decided), with their folders in AQT's runs folder;

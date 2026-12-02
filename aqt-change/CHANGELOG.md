@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0 — 2026-12-02
+
+- The app can record a person's attestation for a manual check. The receipt is bound to the displayed plan version. Attestation resolves the plan by its full path.
+- The commit hook can use the installed AQT launcher's absolute path.
+
 ## 0.3.1 — 2026-12-01
 
 - Version bump only, to match the other AQT packages.

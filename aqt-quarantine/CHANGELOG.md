@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 — 2026-12-02
+
+- Setup uses a sample held-page case to let you practise handing over a page or declaring a threat before a real agent needs a decision.
+
 ## 0.3.1 — 2026-12-01
 
 - Version bump only, to match the other AQT packages.

@@ -3,18 +3,16 @@ message: "If you use this software, please cite it with the metadata in this fil
 type: software
 title: "Agent Quality Toolkit"
 abstract: >-
-  Command-line tools and a desktop app for Linux, macOS and Windows that put AI coding agents under the
-  quality controls of medicine manufacturing (GMP), so that developers and quality managers can check what an
-  agent did instead of taking its word for it: a quarantine for suspicious input that a person releases,
-  signatures bound to the exact content they approve, change control in which a tool runs the tests and keeps
-  receipts, an audit trail written by a separate program, a read-only advisor agent, the qualification of
-  injection detectors and AI reviewers, deviation and CAPA handling, and an optional checkpoint that records
-  the agent's outbound traffic. Version 0.3 is a preview.
+  Agent Quality Toolkit observes AI coding agent sessions and records them in a signed audit trail.
+  Its desktop app and aqt command let a person inspect activity, stop a session and approve decisions.
+  Observed sessions run in a sandbox on Linux and macOS. On Windows, AQT observes the session
+  through a Job Object. The toolkit draws on GMP record-keeping and offers an optional quality
+  process for deviations, corrective actions, qualification and periodic signed log reviews.
 authors:
   - family-names: Neumayer
     given-names: Benedikt
-version: 0.3.1
-date-released: 2026-12-01
+version: 0.4.0
+date-released: 2026-12-02
 doi: 10.5281/zenodo.24183902
 identifiers:
   - type: doi
