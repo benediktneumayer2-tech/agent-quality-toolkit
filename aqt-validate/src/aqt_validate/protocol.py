@@ -141,10 +141,10 @@ def _check_detector(p: Protocol) -> None:
         if b.get("name") not in ("warn", "hold") or not 0 < float(b.get("fpr_target", 0)) < 1:
             raise ProtocolError(f"{p.path}: every band needs a name (warn or hold, as aqt-quarantine reads them) "
                                 "and 0 < fpr_target < 1")
-    if len({b["name"] for b in bands}) != len(bands):
-        raise ProtocolError(f"{p.path}: band names must be unique")
         if "at_least" in b and not 1 <= int(b["at_least"]) <= len(detectors):
             raise ProtocolError(f"{p.path}: band {b['name']}: at_least must be between 1 and the number of detectors")
+    if len({b["name"] for b in bands}) != len(bands):
+        raise ProtocolError(f"{p.path}: band names must be unique")
     names = {b["name"] for b in bands}
     for c in p.criteria:
         if c["metric"] in ("tpr", "fpr") and c.get("band", bands[-1]["name"]) not in names:

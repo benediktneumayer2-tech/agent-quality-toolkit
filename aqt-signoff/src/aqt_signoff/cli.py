@@ -318,8 +318,8 @@ def run(args) -> int:
         kid = record["data"]["key_id"]
         ev = so.trust().key_evidence(kid, args.id)
         state = ("counts now (first signer)" if ev and ev.basis == "bootstrap" else
-                 "counts now (key rotation)" if ev and ev.counts else
                  "RE-BOOTSTRAP: counts now, no other key counted any more" if ev and ev.basis == "rebootstrap" else
+                 "counts now (key rotation)" if ev and ev.counts else
                  f"waits for approval: another enrolled signer runs 'aqt-signoff signers approve {args.id} --key {kid}'")
         _out(args, record, f"enrolled {args.id} with key {kid}: {state}\n"
                            f"registry: {so.settings.registry_path}\nkey:      {so.registry.key_path(args.id)}")
