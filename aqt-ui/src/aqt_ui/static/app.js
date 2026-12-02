@@ -98,24 +98,36 @@ function setLang(lang) {
   route();
 }
 
-// Navigation: the Overview, and behind More the rare pages (Activity, Projects, Records, Settings, Help). Case pages
-// (/case/<id>), change pages (/change/<project>/<plan>), a project (/projects/<n>), a session (/activity/<id>) and one
-// part of the Records (/records/<part>) are pushed pages with a back key. The first-run setup is /welcome.
+// Navigation: three first-level pages in a row under the header (Overview, Sessions, Log), and behind More the rare pages
+// (Projects, Settings, Help). Case pages (/case/<id>), change pages (/change/<project>/<plan>), a project (/projects/<n>),
+// a session (/activity/<id>) and one part of the Log (/log/<part>) are pushed pages with a back key. The first-run setup
+// is /welcome.
 const AREAS = [
-  { id: "home", path: "/", label: "Needs you" },
-  { id: "projects", path: "/projects", label: "Projects" },
-  { id: "records", path: "/records", label: "Records" },
+  { id: "home", path: "/", label: "Overview" },
+  { id: "sessions", path: "/sessions", label: "Sessions" },
+  { id: "log", path: "/log", label: "Log" },
 ];
+const PROJECTS = { id: "projects", path: "/projects", label: "Projects" };
 const SETTINGS = { id: "settings", path: "/settings", label: "Settings" };
 const WELCOME = { id: "welcome", path: "/welcome", label: "Set up AQT" };
 const HELP = { id: "help", path: "/help", label: "Help" };
-// The views of 0.2 and 0.3 and where they are now: old bookmarks and links keep working (with their query).
-const MOVED = { "/health": "/settings", "/trail": "/records/trail", "/quarantine": "/records/held",
-  "/signatures": "/records/signatures", "/capa": "/records/deviations", "/qualifications": "/records/qualifications",
-  "/evidence": "/records", "/evidence/trail": "/records/trail", "/evidence/quarantine": "/records/held",
-  "/evidence/signatures": "/records/signatures", "/evidence/capa": "/records/deviations",
-  "/evidence/qualifications": "/records/qualifications", "/evidence/export": "/records", "/changes": "/projects" };
-const S = { csrf: "", mode: null, overview: null, view: "home", installed: {}, install: {}, setup: null };
+// The views of 0.2, 0.3 and 0.3's Records and Activity, and where they are now: old bookmarks and links keep working
+// (with their query). Every other /records/<part> address goes to /log/<part> (see route).
+const MOVED = { "/health": "/settings", "/trail": "/log/trail", "/quarantine": "/log/held",
+  "/signatures": "/log/signatures", "/capa": "/log/deviations", "/qualifications": "/log/qualifications",
+  "/evidence": "/log", "/evidence/trail": "/log/trail", "/evidence/quarantine": "/log/held",
+  "/evidence/signatures": "/log/signatures", "/evidence/capa": "/log/deviations",
+  "/evidence/qualifications": "/log/qualifications", "/evidence/export": "/log", "/changes": "/projects",
+  "/records": "/log", "/records/sessions": "/sessions", "/activity": "/sessions" };
+const S = { csrf: "", mode: null, overview: null, view: "home", installed: {}, install: {}, setup: null, features: {} };
+// The optional quality process (deviations, corrective actions, qualification, the signed log review): off unless the
+// core says it is on (GET /api/session: features.quality_module). Off, none of its cases, pages or words show.
+function moduleOn() { return !!(S.features && S.features.quality_module); }
+const MODULE_KEYS = /^(capa_|qualification_|review_due$|review_params$)/;
+const MODULE_CASES = /^(capa|qualification):|^trail:review_(due|params)$/;
+function moduleItem(item) { return MODULE_KEYS.test(String(item.key || "")) || MODULE_CASES.test(String(item.id || "")); }
+// The queue of the Overview without the module's cases while it is off (the core leaves them out too).
+function needsOf(data) { const all = (data && data.needs) || []; return moduleOn() ? all : all.filter((x) => !moduleItem(x)); }
 // the command that adds a package to this installation (the server knows how it was installed)
 function installOf(pkg) { return S.install[pkg] || `pip install ${pkg}`; }
 const TEXT_ATTRS = new Set(["title", "aria-label", "placeholder"]);
@@ -355,6 +367,7 @@ function shellLabels() {
   $("mark").setAttribute("aria-label", t("AQT: Overview"));
   $("more-btn").setAttribute("aria-label", t("More"));
   $("more").setAttribute("aria-label", t("More"));
+  $("tabs").setAttribute("aria-label", t("Pages"));
   relabelMachines();
   $("status-pill").setAttribute("aria-label", t("Status"));
   inspector().setAttribute("aria-label", t("Details"));
@@ -363,15 +376,24 @@ function shellLabels() {
   lang.value = LANG;
   lang.setAttribute("aria-label", t("Language"));
   renderBack();
+  renderTabs();
   renderMore();
 }
+// The three first-level pages, in a row under the header: the one shown is pressed. Hidden during the first run.
+function renderTabs() {
+  const bar = clear($("tabs"));
+  bar.hidden = S.view === "welcome";
+  for (const area of AREAS) {
+    const here = S.view === area.id;
+    put(bar, h("a", { class: "nav-key", href: area.path, "aria-current": here ? "page" : null, "data-area": area.id,
+      onclick: (event) => { event.preventDefault(); go(area.path); } },
+    h("span", { class: `led ${here ? "lit" : "off"}`, "aria-hidden": "true" }), h("span", { text: t(area.label) })));
+  }
+}
 
-// The pages behind More: [path, label, icon, the sentence saying when you would go there]. Every 0.3.0 view
-// stays reachable from here until it is rebuilt.
+// The pages behind More: [path, label, icon, the sentence saying when you would go there].
 const MORE_PAGES = [
-  ["/activity", "Activity", "activity", "What your agents did while AQT observed them."],
   ["/projects", "Projects", "folder", "Connect a folder, or check that an agent is wired."],
-  ["/records", "Records", "archive", "Look something up or prove it to someone."],
   ["/settings", "Settings", "adjustments-horizontal", "Change how AQT behaves on this computer."],
   ["/help", "Help", "help-circle", "What a word means; which keys work."],
 ];
@@ -397,11 +419,7 @@ function renderMore() {
       ? h("span", { class: "led blocked", role: "img", "aria-label": update ? t("Update available") : t("{n} need attention", { n: problems }) }) : null;
     put(pages, h("li", {}, h("a", { class: "more-page", href: path, "aria-current": location.pathname === path ? "page" : null,
       onclick: (event) => { event.preventDefault(); moreOpen(false); go(path); } },
-    icon(name), h("span", { class: "more-words" }, h("span", { class: "more-label" }, t(label), flag), h("span", { class: "more-when", text: t(when) }))),
-    // every part of the Records is one click from here
-    path === "/records" ? h("ul", { class: "more-sub", "aria-label": t("Records") }, RECORDS.filter((r) => r.id !== "sessions" || Array.isArray(S.sessions)).map((r) =>
-      h("li", {}, h("a", { href: `/records/${r.id}`, "aria-current": location.pathname === `/records/${r.id}` ? "page" : null,
-        onclick: (event) => { event.preventDefault(); moreOpen(false); go(`/records/${r.id}`); }, text: t(r.label) })))) : null));
+    icon(name), h("span", { class: "more-words" }, h("span", { class: "more-label" }, t(label), flag), h("span", { class: "more-when", text: t(when) })))));
   }
   // the latches of the desktop app's window; hidden in a browser and while the app does not offer them
   const latches = clear($("more-latches"));
@@ -433,20 +451,19 @@ async function loadWindowState() {
   try { SHELL.state = await APP.invoke("window_state"); } catch (error) { SHELL.state = null; }
   renderMore();
 }
-// The back key: up one level (a case or a pushed page goes to the Overview, a change page to Changes, a session
-// to where it was opened from, else to Activity).
+// The back key: up one level (a case or a pushed page goes to the Overview, a change page to its project, a session
+// to where it was opened from, else to Sessions; a part of the Log to the Log). The three first-level pages have none.
 function backTarget() {
   if (S.page === "change") return S.changeFrom || "/projects";
-  if (S.page === "session") return S.activityFrom || "/activity";
-  if (S.page === "record") return "/records";
-  if (S.page === "deviation") return "/records/deviations";
+  if (S.page === "session") return S.activityFrom || "/sessions";
+  if (S.page === "record") return "/log";
+  if (S.page === "deviation") return moduleOn() ? "/log/deviations" : "/log";
   if (S.page === "project") return "/projects";
   return "/";
 }
-const BACK_WORDS = { "/activity": "Activity", "/projects": "Projects", "/records": "Records", "/records/sessions": "Sessions", "/records/deviations": "Deviations",
-  "/welcome": "Setup" };
+const BACK_WORDS = { "/sessions": "Sessions", "/projects": "Projects", "/log": "Log", "/log/deviations": "Deviations", "/welcome": "Setup" };
 function renderBack() {
-  const home = S.view === "home" && !S.page;
+  const home = AREAS.some((area) => area.id === S.view) && !S.page;
   $("back").hidden = home;
   $("mark").hidden = !home;
   const target = backTarget();
@@ -455,7 +472,8 @@ function renderBack() {
 // The one state behind the readout, the headline, the REC lamp and the status rows (state.js).
 function desk() {
   const open = S.overview && S.setupState && setupOpen() && !(S.overview.setup && S.overview.setup.needed);
-  const overview = open ? { ...S.overview, setup: { ...(S.overview.setup || {}), needed: true } } : S.overview;
+  const shown = S.overview ? { ...S.overview, needs: needsOf(S.overview) } : S.overview;
+  const overview = open ? { ...shown, setup: { ...(shown.setup || {}), needed: true } } : shown;
   return deskState({ overview, problems: setupProblems(), decisions: !!(S.mode && S.mode.decisions),
     projects: S.overview?.project_count ?? (S.projects || []).length, app: !!APP, sessions: S.sessions });
 }
@@ -501,10 +519,10 @@ function pillState() {
   const setup = ov.setup || {};
   const status = ov.status || {};
   if (setup.needed) return { kind: "warn", text: t("Setup not finished"), fix: t("Continue setup"), path: "/welcome" };
-  if (["broken", "changed", "problems"].includes(status.state)) return { kind: "fail", text: t("The audit trail does not verify"), fix: t("See why"), path: `/case/trail:trail_${status.state}` };
+  if (["broken", "changed", "problems"].includes(status.state)) return { kind: "fail", text: t("The log does not verify"), fix: t("See why"), path: `/case/trail:trail_${status.state}` };
   if (status.state !== "missing" && status.writer && !status.writer.running) return { kind: "fail", text: t("Recording is paused: the background service (writer) stopped"),
     ...(S.mode?.decisions ? { fix: t("Restart the writer"), apply: "writer" } : {}) };
-  if (status.writer && status.writer.spooled) return { kind: "warn", text: tn(status.writer.spooled, "1 record waits outside the audit trail", "{n} records wait outside the audit trail"), fix: t("Move them in"), apply: "spool", path: "/settings" };
+  if (status.writer && status.writer.spooled) return { kind: "warn", text: tn(status.writer.spooled, "1 record waits outside the log", "{n} records wait outside the log"), fix: t("Move them in"), apply: "spool", path: "/settings" };
   const problem = setupProblems()[0];
   if (problem && problem.id === "command") return { kind: "warn", text: t("Agents can't reach AQT"), fix: t("Fix"),
     install: APP && problem.data && problem.data.in_app === "aqt_command", path: "/settings#check-command" };
@@ -527,7 +545,7 @@ function renderReadout(d = desk()) {
   put(box, h("span", { class: `led ${d.lit && setupStepShown === null ? "blocked" : "off"}` }), h("span", { text: words }));
 }
 function recorderProblem(data) {
-  return data.reason_code === "recorder_locked" ? t("The audit trail is locked and AQT cannot reach its recorder.") : t("AQT could not start the recorder.");
+  return data.reason_code === "recorder_locked" ? t("The log is locked and AQT cannot reach its recorder.") : t("AQT could not start the recorder.");
 }
 // Apply one setup step and show what happened; returns the answer.
 async function applyStep(id) {
@@ -721,12 +739,14 @@ function decisionPanel({ actions, subject, signers, submit, note, fields, noSign
 // It says in one sentence what is signed (the meaning, the subject and a short summary), shows the ID and
 // asks for a reason and the passphrase. "What exactly is signed?" opens the content and its hash. A wrong
 // passphrase leaves the sheet open with a calm message; the failed attempt is recorded as before. Resolves
-// with the answer of a recorded decision, or null when the person cancels.
+// with the answer of a recorded decision, or null when the person cancels. The signer's role stands under
+// "What exactly is signed?" only. action.passLabel names the passphrase field ("Current passphrase"), action.newPass
+// adds a new passphrase typed twice (sent as new_passphrase), action.extra goes into the screen below the subject.
 function signSheet({ action, subject, signers, submit, note }) {
   return new Promise((resolve) => {
     const n = ++panelCount;
     const label = subject.label instanceof Node ? subject.label.textContent : String(subject.label ?? "");
-    const select = signers.length > 1 ? h("select", { id: `ss-signer-${n}` }, signers.map((x) => h("option", { value: x.id, text: `${x.name || x.id} (${roleWord(x.role)})` }))) : null;
+    const select = signers.length > 1 ? h("select", { id: `ss-signer-${n}` }, signers.map((x) => h("option", { value: x.id, text: `${x.name || x.id} · ${x.id}` }))) : null;
     const who = () => signers.find((x) => x.id === (select ? select.value : "")) || signers[0];
     const optional = action.reason === "optional";       // the command's --reason is optional (the investigation)
     const none = action.reason === "none";               // the command has no reason (an action's plan)
@@ -751,36 +771,45 @@ function signSheet({ action, subject, signers, submit, note }) {
     const reasonCell = h("dd", { class: "keep-lines" });
     const fill = () => {
       const x = who();
-      put(clear(whoLine), h("b", { text: x.name || "?" }), ` · ${roleWord(x.role)}`, h("code", { text: x.id }));
+      put(clear(whoLine), h("b", { text: x.name || "?" }), h("code", { text: x.id }));
       put(clear(signerCell), `${x.name || "?"} · ${x.id} · ${roleWord(x.role)}`);
       put(clear(reasonCell), reason.value.trim() || "–");
     };
     if (select) select.addEventListener("change", fill);
     reason.addEventListener("input", () => { put(clear(reasonCell), reason.value.trim() || "–"); });
     fill();
+    // a new passphrase, typed twice (Replace my key): never kept beyond the pad, like the passphrase
+    const minimum = (S.setup && S.setup.passphrase_min) || 12;
+    const fresh = action.newPass ? [1, 2].map((i) => h("input", { id: `ss-new${i}-${n}`, class: "well", type: "password", autocomplete: "new-password", spellcheck: "false",
+      "aria-required": "true", "aria-describedby": i === 1 ? `ss-new-hint-${n}` : null })) : [];
+    const freshFields = fresh.length ? [
+      h("div", { class: "field" }, h("label", { class: "legend", for: fresh[0].id, text: t("New passphrase") }), fresh[0],
+        h("span", { class: "hint", id: `ss-new-hint-${n}`, text: t("At least {n} characters. Several words work well.", { n: minimum }) })),
+      h("div", { class: "field" }, h("label", { class: "legend", for: fresh[1].id, text: t("Type it again") }), fresh[1])] : null;
     const g = gloss(action.meaning);
     const dlg = h("dialog", { class: "sign-pad", "aria-labelledby": `ss-title-${n}`, "aria-describedby": `ss-what-${n}` },
       h("h2", { class: "pad-title", id: `ss-title-${n}`, text: action.label }),
       h("div", { class: "screen au-screen signs", id: `ss-what-${n}` }, h("p", { class: "legend", text: action.legend || (signed ? t("You sign") : t("You confirm")) }),
         h("p", { class: "signs-what" }, action.signs ? action.signs : [g ? termNode(action.meaning) : h("strong", { text: t(action.meaning) }), " ", t("of"), " ", label]),
         h("p", { class: "subject", text: [label, subject.summary].filter(Boolean).join(" · ") }),
-        action.facts ? readings(action.facts) : null),
+        action.facts ? readings(action.facts) : null, action.extra || null),
       select ? h("div", { class: "field" }, h("label", { class: "legend", for: select.id, text: t("Who signs") }), select)
         : h("div", { class: "signer" }, icon("key"), whoLine),
       none ? null : h("div", { class: "field" }, h("label", { class: "legend", for: reason.id, text: t("Reason") }), reason,
         h("span", { class: "hint", text: optional ? t("Optional. Recorded with it.") : signed ? t("Recorded with your signature.") : t("Required. Recorded with your confirmation.") })),
-      h("div", { class: "field" }, h("label", { class: "legend", for: pass.id, text: t("Passphrase") }), h("span", { class: "pass" }, pass, eye),
+      h("div", { class: "field" }, h("label", { class: "legend", for: pass.id, text: action.passLabel || t("Passphrase") }), h("span", { class: "pass" }, pass, eye),
         h("span", { class: "hint", id: `ss-pass-hint-${n}`, text: t("Used once, never stored.") }), passMessage),
+      freshFields,
       h("details", { class: "what-signed" }, h("summary", { class: "tbtn" }, icon("chevron-right", "s"), h("span", { text: signed ? t("What exactly is signed?") : t("What exactly is recorded?") })),
         h("dl", { class: "manifest" },
           h("dt", { text: signed ? t("Signer") : t("Recorded under") }), signerCell,
           action.meaning ? [h("dt", { text: t("Meaning") }), h("dd", {}, g ? `${g.noun} · ` : "", h("code", { text: action.meaning }))]
-            : [h("dt", { text: t("Record") }), h("dd", {}, h("code", { text: action.record }))],
+            : action.record ? [h("dt", { text: t("Record") }), h("dd", {}, h("code", { text: action.record }))] : null,
           h("dt", { text: t("Subject") }), h("dd", { text: label }),
           signed ? [h("dt", { text: t("Content hash") }), h("dd", {}, subject.hash ? h("code", { class: "full-hash", text: subject.hash }) : t("none: the record itself is signed"))] : null,
           none ? null : [h("dt", { text: t("Reason") }), reasonCell],
           h("dt", { text: t("Time") }), h("dd", { text: t("when you press the button, in your time zone") })),
-        note ? h("p", { class: "small muted", text: note }) : null),
+        note ? (typeof note === "string" ? h("p", { class: "small muted", text: note }) : note) : null),
       message,
       h("div", { class: "pad-actions" }, cancel, sign));
     let done = false;
@@ -788,6 +817,7 @@ function signSheet({ action, subject, signers, submit, note }) {
       if (done) return;
       done = true;
       pass.value = "";
+      fresh.forEach((field) => { field.value = ""; });
       if (dlg.open) dlg.close();
       dlg.remove();
       resolve(answer);
@@ -804,11 +834,15 @@ function signSheet({ action, subject, signers, submit, note }) {
     sign.addEventListener("click", async () => {
       if (!optional && !none && !reason.value.trim()) { say("stale", t("A reason is required.")); reason.focus(); return; }
       if (!pass.value) { wrongPass(t("Enter your passphrase.")); return; }
+      if (fresh.length && fresh[0].value.length < minimum) { say("stale", t("Too short: at least {n} characters ({m} so far).", { n: minimum, m: fresh[0].value.length })); fresh[0].focus(); return; }
+      if (fresh.length && fresh[0].value !== fresh[1].value) { say("stale", t("The two entries differ.")); fresh[1].focus(); return; }
       sign.disabled = true;
       const passphrase = pass.value;
+      const newPassphrase = fresh.length ? fresh[0].value : null;
       pass.value = "";
       try {
-        const { status, data } = await submit(action, { ...(none ? {} : { reason: reason.value.trim() }), passphrase, signer_id: who().id });
+        const { status, data } = await submit(action, { ...(none ? {} : { reason: reason.value.trim() }), passphrase, signer_id: who().id,
+          ...(newPassphrase !== null ? { new_passphrase: newPassphrase } : {}) });
         if (data.ok) { finish({ status, data }); return; }
         const said = msgOf(data, "message");
         if (data.reason_code === "auth_failed") { clear(message); wrongPass(t("Wrong passphrase: your key did not unlock. Type it again. This attempt is recorded.")); return; }
@@ -827,6 +861,7 @@ function signSheet({ action, subject, signers, submit, note }) {
     // A signature is never a side effect of a key in the passphrase field: the signer moves to the button. Enter
     // decides nothing there either; Space or a click signs.
     pass.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });
+    fresh.forEach((field) => field.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); }));
     sign.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });
     cancel.addEventListener("click", () => finish(null));
     dlg.addEventListener("cancel", (event) => { event.preventDefault(); finish(null); });
@@ -856,8 +891,9 @@ function setTitle(text) {
 }
 let currentAddress, renderedLanguage;
 async function route(keepInspector) {
-  // a prepared action of 0.3's Changes now lives under Records › Agent actions
-  const moved = location.pathname === "/changes" && new URLSearchParams(location.search).get("tab") === "actions" ? "/records/actions" : MOVED[location.pathname];
+  // a prepared action of 0.3's Changes now lives under Log › Approvals; 0.3's Records are the Log
+  const moved = location.pathname === "/changes" && new URLSearchParams(location.search).get("tab") === "actions" ? "/log/actions"
+    : MOVED[location.pathname] || (location.pathname.startsWith("/records/") ? `/log/${location.pathname.slice("/records/".length)}` : null);
   if (moved) history.replaceState(null, "", moved + location.search + location.hash);
   const path = location.pathname;
   const query = new URLSearchParams(location.search);
@@ -868,13 +904,16 @@ async function route(keepInspector) {
     history.replaceState(null, "", path + (query.size ? `?${query}` : "") + location.hash);
   }
   if (forLater) S.laterOpen = true;
-  const part = path.startsWith("/records/") ? RECORDS.find((x) => x.id === path.slice("/records/".length)) : null;
+  const part = path.startsWith("/log/") ? RECORDS.find((x) => x.id === path.slice("/log/".length)) : null;
   const page = path.startsWith("/case/") ? "case" : path.startsWith("/change/") ? "change" : path.startsWith("/activity/") ? "session"
     : part ? "record" : DEVIATION_PAGE.test(path) ? "deviation" : /^\/projects\/[0-9]{1,4}$/.test(path) ? "project" : null;
-  const area = page === "case" ? AREAS[0] : page === "change" || page === "project" ? AREAS[1] : page === "session" ? ACTIVITY
+  const area = page === "case" ? AREAS[0] : page === "change" || page === "project" ? PROJECTS : page === "session" ? AREAS[1]
     : page === "record" || page === "deviation" ? AREAS[2]
-    : path === WELCOME.path ? WELCOME : path === SETTINGS.path ? SETTINGS : path === HELP.path ? HELP : path === ACTIVITY.path ? ACTIVITY
-      : AREAS.find((v) => v.path === path) || AREAS[0];
+    : [WELCOME, SETTINGS, HELP, PROJECTS].find((v) => v.path === path) || AREAS.find((v) => v.path === path) || AREAS[0];
+  // a part, case or page of the quality process while it is off: one page that says so, with its switch
+  let caseOf = "";
+  try { caseOf = page === "case" ? decodeURIComponent(path.slice("/case/".length)) : ""; } catch (e) { caseOf = ""; }
+  const off = !moduleOn() && ((part && part.module) || page === "deviation" || MODULE_CASES.test(caseOf));
   const address = path + location.search + location.hash;
   const active = document.activeElement;
   const editing = active?.matches("input, textarea, select") || active?.isContentEditable;
@@ -892,20 +931,21 @@ async function route(keepInspector) {
   if (page !== "case") S.caseId = null;
   if (page !== "change") S.changeFrom = null;
   if (page !== "session") S.activityFrom = null;
-  setTitle(page === "change" ? t("Change") : page === "session" ? t("Activity") : page === "project" ? t("Project") : page === "deviation" ? t("Deviation") : part ? t(part.label)
-    : area.id === "home" ? t("Overview") : t(area.label));
+  setTitle(off ? t("Switched off") : page === "change" ? t("Change") : page === "session" ? t("Session") : page === "project" ? t("Project")
+    : page === "deviation" ? t("Deviation") : part ? t(part.label) : t(area.label));
   const shell = document.querySelector(".shell");
-  shell.dataset.page = page || area.id;
-  shell.classList.toggle("no-insp", page !== "record" || part.id === "sessions");   // a record's details open in a sheet
+  shell.dataset.page = off ? "off" : page || area.id;
+  shell.classList.toggle("no-insp", off || page !== "record");   // a record's details open in a sheet
   moreOpen(false);
   renderBack();
+  renderTabs();
   if (S.overview) renderReadout();          // the setup's step leaves the header with the page
   const main = clear($("main"));
   put(main, h("div", { class: "empty", text: t("Loading…") }));
   if (keepInspector !== true) placeholder(t("Select an item to see its details."));
   if (changed) { main.scrollTop = 0; window.scrollTo(0, 0); }
   try {
-    await (page === "case" ? renderCase(main) : page === "change" ? renderChangeRoute(main) : page === "session" ? renderSession(main)
+    await (off ? renderSwitchedOff(main) : page === "case" ? renderCase(main) : page === "change" ? renderChangeRoute(main) : page === "session" ? renderSession(main)
       : page === "deviation" ? renderDeviation(main)
       : page === "record" ? RECORD_RENDER[part.id](main, part) : page === "project" ? renderProject(main) : RENDER[area.id](main));
     if (forLater) main.querySelector(".later-block")?.scrollIntoView({ block: "nearest" });
@@ -922,9 +962,15 @@ async function route(keepInspector) {
 
 // ---- Home: the queue --------------------------------------------------------------------------------
 const SEVERITY_KIND = { critical: "fail", high: "warn", medium: "info", low: "neutral" };
-// Title and detail of a "Needs you" entry in the chosen language (English comes from the server).
+// Title and detail of a "Needs you" entry in the chosen language (English comes from the server; a session's detail names
+// the page by its name in this version, Sessions).
+const SESSION_DETAILS = { observation_interrupted: "Open the session to see where observation stopped.",
+  session_unobserved: "Under Sessions are the steps the agent reported." };
 function needText(item) {
+  // a failed log check in plain words; the core's title names the GMP term (ALCOA++), which stays under Details
+  if (item.key === "alcoa_fail") return [t("Log check failed: {attribute}", { attribute: t(String((item.args && item.args.attribute) || item.code || "")) }), msgOf(item, "detail")];
   const key = item.key === "session_unobserved" && item.origin === "aqt" ? "session_unobserved_aqt" : item.key;
+  if (LANG !== "de" && SESSION_DETAILS[item.key]) return [item.title, SESSION_DETAILS[item.key]];
   const entry = LANG === "de" && NEEDS[key];
   const de = typeof entry === "function" ? entry(item.args || {}) : entry;
   if (!de) return [item.title, msgOf(item, "detail")];
@@ -977,7 +1023,7 @@ function sinceText(item) {
 // wait) or status (work in progress, nothing to decide); see laneOf in state.js.
 function lanes(data) {
   const out = { now: [], later: [], status: [] };
-  (data.needs || []).forEach((item, index) => {
+  needsOf(data).forEach((item, index) => {
     const lane = laneOf(item);
     // status: only changes in progress are rows; a short writer or spool pause shows as the REC lamp
     if (lane === "status" && item.key !== "gate") return;
@@ -1140,11 +1186,11 @@ function healthSections(data) {
       [t("Last full check"), check.checked_at ? `${ago(check.checked_at)}${status.appended_since_check ? ` · ${t("{n} newer not yet verified", { n: num(status.appended_since_check) })}` : ""}` : t("not yet")],
       [t("Background service (writer)"), stWord(status.writer.running ? "running" : "missing", status.writer.running ? t("Running") : t("Not running"))],
       [t("Waiting records"), status.writer.spooled ? stWord("warn", t("{n} waiting", { n: status.writer.spooled })) : t("none")],
-      [t("Last audit-trail review"), status.last_review ? ago(status.last_review) : t("none")],
+      moduleOn() ? [t("Last audit-trail review"), status.last_review ? ago(status.last_review) : t("none")] : null,
       [t("Last external time stamp"), status.last_anchor ? ago(status.last_anchor) : t("none")],
-      [t("Review parameters"), profileWord(status.review_profile)]]),
+      moduleOn() ? [t("Review parameters"), profileWord(status.review_profile)] : null]),
     status.state === "broken" ? detailText(`${t("Verifier:")} ${msgOf(check, "summary")}`) : null, h("p", {}, verify)),
-  h("section", { class: "detail-part" }, h("h3", { text: t("Evidence checks (ALCOA++)") }),
+  h("section", { class: "detail-part" }, h("h3", { text: t("Log checks (ALCOA++)") }),
     data.alcoa.length ? h("ul", { class: "alcoa-list" }, data.alcoa.map((a) => h("li", {}, stWord(a.status, `${t(a.attribute)} · ${t(a.status)}`),
       h("span", { class: "small muted", text: ` ${msgOf(a, "detail")}` }))))
       : detailText(status.verifying ? t("Computed after the verification finishes…") : t("Not computed yet: run Verify now.")),
@@ -1153,7 +1199,7 @@ function healthSections(data) {
     h("strong", { text: x.package }), " ", x.installed ? stWord(x.problem ? "warn" : "pass", x.problem ? t("problem") : t("installed")) : stWord("neutral", t("not installed")),
     h("span", { class: "small muted break", text: ` ${x.installed ? (x.problem || t("last record {ago}", { ago: x.last_record ? ago(x.last_record) : t("none") })) : x.install}` })))))];
   if (data.refusals.length) out.push(h("section", { class: "detail-part" }, h("h3", { text: t("Refusals in the last 24 h") }),
-    h("ul", { class: "tool-list" }, data.refusals.slice().reverse().map((r) => h("li", {}, link(fmtTime(r.time), `/records/trail?type=*.refused#${r.id}`),
+    h("ul", { class: "tool-list" }, data.refusals.slice().reverse().map((r) => h("li", {}, link(fmtTime(r.time), `/log/trail?type=*.refused#${r.id}`),
       h("span", { class: "small", text: ` ${r.actor.id} · ${refusalWords(r.reason_code, r.reason_text) || r.reason_code || r.type}` }))))));
   return out;
 }
@@ -1169,7 +1215,7 @@ async function refresh(force) {
   if ($("more").hidden) renderMore();          // an open menu keeps its keys (and the focus on them)
   renderTopbar();
   if (S.homeShown && (force || overviewKey(data) !== shownKey)) drawHome();
-  else if (S.path === "/activity" && sessions !== sessionListKey(S.sessions)) renderActivity($("main"), false);
+  else if (S.path === "/sessions" && sessions !== sessionListKey(S.sessions)) renderSessions($("main"), false);
   else if (force && S.view === "settings" && !S.page) route();
   if (data.status.verifying) pollVerify();
   return data;
@@ -1245,9 +1291,9 @@ const KIND_NAMES = { case_held: "Held page", case_held_tool: "Held tool result",
   case_warned_tool: "Warned content", action_prepared: "Action waiting for approval", action_unknown: "Did this action run?",
   plan_approval: "Plan to approve", release: "Change ready to release", finish_unbound: "Finish does not match the change",
   observation_interrupted: "Observation interrupted", session_unobserved: "Session not observed",
-  plan_error: "Change cannot be shown", trail_missing: "No audit trail", trail_broken: "The log does not verify",
+  plan_error: "Change cannot be shown", trail_missing: "No log yet", trail_broken: "The log does not verify",
   trail_changed: "The log does not verify", trail_problems: "The log does not verify", writer_down: "Recording is paused",
-  spooled: "Records waiting to be filed", alcoa_fail: "Evidence check failed", capa_candidates: "Possible deviations",
+  spooled: "Records waiting to be filed", alcoa_fail: "Log check failed", capa_candidates: "Possible deviations",
   capa_overdue: "Investigation overdue", qualification_expired: "Qualification expired", qualification_expiring: "Qualification expiring",
   qualification_triggered: "Requalification triggered", qualification_waiting: "Qualification run waiting", review_due: "Log review due", review_params: "Review settings differ",
   unanchored: "Time stamp is old", test_mode: "Test mode is on", refusals: "Refused decision attempts" };
@@ -1502,7 +1548,7 @@ const CASES = {
         h("span", { text: c.content.pages > 1 ? t("Read the whole page ({n} parts)", { n: c.content.pages }) : t("Read the whole page") })) : null,
       wideViewKey()],
       details: [parts.summary, parts.evidence, parts.history, parts.journal, commandsPart(parts.commands),
-        linksPart([[t("Open in {view}", { view: t("Held pages") }), `/records/held?item=${encodeURIComponent(c.case_id)}`]])],
+        linksPart([[t("Open in {view}", { view: t("Held pages") }), `/log/held?item=${encodeURIComponent(c.case_id)}`]])],
     });
     if (notice) return;
     if (parts.decision) f.decide(t("Your options"), parts.decision);
@@ -1530,7 +1576,7 @@ const CASES = {
       textBlock("spec", t("What will run (text)"), specText)],
       screenKeys: [wideViewKey()],
       details: [x.summary, commandsPart(unknown ? [[t("The same decision in a terminal; it asks for your passphrase there."), `aqt signoff resolve ${sq(a.id)} --as succeeded --reason "…"`]] : x.commands),
-        linksPart([[t("Open in {view}", { view: t("Agent actions") }), `/records/actions?item=${encodeURIComponent(a.id)}`]])],
+        linksPart([[t("Open in {view}", { view: t("Approvals") }), `/log/actions?item=${encodeURIComponent(a.id)}`]])],
     });
     if (notice) return;
     if (unknown) {
@@ -1562,7 +1608,7 @@ const CASES = {
       if (!pick) {
         const f = caseAnatomy(main, item, { kind: t("Investigation overdue"), subject: "", settled: true,
           sentence: t("No deviation is overdue."), why: t("A deviation needs its investigation by the due date: why it happened, and what contributed."),
-          evidence: h("p", { text: t("No deviation is overdue.") }), details: [linksPart([[t("Open in {view}", { view: t("Deviations") }), "/records/deviations?tab=deviations"]])] });
+          evidence: h("p", { text: t("No deviation is overdue.") }), details: [linksPart([[t("Open in {view}", { view: t("Deviations") }), "/log/deviations?tab=deviations"]])] });
         f.decide(t("What to do"), todo(againRow(() => checkAgain())));
         return;
       }
@@ -1578,7 +1624,7 @@ const CASES = {
         evidence: [eventPart(d), others.length && !notice ? [h("p", { class: "screen-note", text: t("Also overdue:") }), h("ul", { class: "screen-list" }, others.slice(0, 5).map((x) =>
           h("li", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); open(x.dev_id); }, text: `${x.dev_id} ${x.title}` }))))] : null],
         details: [promptPart(prompt), commandsPart([[t("Record the investigation in a terminal:"), `aqt capa investigate ${sq(pick.dev_id)} --why "…" --root-cause "…" --root-category …`]]),
-          linksPart([[t("Open the deviation {dev}", { dev: pick.dev_id }), deviationPath(pick.dev_id)], [t("Open in {view}", { view: t("Deviations") }), "/records/deviations?tab=deviations"]])] });
+          linksPart([[t("Open the deviation {dev}", { dev: pick.dev_id }), deviationPath(pick.dev_id)], [t("Open in {view}", { view: t("Deviations") }), "/log/deviations?tab=deviations"]])] });
       if (notice) return;
       f.decide(t("Your options"), investigationOptions(d, { onDone: done,
         onStale: () => { toast(t("This changed while you were reading. The case is shown again.")); renderCase(main); } }));
@@ -1591,7 +1637,7 @@ const CASES = {
     if (opened) notice = { ...notice, extra: h("p", { class: "rev" }, link(t("Open the deviation {dev}", { dev: opened }), deviationPath(opened))) };
     if (!candidate) {
       const f = caseAnatomy(main, item, { kind: t("Possible deviations"), subject: "", sentence: t("No candidate is open."), settled: !notice, notice,
-        details: [linksPart([[t("Open in {view}", { view: t("Deviations") }), "/records/deviations?tab=candidates"]])] });
+        details: [linksPart([[t("Open in {view}", { view: t("Deviations") }), "/log/deviations?tab=candidates"]])] });
       if (!notice) f.decide(t("What to do"), todo(againRow(() => checkAgain())));
       return;
     }
@@ -1604,7 +1650,7 @@ const CASES = {
         [t("Severity"), candidate.severity ? t(candidate.severity) : "–"], [t("Time"), fmtTime(candidate.time)]]),
       others.length ? [h("p", { class: "screen-note", text: t("Also open:") }), h("ul", { class: "screen-list" }, others.slice(0, 5).map((c) =>
         h("li", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); setQuery({ candidate: c.candidate_id }); route(true); }, text: candidateTitle(c) }))))] : null],
-      details: [x.summary, commandsPart(x.commands), linksPart([[t("Open in {view}", { view: t("Deviations") }), `/records/deviations?item=${encodeURIComponent(candidate.candidate_id)}`]])] });
+      details: [x.summary, commandsPart(x.commands), linksPart([[t("Open in {view}", { view: t("Deviations") }), `/log/deviations?item=${encodeURIComponent(candidate.candidate_id)}`]])] });
     if (!notice) f.decide(t("Your options"), x.decision);
   },
 
@@ -1615,7 +1661,7 @@ const CASES = {
     const check = status.check || {};
     const code = rest[0];
     const can = S.mode && S.mode.decisions;
-    const trailLink = [t("Open in {view}", { view: t("Audit trail") }), "/records/trail"];
+    const trailLink = [t("Open in {view}", { view: t("All records") }), "/log/trail"];
     const integrity = () => readings([[t("Log"), stWord(status.state)], [t("Entries"), num(status.records)], [t("Checked"), check.checked_at ? fmtTime(check.checked_at) : t("not yet")],
       check.first_bad_seq != null ? [t("Broken from seq"), num(check.first_bad_seq), "hot"] : null, check.reason ? [t("Reason"), msgOf(check, "reason")] : null,
       status.changed ? [t("Changed"), msgOf(status, "changed")] : null]);
@@ -1627,7 +1673,7 @@ const CASES = {
     if (["trail_broken", "trail_changed", "trail_problems", "trail_missing"].includes(code)) {
       if (status.state === "intact" || status.state === "unverified") {
         const intact = status.state === "intact";
-        const f = caseAnatomy(main, null, { ...base, kind: t("Audit trail"), settled: intact,
+        const f = caseAnatomy(main, null, { ...base, kind: t("Log"), settled: intact,
           sentence: intact ? t("Log intact") : status.verifying ? t("Verifying the log…") : t("Not verified yet."),
           evidence: integrity(), details: linksPart([trailLink]) });
         f.decide(t("What to do"), todo(intact ? [wideKey(t("Back to the Overview"), "chevron-right", () => go("/"))] : verifyRow()));
@@ -1635,20 +1681,20 @@ const CASES = {
       }
       const missing = status.state === "missing";
       const f = caseAnatomy(main, item, { ...base,
-        sentence: missing ? t("There is no audit trail on this computer yet.") : t("The audit trail does not verify."),
+        sentence: missing ? t("There is no log on this computer yet.") : t("The log does not verify."),
         why: missing ? t("Without it, nothing your agents or you do is recorded.") : t("Records may have been changed or lost since the last check. Do not edit the log; find the cause first."),
         evidence: [integrity(), msgList(check.problems, check.problem_codes).slice(0, 3).map((p) => h("p", { class: "screen-note", text: p }))],
         details: [h("section", { class: "detail-part" }, h("h3", { text: t("If it does not verify again") }),
           h("p", { class: "small", text: t("Do not edit the log. Compare it with your last export, find the cause, then press Verify again.") })),
           msgList(check.warnings, check.warning_codes).map((w) => h("p", { class: "small muted break", text: `${t("Warning:")} ${w}` })), linksPart([trailLink])] });
-      f.decide(t("What to do"), missing ? todo(can ? [wideKey(t("Open the setup"), "chevron-right", () => go("/welcome")), t("Creates the audit trail and your signing key, step by step.")] : null)
+      f.decide(t("What to do"), missing ? todo(can ? [wideKey(t("Open the setup"), "chevron-right", () => go("/welcome")), t("Creates the log and your signing key, step by step.")] : null)
         : todo(verifyRow()));
       return;
     }
     if (code === "writer_down" || code === "spooled") {
       const down = code === "writer_down";
       const f = caseAnatomy(main, item, { ...base,
-        sentence: down ? t("Recording is paused: the background service (writer) does not run.") : tn(status.writer.spooled, "1 record waits to be filed in the audit trail.", "{n} records wait to be filed in the audit trail."),
+        sentence: down ? t("Recording is paused: the background service (writer) does not run.") : tn(status.writer.spooled, "1 record waits to be filed in the log.", "{n} records wait to be filed in the log."),
         why: t("Records wait in a spool and are filed when the writer runs again; until then the log is not complete."),
         evidence: readings([[t("Writer"), status.writer.running ? t("Running") : t("Not running"), status.writer.running ? null : "hot"], [t("Waiting records"), num(status.writer.spooled)]]),
         details: [commandsPart([down ? [t("Start the writer in a terminal:"), "aqt-trail serve"] : [t("Append the spooled records to the trail:"), "aqt-trail drain"]]), linksPart([[t("Settings"), "/settings"]])] });
@@ -1670,13 +1716,15 @@ const CASES = {
     if (code === "alcoa") {
       const result = (ov.alcoa || []).find((a) => a.id === rest.slice(1).join(":"));
       const f = caseAnatomy(main, item, { ...base,
-        sentence: result ? t("An evidence check failed: {attribute}.", { attribute: t(result.attribute) }) : t("An evidence check failed."),
-        why: t("ALCOA++ checks whether the records are attributable, complete and the original. A failure points at records to look at."),
-        evidence: result ? [readings([[t("Check"), `${t(result.attribute)} · ${t(result.status)}`], [t("Catalogue"), result.id, "mono"]]), h("p", { class: "screen-note", text: msgOf(result, "detail") })]
+        sentence: result ? t("A check of the log failed: {attribute}.", { attribute: t(result.attribute) }) : t("A check of the log failed."),
+        why: t("The log checks ask whether the records say who did what and when, are complete, and are still the original. A failure points at records to look at."),
+        evidence: result ? [readings([[t("Check"), `${t(result.attribute)} · ${t(result.status)}`]]), h("p", { class: "screen-note", text: msgOf(result, "detail") })]
           : h("p", { text: t("Not computed yet: run Verify now.") }),
         details: [commandsPart([[t("Read the full report with the records it names:"), "aqt-trail alcoa"]]),
+          h("p", { class: "small muted", text: t("GMP calls these properties of records ALCOA++.") }),
+          result ? kv([[t("Catalogue"), h("code", { text: result.id })]]) : null,
           h("p", { class: "small muted", text: t("pass means the check found nothing; it says nothing about the process as a whole.") }), linksPart([trailLink])] });
-      f.decide(t("What to do"), todo([wideKey(t("Open the audit trail"), "archive", () => go("/records/trail")), t("Shows the records and the full report.")], verifyRow()));
+      f.decide(t("What to do"), todo([wideKey(t("Open the log"), "archive", () => go("/log/trail")), t("Shows the records and the full report.")], verifyRow()));
       return;
     }
     if (code === "refusals") {
@@ -1685,9 +1733,10 @@ const CASES = {
         sentence: tn(rows.length, "An agent or another process tried to decide once in the last 24 h.", "Agents or other processes tried to decide {n} times in the last 24 h."),
         why: t("Each attempt was refused and recorded; only a person signs decisions. Repeated attempts point at an agent's instructions."),
         evidence: readings(rows.slice(0, 6).map((r) => [fmtTime(r.time), `${r.actor.id} · ${refusalWords(r.reason_code, r.reason_text) || r.reason_code || r.type}`])),
-        details: [linksPart([[t("Open in {view}", { view: t("Audit trail") }), "/records/trail?type=*.refused"]])] });
-      f.decide(t("What to do"), todo([wideKey(t("Open the audit trail"), "archive", () => go("/records/trail?type=*.refused")),
-        t("Nothing to sign: each attempt is already recorded. If an agent tried to decide, check its instructions; repeated attempts become CAPA candidates.")]));
+        details: [linksPart([[t("Open in {view}", { view: t("All records") }), "/log/trail?type=*.refused"]])] });
+      f.decide(t("What to do"), todo([wideKey(t("Open the log"), "archive", () => go("/log/trail?type=*.refused")),
+        moduleOn() ? t("Nothing to sign: each attempt is already recorded. If an agent tried to decide, check its instructions; repeated attempts become CAPA candidates.")
+          : t("Nothing to sign: each attempt is already recorded. If an agent tried to decide, check its instructions.")]));
       return;
     }
     if (code === "review_due") {
@@ -1696,7 +1745,7 @@ const CASES = {
         why: t("A person looks over what happened in a period and signs the review; it shows that the log is watched."),
         evidence: readings([[t("Last review"), status.last_review ? `${fmtTime(status.last_review)} (${ago(status.last_review)})` : t("none")],
           [t("Entries"), num(status.records)], [t("Profile"), `${profile.name || "?"} · ${profileWord(profile)}`]]),
-        details: [profileNotes(profile, status.test_mode), linksPart([[t("Open in {view}", { view: t("Audit trail") }), "/records/trail?panel=review"]])] });
+        details: [profileNotes(profile, status.test_mode), linksPart([[t("Open in {view}", { view: t("All records") }), "/log/trail?panel=review"]])] });
       if (notice) return;
       const out = h("div", { "aria-live": "polite" });
       f.decide(t("Your options"), todo([wideKey(t("Prepare worksheet"), "file-text", async () => {
@@ -1707,7 +1756,7 @@ const CASES = {
       return;
     }
     if (code === "unanchored" || code === "test_mode" || code === "review_params") {
-      const sentence = { unanchored: t("The audit trail has had no external time stamp for a day."), test_mode: t("Test mode is on: test time stamps count."),
+      const sentence = { unanchored: t("The log has had no external time stamp for a day."), test_mode: t("Test mode is on: test time stamps count."),
         review_params: t("The settings of the log review differ from the built-in ones.") }[code];
       const why = { unanchored: t("An external time stamp proves when the log had its state, so a later rewrite of the whole log would show."),
         test_mode: t("Time stamps from a test service are not proof; never leave this on for real use."),
@@ -1741,7 +1790,7 @@ const CASES = {
       else f.decide(t("What to do"), todo(againRow(() => checkAgain())), h("p", { class: "rev", text: t("Open Details for the change to make.") }));
       return;
     }
-    const f = caseAnatomy(main, item, { ...base, sentence: t("The audit trail needs a look."), evidence: integrity(), details: [linksPart([trailLink, [t("Settings"), "/settings"]])] });
+    const f = caseAnatomy(main, item, { ...base, sentence: t("The log needs a look."), evidence: integrity(), details: [linksPart([trailLink, [t("Settings"), "/settings"]])] });
     f.decide(t("What to do"), todo(againRow(() => checkAgain())));
   },
 
@@ -1752,7 +1801,7 @@ const CASES = {
     const w = (data.waiting || []).find((x) => x.subject_id === subject);
     const kind = (w && w.kind) || (q && q.kind) || "detector";
     const prompt = q ? msgOf(q, "prompt") : "";
-    const links = linksPart([[t("Open in {view}", { view: t("Qualifications") }), `/records/qualifications?item=${encodeURIComponent(subject)}`]]);
+    const links = linksPart([[t("Open in {view}", { view: t("Qualifications") }), `/log/qualifications?item=${encodeURIComponent(subject)}`]]);
     const commands = commandsPart([[t("Run the validation again under the locked protocol, into AQT's runs folder (agent or you):"), `aqt-validate ${kind === "reviewer" ? "reviewer" : "detector"} run protocol.toml`],
       w ? [t("The same decision in a terminal; it asks for your passphrase there."), `aqt-validate qualify ${sq(w.folder)} --approve --reason "…"`] : null]);
     if (notice) {
@@ -2363,52 +2412,70 @@ function caseKeySection(path) {
   return inspSection(null, wideKey(t("Open the case"), "hand-stop", () => { closeSheet(); go(path); }));
 }
 
-// ---- Records: look something up or prove it to someone ------------------------------------------------------------
+// ---- Log: the signed record of what your agents and you did; check it, look something up, export it ------------------
+// The parts of the quality process (module) show only while it is on.
 const RECORDS = [
-  { id: "trail", label: "Audit trail", glyph: "archive", when: "Every record, whether the log verifies, and its regular review." },
+  { id: "trail", label: "All records", glyph: "archive", when: "Every record in the log, newest first, and whether the log verifies." },
   { id: "held", label: "Held pages", glyph: "shield-x", when: "Pages and tool results AQT held back or warned about, and what was decided." },
-  { id: "actions", label: "Agent actions", glyph: "terminal-2", when: "Actions an agent prepared for approval, and what became of them." },
-  { id: "deviations", label: "Deviations", glyph: "alert-triangle", when: "Possible deviations, deviations and their corrective actions." },
-  { id: "qualifications", label: "Qualifications", glyph: "shield-check", when: "Which detectors are qualified, and until when." },
-  { id: "signatures", label: "Verify a signature", glyph: "signature", when: "Who signed a file, a record or a hash, and whether it still holds." },
-  { id: "sessions", label: "Sessions", glyph: "activity", when: "Past agent sessions AQT observed, with the log check." },
+  { id: "actions", label: "Approvals", glyph: "terminal-2", when: "Actions an agent prepared for your approval, and what became of them." },
+  { id: "deviations", label: "Deviations", glyph: "alert-triangle", when: "Possible deviations, deviations and their corrective actions.", module: true },
+  { id: "qualifications", label: "Qualifications", glyph: "shield-check", when: "Which detectors are qualified, and until when.", module: true },
+  { id: "signatures", label: "Check a signature", glyph: "signature", when: "Who signed a file, a record or a hash, and whether it still holds." },
 ];
 const RECORD_RENDER = { trail: renderTrail, held: renderHeld, actions: renderActions, deviations: renderDeviations,
-  qualifications: renderQualifications, signatures: renderVerify, sessions: renderSessionRecords };
+  qualifications: renderQualifications, signatures: renderVerify };
+function logParts() { return RECORDS.filter((r) => !r.module || moduleOn()); }
 // What still waits in each entry, from the Overview's queue (no extra request).
 function recordCounts() {
-  const needs = (S.overview && S.overview.needs) || [];
+  const needs = needsOf(S.overview);
   const count = (pattern) => needs.filter((x) => pattern.test(x.key)).reduce((n, x) => n + (x.key === "capa_candidates" ? Number(x.args && x.args.n) || 1 : 1), 0);
   return { held: count(/^case_(held|warned)/), actions: count(/^action_/), deviations: count(/^capa_/), qualifications: count(/^qualification_/) };
 }
 const TRAIL_TONE = { intact: "finished", unverified: "later", missing: "later", changed: "blocked", broken: "blocked", problems: "blocked" };
 const TRAIL_STATE_WORDS = { intact: "Log intact", unverified: "Not verified yet", missing: "No log yet", changed: "Changed since the check",
   broken: "Does not verify", problems: "Does not verify" };
-async function renderRecords(main) {
+// Where the log stands, in a screen: its light, its entries, the last check and time stamp, and Verify again (the regular
+// review and its key only with the quality process).
+function trailScreen(status) {
+  const check = status.check || {};
+  const verify = h("button", { class: "skey", type: "button", disabled: !!status.verifying }, icon("refresh"),
+    h("span", { text: status.verifying ? t("Verifying…") : t("Verify again") }));
+  verify.addEventListener("click", async () => { verify.disabled = true; await post("/api/trail/verify"); pollVerify(); toast(t("Verifying the log…")); });
+  const review = moduleOn() ? h("button", { class: "skey", type: "button", onclick: () => reviewSheet() }, icon("list-check"), h("span", { text: t("Review the log…") })) : null;
+  return h("div", { class: "screen au-screen trail-state" }, readings([
+    [t("Log"), lampWord(TRAIL_TONE[status.state], t(TRAIL_STATE_WORDS[status.state] || "Not verified yet"))],
+    [t("Entries"), num(status.records)],
+    [t("Last full check"), check.checked_at ? ago(check.checked_at) : t("not yet")],
+    moduleOn() ? [t("Last review"), status.last_review ? ago(status.last_review) : t("none")] : null,
+    [t("Last external time stamp"), status.last_anchor ? ago(status.last_anchor) : t("none")]]),
+  h("div", { class: "screen-keys" }, verify, review));
+}
+async function renderLog(main) {
   if (!S.overview) await refresh().catch(() => null);
   const counts = recordCounts();
-  const status = S.overview && S.overview.status;
-  const col = pageCol("records", pageLede(t("Look something up or prove it to someone.")));
-  const rows = RECORDS.filter((r) => r.id !== "sessions" || Array.isArray(S.sessions)).map((r) => {
+  const status = (S.overview && S.overview.status) || {};
+  const col = pageCol("records", pageLede(t("The signed log of what your agents and you did. Check it, look something up, or export it for an auditor.")));
+  const rows = logParts().map((r) => {
     const n = counts[r.id];
-    const end = r.id === "trail" && status ? lampWord(TRAIL_TONE[status.state], t(TRAIL_STATE_WORDS[status.state] || "Not verified yet"))
-      : n ? h("span", { class: "count-key", title: tn(n, "1 waits for you", "{n} wait for you"), text: num(n) }) : null;
-    return navRow({ glyph: r.glyph, title: t(r.label), sub: t(r.when), end, id: `records:${r.id}`, onOpen: () => go(`/records/${r.id}`) });
+    const end = n ? h("span", { class: "count-key", title: tn(n, "1 waits for you", "{n} wait for you"), text: num(n) }) : null;
+    return navRow({ glyph: r.glyph, title: t(r.label), sub: t(r.when), end, id: `records:${r.id}`, onOpen: () => go(`/log/${r.id}`) });
   });
   put(clear(main), col);
-  put(col, rowsPlate(t("Records"), rows),
+  put(col, trailScreen(status), rowsPlate(t("Log"), rows),
     pageGroup(t("Export for auditors"), todo(
-      [downloadKey(t("Download the audit-trail bundle"), "/api/trail/export", "aqt-trail-bundle.tar.gz"),
+      [downloadKey(t("Download the log bundle"), "/api/trail/export", "aqt-trail-bundle.tar.gz"),
         t("The log, its checkpoints, the public keys and instructions, for an auditor to check offline. Creating it records nothing.")],
-      S.installed.aqt_capa ? [downloadKey(t("Download the deviation trends"), "/api/capa/trends", "capa-trends.md"),
+      moduleOn() && S.installed.aqt_capa ? [downloadKey(t("Download the deviation trends"), "/api/capa/trends", "capa-trends.md"),
         t("A summary of deviations and corrective actions, as Markdown.")] : null,
-      [wideKey(t("Verify a signature"), "signature", () => go("/records/signatures")),
+      [wideKey(t("Check a signature"), "signature", () => go("/log/signatures")),
         t("Each signature prints as a manifest with name, meaning, time and reason.")])),
+    pageDetails(h("section", { class: "detail-part" }, h("h3", { text: t("Log checks (ALCOA++)") }),
+      detailText(t("Every check of the log asks whether its records say who did what and when, are complete, and are still the original. GMP calls these properties ALCOA++.")))),
     h("div", { class: "foot", "aria-hidden": "true" }, h("div", { class: "grille" })));
 }
 function recordsCol(part, ...children) { return pageCol(`records-part rec-${part.id}`, pageLede(t(part.when)), ...children); }
 
-// ---- Records › Audit trail ----------------------------------------------------------------------------------------
+// ---- Log › All records --------------------------------------------------------------------------------------------
 const TRAIL_FILTERS = ["type", "actor", "session", "subject", "since", "until"];
 const TRAIL_PAGE = 100;
 // Records by what happened, in words; the record type stays beside it as the code.
@@ -2448,18 +2515,7 @@ async function renderTrail(main, part) {
   const check = status.check || {};
   const col = recordsCol(part);
   put(clear(main), col);
-  // where the log stands, and its two keys
-  const verify = h("button", { class: "skey", type: "button", disabled: !!status.verifying }, icon("refresh"),
-    h("span", { text: status.verifying ? t("Verifying…") : t("Verify again") }));
-  verify.addEventListener("click", async () => { verify.disabled = true; await post("/api/trail/verify"); pollVerify(); toast(t("Verifying the log…")); });
-  const review = h("button", { class: "skey", type: "button", onclick: () => reviewSheet() }, icon("list-check"), h("span", { text: t("Review the log…") }));
-  put(col, h("div", { class: "screen au-screen trail-state" }, readings([
-    [t("Log"), lampWord(TRAIL_TONE[status.state], t(TRAIL_STATE_WORDS[status.state] || "Not verified yet"))],
-    [t("Entries"), num(status.records)],
-    [t("Last full check"), check.checked_at ? ago(check.checked_at) : t("not yet")],
-    [t("Last review"), status.last_review ? ago(status.last_review) : t("none")],
-    [t("Last external time stamp"), status.last_anchor ? ago(status.last_anchor) : t("none")]]),
-  h("div", { class: "screen-keys" }, verify, review)));
+  put(col, trailScreen(status));
   // what to show: one choice in sight, the other filters behind "More filters"
   const inputs = {};
   const typeId = "trail-type";
@@ -2508,7 +2564,7 @@ async function renderTrail(main, part) {
     if (wanted) list.select(wanted);
   }
   put(col, pageDetails(trailDetails(status, check)));
-  if (q.get("panel") === "review") reviewSheet();
+  if (q.get("panel") === "review" && moduleOn()) reviewSheet();
 }
 // Newer / older pages; the offset stays in the address with the filters.
 function pager(data) {
@@ -2530,7 +2586,7 @@ function trailDetails(status, check) {
         status.appended_since_check ? [t("Newer records"), t("{n} newer not yet verified", { n: num(status.appended_since_check) })] : null]) : null,
       msgList(check.problems, check.problem_codes).map((p) => h("p", { class: "small break", text: `${t("Problem:")} ${p}` })),
       msgList(check.warnings, check.warning_codes).map((w) => h("p", { class: "small muted break", text: `${t("Warning:")} ${w}` }))),
-    h("section", { class: "detail-part" }, h("h3", { text: t("Evidence checks (ALCOA++)") }),
+    h("section", { class: "detail-part" }, h("h3", { text: t("Log checks (ALCOA++)") }),
       alcoa.length ? h("ul", { class: "alcoa-list" }, alcoa.map((a) => h("li", {}, stWord(a.status, `${t(a.attribute)} · ${t(a.status)}`),
         h("span", { class: "small muted", text: ` ${msgOf(a, "detail")}` })))) : detailText(status.verifying ? t("Computed after the verification finishes…") : t("Not computed yet: run Verify now.")),
       detailText(t("pass means the check found nothing; it says nothing about the process as a whole."))),
@@ -2542,7 +2598,7 @@ function trailDetails(status, check) {
 // The audit-trail review in the sheet: prepare a worksheet (writes no evidence), then dispose of each finding and sign.
 function reviewSheet() { setInspector(reviewStart()); }
 
-// ---- Records › Held pages -----------------------------------------------------------------------------------------
+// ---- Log › Held pages ---------------------------------------------------------------------------------------------
 const HELD_STATES = [["held", "Held"], ["warned", "Warned"], ["released", "Released"], ["threat", "Threat"], ["all", "All"]];
 async function renderHeld(main, part) {
   const q = query();
@@ -2592,7 +2648,7 @@ async function renderHeld(main, part) {
   else if (q.get("tab") === "sources") sources.scrollIntoView({ block: "start" });
 }
 
-// ---- Records › Agent actions --------------------------------------------------------------------------------------
+// ---- Log › Approvals --------------------------------------------------------------------------------------------
 async function renderActions(main, part) {
   const data = await api("/api/changes");
   const col = recordsCol(part);
@@ -2614,7 +2670,7 @@ async function renderActions(main, part) {
   if (wanted) list.select(wanted);
 }
 
-// ---- Records › Deviations -----------------------------------------------------------------------------------------
+// ---- Log › Deviations ---------------------------------------------------------------------------------------------
 async function renderDeviations(main, part) {
   const data = await api("/api/capa");
   const c = data.counts;
@@ -2652,7 +2708,7 @@ async function renderDeviations(main, part) {
     t("A summary of deviations and corrective actions, as Markdown.")])));
 }
 
-// ---- Records › Qualifications -------------------------------------------------------------------------------------
+// ---- Log › Qualifications -----------------------------------------------------------------------------------------
 function triggerWords(triggers) { return (triggers || []).map((x) => codeWord("validate.trigger.", x)).join(", "); }
 async function renderQualifications(main, part) {
   const data = await api("/api/qualifications");
@@ -2690,7 +2746,7 @@ async function renderQualifications(main, part) {
       "aqt-validate reviewer run protocol.toml"]])));
 }
 
-// ---- Records › Verify a signature ---------------------------------------------------------------------------------
+// ---- Log › Check a signature ---------------------------------------------------------------------------------
 async function renderVerify(main, part) {
   const col = recordsCol(part);
   put(clear(main), col);
@@ -2729,34 +2785,6 @@ async function renderVerify(main, part) {
   h("p", { class: "rev" }, icon("user", "s"), h("span", {}, `${t("Who may sign here:")} `, link(t("Settings › You"), "/settings#you"))),
   pageDetails(detailText(t("Viewing never records anything. aqt-signoff verify in a terminal records a changed-content invalidation."))));
   value.focus({ preventScroll: true });
-}
-
-// ---- Records › Sessions: past observed sessions and the log check -------------------------------------------------
-const CHECK_WORDS_LOG = { match: ["finished", "Log matches the audit trail"], differs: ["blocked", "Log changed after AQT recorded it"],
-  running: ["working", "Checked when it ends"], not_recorded: ["later", "Not in the audit trail yet"], no_log: ["off", "No session log: started outside AQT"] };
-async function renderSessionRecords(main, part) {
-  await loadSessions();
-  const col = recordsCol(part);
-  put(clear(main), col);
-  if (S.sessions === null) { put(col, h("p", { class: "act-empty", text: t("This AQT core cannot observe sessions.") })); return; }
-  const past = S.sessions.filter((s) => s.state !== "running");
-  const running = S.sessions.length - past.length;
-  put(col, h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("AQT writes the hash of each session log to the audit trail. The log check compares the log with it now.") })));
-  if (!past.length) put(col, h("p", { class: "act-empty", text: t("No past session yet.") }));
-  else {
-    const list = h("ul", { class: "plate queue", "aria-label": t("Past sessions") }, past.map((s) => sessionRow(s, "/records/sessions")));
-    put(col, list);
-    const rows = [...list.querySelectorAll("button.case-line")];
-    past.forEach((s, i) => {
-      const line = h("span", { class: "row-check" }, lampWord("off", t("Checking the log…")));
-      rows[i].querySelector(".row-main").appendChild(line);
-      api(sessionApi(s.id, "/check")).then((c) => {
-        const [tone, words] = CHECK_WORDS_LOG[c.state] || ["off", c.state];
-        put(clear(line), lampWord(tone, t(words)));
-      }).catch(() => put(clear(line), lampWord("off", t("The log check did not run."))));
-    });
-  }
-  if (running) put(col, h("p", { class: "rev" }, icon("activity", "s"), h("span", {}, `${tn(running, "1 session runs now:", "{n} sessions run now:")} `, link(t("Activity"), "/activity"))));
 }
 
 // Audit-trail review: prepare a worksheet (writes no evidence), then dispose of each finding and sign.
@@ -2975,7 +3003,7 @@ function quarantineParts(c, { full, open, onDone, bare }) {
         [t("Detectors"), c.detectors.map((d) => `${d.id} ${d.version}: ${num(d.score_ppm)} ppm`).join("; ") || "–"],
         [t("Thresholds"), `${c.thresholds.version || "?"} ${c.thresholds.calibrated ? t("calibrated") : t("NOT calibrated (defaults)")}`],
         [t("Opened"), fmtTime(c.opened)], [t("Reached model"), c.reached_model ? t("yes") : t("no")], [t("Content"), hashButton(c.content_sha256)], [t("Record"), h("code", { text: c.opened_record })]]),
-      c.domain ? h("p", { class: "small" }, link(t("Trust {domain} for later content…", { domain: c.domain }), `/records/held?tab=sources&trust=${encodeURIComponent(c.domain)}`)) : null),
+      c.domain ? h("p", { class: "small" }, link(t("Trust {domain} for later content…", { domain: c.domain }), `/log/held?tab=sources&trust=${encodeURIComponent(c.domain)}`)) : null),
     evidence: c.evidence.length ? inspSection(t("Detector findings"), h("ul", { class: "evidence-list" }, c.evidence.map((e) => h("li", {}, h("strong", { text: SPAN_WORDS[e.label] ? t(SPAN_WORDS[e.label]) : e.label }), ` (${DETECTOR_WORDS[e.detector] ? t(DETECTOR_WORDS[e.detector]) : e.detector}): ${detectorReason(e.reason)} `, h("code", { text: e.excerpt }))))) : null,
     content: inspSection(t("Content"), content),
     journal: c.journal_problems && c.journal_problems.length ? inspSection(t("Journal lines ignored for this case"),
@@ -3123,11 +3151,11 @@ async function openDeviation(devId) {
   );
 }
 
-// ---- Records › Deviations › one deviation: Investigation · Action · Approval · Effect · Closed, the evidence of the event
+// ---- Log › Deviations › one deviation: Investigation · Action · Approval · Effect · Closed, the evidence of the event
 // (AQT's own records), and one next-step block. The investigation is recorded here as with aqt capa investigate.
-const DEVIATION_PAGE = /^\/records\/deviations\/(?!\.\.?$)[A-Za-z0-9._-]{1,64}$/;
+const DEVIATION_PAGE = /^\/log\/deviations\/(?!\.\.?$)[A-Za-z0-9._-]{1,64}$/;
 const DEV_PART = /^(?!\.\.?$)[A-Za-z0-9._-]{1,64}$/;
-function deviationPath(id) { return DEV_PART.test(String(id)) ? `/records/deviations/${encodeURIComponent(id)}` : "/records/deviations"; }
+function deviationPath(id) { return DEV_PART.test(String(id)) ? `/log/deviations/${encodeURIComponent(id)}` : "/log/deviations"; }
 const DEV_STEP_LABELS = { investigation: "Investigation", action: "Action", approval: "Approval", effect: "Effect", closed: "Closed" };
 function devStepLabel(id) { return t(DEV_STEP_LABELS[id] || id); }
 // The core's categories in words; the list itself always comes from the core (an unknown one shows as it is).
@@ -3572,7 +3600,7 @@ function deviationStep(d, { onDone, onStale, stale, again }) {
   const words = { dev: id, action: last ? last.action_id : "–" };
   if (dev.state === "closed" || !current) {
     return { sentence: t("The deviation {dev} is closed.", words), mark: "finished", legend: t("What to do"),
-      options: [todo([wideKey(t("Back to the deviations"), "chevron-right", () => go("/records/deviations")), t("Nothing waits: the deviation is closed.")])], commands: [] };
+      options: [todo([wideKey(t("Back to the deviations"), "chevron-right", () => go("/log/deviations")), t("Nothing waits: the deviation is closed.")])], commands: [] };
   }
   if (current.id === "investigation") {
     return { sentence: t("The deviation {dev} waits for its investigation.", words), why: t("A deviation needs its investigation by the due date: why it happened, and what contributed."),
@@ -3638,7 +3666,7 @@ function deviationStep(d, { onDone, onStale, stale, again }) {
 }
 async function renderDeviation(main, { notice, stale } = {}) {
   let id = "";
-  try { id = decodeURIComponent(location.pathname.slice("/records/deviations/".length)); } catch (e) { id = ""; }
+  try { id = decodeURIComponent(location.pathname.slice("/log/deviations/".length)); } catch (e) { id = ""; }
   if (!DEV_PART.test(id)) { clear(main); put(main, empty(t("Unknown deviation"), id)); return; }
   const d = await api(`/api/capa/${encodeURIComponent(id)}`);
   const dev = d.deviation;
@@ -3651,10 +3679,10 @@ async function renderDeviation(main, { notice, stale } = {}) {
   parts.forEach((x) => { if (x) sections[x.id] = x; });
   const evidence = h("div", { class: "step-evidence" }, parts);
   const pick = (step) => { const at = sections[{ investigation: "dev-investigation", closed: "dev-event" }[step] || "dev-actions"] || sections["dev-event"]; at.scrollIntoView({ block: "start", behavior: "smooth" }); };
-  const next = notice ? { ...notice, nextItem: dev.state === "closed" ? { label: t("Back to the deviations"), open: () => go("/records/deviations") }
+  const next = notice ? { ...notice, nextItem: dev.state === "closed" ? { label: t("Back to the deviations"), open: () => go("/log/deviations") }
     : { label: t("Next step for {dev}", { dev: id }), open: () => renderDeviation(main) } } : null;
   const f = caseAnatomy(main, null, {
-    kind: t("Deviation"), subject: `${id} · ${dev.title}`, notice: next, settled: dev.state === "closed", back: "/records/deviations",
+    kind: t("Deviation"), subject: `${id} · ${dev.title}`, notice: next, settled: dev.state === "closed", back: "/log/deviations",
     mark: step.mark || ((d.steps.find((s) => s.current) || {}).state === "person" ? "blocked" : "working"),
     sentence: step.sentence, why: notice ? null : step.why,
     stand: stepMeter(d.steps, pick, devStepName, t("Steps of the deviation")),
@@ -3662,7 +3690,7 @@ async function renderDeviation(main, { notice, stale } = {}) {
     details: [step.prompt ? promptPart(step.prompt) : null, commandsPart(step.commands),
       inspSection(t("Timeline"), d.timeline.map((x) => h("p", { class: "small" }, h("span", { class: "mono", text: fmtTime(x.time) }), ` ${x.type} ${x.action} · ${x.actor}`,
         x.reason ? h("span", { class: "muted", text: ` · ${x.reason}` }) : null))),
-      linksPart([[t("Open in {view}", { view: t("Deviations") }), `/records/deviations?item=${encodeURIComponent(id)}`]])],
+      linksPart([[t("Open in {view}", { view: t("Deviations") }), `/log/deviations?item=${encodeURIComponent(id)}`]])],
   });
   if (notice) return;
   f.decide(step.legend, ...step.options);
@@ -3746,8 +3774,36 @@ function settingRow({ label, effect, control, more, id }) {
     h("div", { class: "setting-head" }, h("span", { class: "setting-label", id: labelId, text: label }), ctl ? h("span", { class: "setting-control" }, ctl) : null),
     effect ? h("p", { class: "setting-effect", text: effect }) : null, more || null);
 }
+// The switch of the optional quality process: a plain setting, no passphrase; the core records the change.
+// after(on): what the page does once it switched (the switched-off page shows what it switched on).
+function qualityModuleRow(after) {
+  const can = !!(S.mode && S.mode.decisions);
+  return settingRow({ id: "quality-module", label: t("Quality process (deviations, corrective actions, qualification)"),
+    effect: t("When on, the Overview and the Log also show deviations with their corrective actions, the qualification of detectors and the signed log review. Records made earlier stay in the log either way."),
+    control: (id) => onOff({ on: moduleOn(), enabled: can, labelledBy: id, onChange: async (on) => {
+      const { status, data } = await post("/api/settings/quality-module", { on });
+      if (status !== 200 || !data || data.ok === false) throw new Error(refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`);
+      S.features = { ...S.features, quality_module: typeof data.on === "boolean" ? data.on : on };
+      await refresh().catch(() => null);
+      renderMore();
+      if (after) setTimeout(() => after(S.features.quality_module), 0);
+      return S.features.quality_module;
+    } }) });
+}
+// A part, case or page of the quality process while it is off (an old link, a bookmark): what it belongs to, and the switch.
+async function renderSwitchedOff(main) {
+  const can = !!(S.mode && S.mode.decisions);
+  put(clear(main), pageCol("switched-off",
+    h("p", { class: "kind" }, stateMark("later"), h("span", { text: t("Quality process · off") })),
+    h("h1", { class: "sentence", id: "case-sentence", tabindex: "-1", text: t("This part is switched off.") }),
+    h("p", { class: "prose", text: t("Deviations, corrective actions, the qualification of detectors and the signed log review belong to the optional quality process. It is off on this computer. Records made earlier stay in the log and still verify.") }),
+    settingsPlate(t("Quality process"), qualityModuleRow((on) => { if (on) route(); })),
+    can ? null : readOnlyLine(t("Read-only: these settings cannot be changed here.")),
+    h("p", { class: "act-start-link" }, link(t("Back to the Overview"), "/"))));
+}
 function settingsPlate(label, ...rows) { return h("ul", { class: "plate settings-plate", "aria-label": label }, rows.flat().filter(Boolean)); }
-// An on/off switch: a latch with its LED and the word On or Off. onChange(on) returns the new state (or throws).
+// An on/off switch: a latch with its LED and the word On or Off. onChange(on) returns the new state (or throws), or null
+// when nothing changed (a pad that asked for the passphrase was cancelled): then the focus comes back to the switch.
 function onOff({ on, enabled = true, labelledBy, onChange }) {
   const key = h("button", { class: "latch", type: "button", role: "switch", "aria-labelledby": labelledBy, disabled: !enabled });
   const draw = (value) => { key.setAttribute("aria-checked", String(value)); put(clear(key), h("span", { class: `led ${value ? "lit" : "off"}` }), h("span", { "aria-hidden": "true", text: value ? t("On") : t("Off") })); };
@@ -3755,7 +3811,12 @@ function onOff({ on, enabled = true, labelledBy, onChange }) {
   key.addEventListener("click", async () => {
     const want = key.getAttribute("aria-checked") !== "true";
     key.disabled = true;
-    try { const got = await onChange(want); draw(got === undefined ? want : !!got); announce(t("Saved")); }
+    try {
+      const got = await onChange(want);
+      if (got === null) { draw(!want); key.disabled = !enabled; key.focus(); return; }
+      draw(got === undefined ? want : !!got);
+      announce(t("Saved"));
+    }
     catch (error) { draw(!want); announce(`${t("Not done:")} ${String((error && error.message) || error)}`); }
     finally { key.disabled = !enabled; }
   });
@@ -3777,49 +3838,82 @@ async function renderSettings(main) {
       h("button", { class: "key small", type: "button", onclick: () => { diagnostics.open = true; diagnostics.scrollIntoView({ block: "start" }); } }, h("span", { text: t("Show them") }))));
   }
   if (!can) put(col, readOnlyLine(t("Read-only: these settings cannot be changed here.")));
-  put(col, await youPart(setup), recordingPart(data, setup), APP ? await desktopParts() : null, appearancePart(),
+  put(col, await youPart(setup), recordingPart(data, setup),
+    h("section", { class: "group", id: "optional" }, h("h2", { class: "legend", text: t("Optional parts") }), settingsPlate(t("Optional parts"), qualityModuleRow())),
+    APP ? await desktopParts() : null, appearancePart(),
     Array.isArray(S.sessions) ? await observationSection() : null, diagnostics);
 }
-// You: the person who signs here, and who else may.
-async function youPart(setup) {
-  const box = h("section", { class: "group", id: "you" }, h("h2", { class: "legend", text: t("You") }));
+// The people who can sign here, with an active key; me: the one AQT records a change of its own settings under (the
+// default signer, as the core picks it).
+async function signersHere() {
   let reg = null;
   try { reg = S.installed.aqt_signoff ? await api("/api/signatures") : null; } catch (error) { reg = null; }
-  const people = reg ? reg.signers : [];
+  const people = reg ? reg.signers : ((S.overview && S.overview.setup && S.overview.setup.signers) || []).map((id) => ({ id, name: id, active_key: true }));
   const active = people.filter((x) => x.active_key);
+  const me = active.find((x) => S.setup && S.setup.signer && x.id === S.setup.signer) || active[0] || null;
+  return { reg, people, active, me };
+}
+// A pad for a change to AQT itself (a control switched off, a key replaced, AQT removed from a folder): the same sign pad
+// as every decision, recorded under the default signer. Resolves with the core's answer, or null when cancelled.
+async function controlPad(action, subject, send, note) {
+  const { me } = await signersHere();
+  if (!me) { toast(t("No signing identity is set up yet.")); return null; }
+  const answer = await signSheet({ action: { unsigned: true, legend: t("You confirm"), ...action }, subject, signers: [me],
+    submit: (_, body) => send(body), note });
+  return answer ? answer.data : null;
+}
+// You: the person who signs here, a new key for them, and who else may.
+async function youPart(setup) {
+  const box = h("section", { class: "group", id: "you" }, h("h2", { class: "legend", text: t("You") }));
+  const { reg, people, active, me } = await signersHere();
   if (!active.length) {
     put(box, todo([S.mode && S.mode.decisions ? wideKey(t("Set up your identity"), "user", () => go("/welcome")) : null,
       t("No signing identity is set up yet. You need one to sign decisions.")]));
     return box;
   }
-  const me = active.find((x) => setup && setup.signer && x.id === setup.signer) || active[0];
-  put(box, h("div", { class: "screen au-screen" }, readings([[t("Name"), me.name], [t("Role"), roleWord(me.role)], [t("Your ID"), me.id, "mono"], [t("Key"), me.active_key, "mono"]])),
-    h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Your ID stands in every signature you make and is never reused.") })));
+  const can = !!(S.mode && S.mode.decisions);
+  const out = h("div", { "aria-live": "polite" });
+  const replace = wideKey(t("Replace my key…"), "key", async () => {
+    const done = await controlPad({ label: t("Replace my key"), button: t("Replace my key"), reason: "none", passLabel: t("Current passphrase"), newPass: true,
+      record: "signoff.key.enrolled",
+      signs: t("Your current key approves a new key for {name}. From then on only the new passphrase unlocks it; signatures made earlier stay valid.", { name: me.name || me.id }),
+      extra: h("p", { class: "screen-note", text: t("Forgot your passphrase? Then the old key cannot approve a new one: you set up a new identity instead.") }) },
+    { label: me.id }, (body) => post("/api/signers/replace-key", { passphrase: body.passphrase, new_passphrase: body.new_passphrase }));
+    if (!done) { replace.focus(); return; }
+    put(clear(out), h("p", { class: "result ok", role: "status", text: `${t("Your new key is in use.")} ${done.record_id ? t("Recorded as {record}", { record: done.record_id }) : ""}`.trim() }));
+    announce(t("Your new key is in use."));
+  });
+  replace.disabled = !can;
+  put(box, h("div", { class: "screen au-screen" }, readings([[t("Name"), me.name], [t("Your ID"), me.id, "mono"]])),
+    h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Your ID stands in every signature you make and is never reused.") })),
+    h("div", { class: "module" }, replace,
+      h("p", { class: "conseq", text: t("Your current passphrase approves a new key. From then on only the new passphrase unlocks it. No second person is needed.") }),
+      h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Forgot your passphrase? Then the old key cannot approve a new one: you set up a new identity instead.") })),
+      can ? null : readOnlyLine(t("Read-only: these settings cannot be changed here."))), out);
   const others = people.filter((x) => x !== me);
   if (others.length) put(box, h("h3", { class: "legend sub-legend", text: t("Others who can sign here") }),
     rowsPlate(t("Others who can sign here"), others.map((x) => h("li", {}, h("div", { class: "row" }, stateMark(x.active_key ? "finished" : "later"),
-      h("span", { class: "row-main" }, h("span", { class: "row-title", text: x.name }), h("span", { class: "row-sub", text: `${roleWord(x.role)} · ${x.id}` })),
+      h("span", { class: "row-main" }, h("span", { class: "row-title", text: x.name }), h("span", { class: "row-sub", text: x.id })),
       h("span", { class: "row-end" }, h("span", { class: "age", text: x.active_key ? t("active key") : t("no active key") })))))));
-  put(box, pageDetails(h("section", { class: "detail-part" }, h("h3", { text: t("Another person, a new key") }),
-    detailText(t("Another person enrols in their own terminal; a new key replaces an old one there too. Both need the person's own passphrase.")),
-    commandLine("aqt signoff init"), commandLine("aqt signoff rekey <id>")),
-  reg ? detailText(t("Signer register: {file}", { file: reg.path })) : null));
+  put(box, pageDetails(
+    kv([[t("Role"), roleWord(me.role)], [t("Key"), h("span", { class: "mono", text: me.active_key || "–" })],
+      ...others.map((x) => [x.name || x.id, roleWord(x.role)])]),
+    h("section", { class: "detail-part" }, h("h3", { text: t("Add a person") }),
+      detailText(t("Another person enrols in their own terminal, with their own passphrase.")),
+      commandLine("aqt signoff init --id human:<id> --name \"<Name>\" --role <role>")),
+    h("section", { class: "detail-part" }, h("h3", { text: t("Replace my key in a terminal") }), commandLine(`aqt signoff init --id ${sq(me.id)} --add-key`)),
+    reg ? detailText(t("Signer register: {file}", { file: reg.path })) : null));
   return box;
 }
-// Recording: the recorder, waiting records, external time stamps, test mode, the review values and the regular review.
+// Recording: the recorder, waiting records, external time stamps, test mode and, with the quality process, the regular review.
 function recordingPart(data, setup) {
   const status = data.status;
   const can = !!(S.mode && S.mode.decisions);
   const writerCheck = setup && (setup.checks || []).find((c) => c.id === "writer");
   const out = h("div", { "aria-live": "polite" });
   const say = (ok, words) => put(clear(out), h("p", { class: `result ${ok ? "ok" : "refused"}`, role: "status", text: words }));
-  const act = (label, glyph, path, body, done) => wideKey(label, glyph, async () => {
-    const { status: code, data: answer } = await post(path, body);
-    if (code === 200 && answer && answer.ok !== false) { say(true, done(answer)); await refresh().catch(() => null); route(); }
-    else say(false, `${t("Not done:")} ${refusalWords(answer && answer.reason_code, answer && answer.reason_text) || msgOf(answer, "message") || `HTTP ${code}`}`);
-  });
   const running = status.writer.running;
-  const recorder = settingRow({ label: t("Recording"), effect: t("A small recorder writes what your agents and you do to the audit trail, in the background."),
+  const recorder = settingRow({ label: t("Recording"), effect: t("A small recorder writes what your agents and you do to the log, in the background."),
     control: lampWord(running ? "finished" : "blocked", running ? t("Running") : t("Paused")),
     more: !running && can && writerCheck && writerCheck.can_apply ? h("div", { class: "setting-keys" }, wideKey(t("Restart recording"), "refresh", async () => {
       const { data: answer } = await applyStep("writer");
@@ -3828,26 +3922,32 @@ function recordingPart(data, setup) {
   const spooled = status.writer.spooled ? settingRow({ label: t("Records waiting"), effect: t("Records that could not reach the recorder wait until it runs again; until then the log is not complete."),
     control: h("span", { class: "count-key", text: num(status.writer.spooled) }),
     more: can && running ? h("div", { class: "setting-keys" }, wideKey(t("File them now"), "archive", async () => { await applyStep("spool"); await refresh().catch(() => null); route(); })) : null }) : null;
-  const profile = status.review_profile || {};
-  const differs = profile.differs_from_builtin || {};
-  const keys = Object.keys(differs).filter((k) => k !== "test_tsa").sort();
-  const review = settingRow({ label: t("Values of the log review"), effect: t("The working hours, time zone and limits the regular review of the log checks against."),
-    control: keys.length ? lampWord("warn", tn(keys.length, "1 differs", "{n} differ")) : t("Built-in"),
-    more: keys.length ? [h("div", { class: "screen au-screen" }, readings(keys.map((k) => [k, `${JSON.stringify(differs[k].value)} (${t("built-in")} ${JSON.stringify(differs[k].builtin)})`, "mono"]))),
-      can ? h("div", { class: "setting-keys" }, act(t("Keep my values"), "check", "/api/trail/review-params/keep", { params: differs }, () => t("Kept. Every review still shows and signs them.")),
-        act(t("Use the built-in values"), "arrow-back-up", "/api/trail/review-params/reset", { params: Object.fromEntries(keys.map((k) => [k, differs[k]])) }, () => t("The built-in values apply from now on."))) : null,
-      can ? h("p", { class: "rev", text: t("Both are recorded under your ID.") }) : null] : null });
-  const testMode = settingRow({ label: t("Test mode"), effect: status.test_mode ? t("Time stamps from a test service count. They are no proof; never leave this on for real use.")
-    : t("When on, time stamps from a test service count. Only for trying AQT out."),
-  control: status.test_mode ? lampWord("blocked", t("On")) : lampWord("off", t("Off")),
-  more: status.test_mode && can ? [h("div", { class: "setting-keys" }, act(t("Switch test mode off"), "x", "/api/settings/test-mode", { on: false }, () => t("Test mode is off. Test time stamps no longer count."))),
-    h("p", { class: "rev", text: t("Recorded under your ID. Switching it on stays a change to the recorder's settings file.") })] : null });
+  const testMode = settingRow({ id: "test-mode", label: t("Test mode"),
+    effect: status.test_mode ? t("Time stamps from a test service count. They are no proof; never leave this on for real use.")
+      : t("When on, time stamps from a test service count. Only for trying AQT out; switching it on asks for your passphrase."),
+    control: (id) => onOff({ on: !!status.test_mode, enabled: can, labelledBy: id, onChange: async (on) => {
+      if (!on) {
+        const { status: code, data: answer } = await post("/api/settings/test-mode", { on: false });
+        if (code !== 200 || !answer || answer.ok === false) throw new Error(refusalWords(answer && answer.reason_code, answer && answer.reason_text) || msgOf(answer, "message") || `HTTP ${code}`);
+        say(true, t("Test mode is off. Test time stamps no longer count."));
+        await refresh().catch(() => null);
+        return false;
+      }
+      const done = await controlPad({ label: t("Switch test mode on"), button: t("Switch it on"), reason: "none",
+        signs: t("Test mode on: time stamps from a test service count as time stamps until you switch it off.") },
+      { label: t("Test mode") }, (body) => post("/api/settings/test-mode", { on: true, passphrase: body.passphrase }));
+      if (!done) return null;
+      say(true, t("Test mode is on. Switch it off before real use."));
+      await refresh().catch(() => null);
+      return true;
+    } }),
+    more: can ? h("p", { class: "rev", text: t("Both are recorded under your ID. Switching it on switches a control off, so it asks for your passphrase.") }) : null });
   const last = status.last_review;
-  const regular = settingRow({ label: t("Regular log review"), effect: t("A person looks over a period of the log and signs it. AQT reminds you when it is due."),
+  const regular = moduleOn() ? settingRow({ label: t("Regular log review"), effect: t("A person looks over a period of the log and signs it. AQT reminds you when it is due."),
     control: h("span", { class: "age", text: last ? ago(last) : t("none") }),
-    more: h("div", { class: "setting-keys" }, wideKey(t("Review the log…"), "list-check", () => go("/records/trail?panel=review"))) });
+    more: h("div", { class: "setting-keys" }, wideKey(t("Review the log…"), "list-check", () => go("/log/trail?panel=review"))) }) : null;
   return h("section", { class: "group", id: "recording" }, h("h2", { class: "legend", text: t("Recording") }),
-    settingsPlate(t("Recording"), recorder, spooled, timestampRow(), testMode, review, regular), out);
+    settingsPlate(t("Recording"), recorder, spooled, timestampRow(), testMode, regular), out);
 }
 // External time stamps (RFC 3161): the address of the service, as a setting (GET/POST /api/settings/timestamp).
 function timestampRow() {
@@ -3952,7 +4052,7 @@ function diagnosticsPart(setup, problem, data) {
 
 function commandSection(setup) {
   const where = (setup && setup.command) || {};
-  return [h("p", { class: "lede", text: t("Everything the app does, the aqt command does too, for agents, scripts and anyone who likes the terminal. Both write to the same audit trail.") }),
+  return [h("p", { class: "lede", text: t("Everything the app does, the aqt command does too, for agents, scripts and anyone who likes the terminal. Both write to the same log.") }),
     kv([[t("On your PATH"), where.on_path ? h("code", { text: where.on_path }) : t("not yet")], where.this ? [t("This app's command"), h("code", { text: where.this })] : null]),
     commandLine("aqt status"), commandLine("aqt project init <folder>"), commandLine("aqt --help")];
 }
@@ -3999,27 +4099,35 @@ async function updatePart() {
   draw();
   return box;
 }
+// The glossary's words; those of the quality process only while it is on. The GMP term behind each word sits under Details.
+const MODULE_WORDS = new Set(["accepted", "dismissed", "closed", "capa", "qualification", "reviewed"]);
+function glossaryKeys() { return Object.keys(GLOSSARY).filter((key) => moduleOn() || !MODULE_WORDS.has(key)); }
 function glossaryList() {
-  return h("dl", { class: "glossary" }, Object.keys(GLOSSARY).map((key) => {
+  return h("dl", { class: "glossary" }, glossaryKeys().map((key) => {
     const g = gloss(key);
-    return [h("dt", {}, g.noun, g.term.toLowerCase() !== g.noun.toLowerCase() ? h("span", { class: "gmp", text: ` (${g.term})` }) : null), h("dd", { text: g.tip })];
+    return [h("dt", { text: g.noun }), h("dd", { text: g.tip })];
   }));
+}
+function glossaryTerms() {
+  return h("section", { class: "detail-part" }, h("h3", { text: t("The terms of GMP record-keeping behind these words") }),
+    kv(glossaryKeys().map((key) => [gloss(key).noun, gloss(key).term])),
+    detailText(t("AQT borrows these ideas from GMP record-keeping. It is not a GMP system and claims no compliance.")));
 }
 
 // ---- Projects: the folders AQT watches; one page per project ----------------------------------------------------
 // /projects lists the connected folders with their light and opens Connect; /projects/<n> (the position in ui.toml)
 // shows what the agents get there, the project's changes, its observed sessions and Disconnect.
 const PROJECT_WORDS = { project: "Git repository", "claude.hooks": "Agent hooks", "claude.deny": "Blocked decision commands",
-  instructions: "Agent instructions", "change.settings": "Change control settings", "ui.project": "Listed in AQT",
+  instructions: "Agent instructions", "change.settings": "Change checks", "ui.project": "Listed in AQT",
   "git.hook": "Commit message check (optional)", committed: "Committed to git" };
 const PROJECT_DOES = {
   "claude.hooks": "Claude Code reports each step to the log. Web pages it fetches are checked first.",
   "claude.deny": "The agent may not sign decisions or change AQT's own files.",
   instructions: "A short note tells the agent how to work with AQT.",
-  "change.settings": "A plan needs your signed approval. Checks count only when the log confirms them.",
+  "change.settings": "A plan needs your signed approval before the work, and the finished change your signed release. Checks count only when the log confirms them.",
   "ui.project": "AQT shows this project's plans and changes. This connects the folder.",
   "git.hook": "Git checks AQT's lines in commit messages. Off unless you switch it on.",
-  project: "Change control keeps its history in Git.",
+  project: "Change checks keep their history in Git.",
   committed: "AQT's files in the folder are part of the project's history.",
 };
 // The page of a connected project by its folder (its position in ui.toml comes from the core); grants: its folders
@@ -4032,10 +4140,15 @@ async function openProjectOf(root, grants) {
   if (grants) S.grantsFocus = root;
   go(entry && entry.index !== undefined ? `/projects/${entry.index}` : "/projects");
 }
+// Change checks (plan approval, release signing) are an option per project, off for a newly connected folder; a project
+// an older core lists without the field keeps them. Off, their items, cases and changes do not show.
+const CHANGE_ITEMS = new Set(["change.settings", "git.hook", "project", "committed"]);
+function changeChecksOn(project) { return !!project && project.change_checks !== false; }
+function itemsOf(project) { return (project.checks || []).filter((c) => changeChecksOn(project) || !CHANGE_ITEMS.has(c.id)); }
 // A project's light and its words: set up, things to do, or the folder is gone.
 function projectState(project) {
   if (project.missing) return { tone: "blocked", words: t("Folder not found") };
-  const problems = project.checks.filter((c) => (c.result === "warn" || c.result === "fail") && !DEVELOPER_ITEMS.has(c.id));
+  const problems = itemsOf(project).filter((c) => (c.result === "warn" || c.result === "fail") && !DEVELOPER_ITEMS.has(c.id));
   if (problems.length) return { tone: problems.some((c) => c.result === "fail") ? "blocked" : "later", words: tn(problems.length, "1 thing to do", "{n} things to do") };
   return { tone: "finished", words: t("Ready") };
 }
@@ -4069,7 +4182,7 @@ async function renderProjects(main) {
       const state = projectState(p);
       const { plans } = plansOf(changes, p.index, p.root);
       return navRow({ mark: stateMark(PROJECT_MARK[state.tone]), title: baseName(p.root), id: `project:${p.index}`,
-        sub: [state.words, p.missing ? null : changesWords(plans)].filter(Boolean).join(" · "), onOpen: () => { S.lastRow = `project:${p.index}`; go(`/projects/${p.index}`); } });
+        sub: [state.words, p.missing || !changeChecksOn(p) ? null : changesWords(plans)].filter(Boolean).join(" · "), onOpen: () => { S.lastRow = `project:${p.index}`; go(`/projects/${p.index}`); } });
     }))));
   }
   put(col, pageDetails(detailText(t("The list of connected folders: {file}", { file: data.config })),
@@ -4095,7 +4208,8 @@ async function renderProject(main) {
     return;
   }
   // what the agents get here: one row per item, in plain words; the tools' own words under Details
-  const items = project.checks.filter((c) => c.result !== "skip");
+  const checksOn = changeChecksOn(project);
+  const items = itemsOf(project).filter((c) => c.result !== "skip");
   const again = h("div", { class: "connect-box" });
   const missing = items.some((c) => c.can_apply && (c.result === "warn" || c.result === "fail") && !DEVELOPER_ITEMS.has(c.id));
   const add = can && missing ? wideKey(t("Add what is missing…"), "folder-plus", () => {
@@ -4114,13 +4228,15 @@ async function renderProject(main) {
         h("span", { class: "row-main" }, h("span", { class: "row-title", text: t(purpose) }), h("span", { class: "row-sub", text: t(PROJECT_DOES[c.id] || "") })),
         h("span", { class: "row-end" }, h("span", { class: "age", text: ok ? t("in place") : developer ? t("for your developer") : t("missing") }))));
     })),
-    h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Claude Code gets recording, held pages and change checks. Codex gets the rules and change control; it is recorded when you start it from AQT.") })),
+    h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: checksOn
+      ? t("Claude Code gets recording, held pages and change checks. Codex gets the rules and change checks; it is recorded when you start it from AQT.")
+      : t("Claude Code gets recording and held pages. Codex gets the rules; it is recorded when you start it from AQT.") })),
     add, again));
-  // the project's changes: each opens its change page with the meter
+  // change checks: the option, and with it on the project's changes (each opens its change page with the meter)
   const { plans, error } = plansOf(changes, project.index, project.root);
-  put(col, pageGroup(t("Changes"),
-    error ? h("p", { class: "result refused", text: error }) : null,
-    plans.length ? rowsPlate(t("Changes"), plans.map((p) => {
+  put(col, pageGroup(t("Change checks"), settingsPlate(t("Change checks"), changeChecksRow(project, can)),
+    !checksOn ? null : error ? h("p", { class: "result refused", text: error }) : null,
+    !checksOn ? null : plans.length ? rowsPlate(t("Changes"), plans.map((p) => {
       const first = (p.reasons || [])[0];
       const tone = p.error ? "later" : p.decision === "GO" ? "finished" : p.decision === "MANUAL_VERIFY_REQUIRED" || (p.approval && p.approval.state === "unsigned") ? "blocked" : "working";
       return navRow({ mark: stateMark(tone), title: p.plan_id, id: `plan:${project.index}:${p.plan_id}`,
@@ -4128,20 +4244,70 @@ async function renderProject(main) {
         onOpen: () => { S.changeFrom = `/projects/${project.index}`; go(changePath(project.index, p.plan_id)); } });
     })) : h("p", { class: "act-empty", text: t("No change yet. A change appears when an agent begins a plan here.") })));
   if (Array.isArray(S.sessions)) put(col, pageGroup(t("Observed sessions"), startModule({ project: project.root }), grantsModule(project.root)));
-  put(col, disconnectPart(project, can), pageDetails(
+  put(col, removePart(project, can), pageDetails(
     detailText(t("Folder: {path}", { path: project.root })),
     h("section", { class: "detail-part" }, h("h3", { text: t("What the tools say") }), h("ul", { class: "checks compact" },
       items.map((row) => checkRow(row, { words: PROJECT_WORDS, fixes: {}, root: project.root })))),
     commandsPart([[t("For developers: the same in a terminal."), `aqt project init ${sq(project.root)}`]]),
-    h("section", { class: "detail-part" }, h("h3", { text: t("What stays in the folder after Disconnect") }),
-      h("ul", { class: "evidence-list" }, [
-        t("In .claude/settings.json (or settings.local.json): the hooks whose command runs aqt, and the deny rules AQT added."),
-        t("In CLAUDE.md and AGENTS.md: the part between <!-- aqt:begin --> and <!-- aqt:end -->."),
-        t("The file .aqt/change.toml (change control)."),
-        t("The Git commit-msg hook line that runs aqt change hook, if you added it.")].map((line) => h("li", { text: line }))),
-      detailText(t("Remove these to stop the agent there from reporting to AQT. AQT saved a backup of each file it changed when it connected the folder.")))));
+    h("section", { class: "detail-part" }, h("h3", { text: t("What Remove AQT takes out of the folder") }), removedFiles())));
 }
-// Disconnect: AQT stops listing the folder; nothing in it changes, and it can be connected again.
+// What Remove AQT takes out of a folder, file by file (Details and the pad's Details), and what stays.
+function removedFiles() {
+  return [h("ul", { class: "evidence-list" }, [
+    t("In .claude/settings.json and settings.local.json: the hooks whose command runs aqt, and the deny rules AQT added."),
+    t("In CLAUDE.md and AGENTS.md: the part between <!-- aqt:begin --> and <!-- aqt:end -->."),
+    t("The Git commit-msg hook AQT installed, if there is one.")].map((line) => h("li", { text: line }))),
+  detailText(t("The folder .aqt stays, with the change history and the project's settings, and so does everything else."))];
+}
+// Change checks of one project: on needs no passphrase; off switches a control off, so it asks for the passphrase and a reason.
+function changeChecksRow(project, can) {
+  const send = (body) => post("/api/projects/change-checks", { project: project.root, ...body });
+  return settingRow({ id: "change-checks", label: t("Change checks (plan approval, release signing)"),
+    effect: t("A plan needs your signed approval before the agent starts, and the finished change your signed release. Off, AQT still records the agent, holds pages and asks you to approve actions."),
+    control: (id) => onOff({ on: changeChecksOn(project), enabled: can, labelledBy: id, onChange: async (on) => {
+      if (on) {
+        const { status, data } = await send({ on: true });
+        if (status !== 200 || !data || data.ok === false) throw new Error(refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`);
+      } else {
+        const done = await controlPad({ label: t("Switch change checks off"), button: t("Switch them off"),
+          signs: t("Change checks off in {project}: plans and releases there no longer wait for your signature.", { project: baseName(project.root) }) },
+        { label: baseName(project.root) }, (body) => send({ on: false, passphrase: body.passphrase, reason: body.reason }));
+        if (!done) return null;
+      }
+      await refresh().catch(() => null);
+      setTimeout(() => route(), 0);
+      return on;
+    } }) });
+}
+// Remove AQT from this folder: its hooks, rules, instructions and Git hook leave the folder and AQT stops listing it;
+// .aqt stays. It replaces 0.3's Disconnect, which only stopped listing a folder (kept for a folder that is gone).
+function removePart(project, can) {
+  const name = baseName(project.root);
+  const out = h("div", { "aria-live": "polite" });
+  if (!can) return pageGroup(t("Remove AQT"), readOnlyLine(t("Read-only: open AQT yourself to remove AQT from a folder.")));
+  const key = wideKey(t("Remove AQT from this folder…"), "link-off", async () => {
+    const done = await controlPad({ label: t("Remove AQT from {project}", { project: name }), button: t("Remove AQT"),
+      signs: t("AQT leaves {project}: its agent there is no longer recorded, held or asked for approvals, and the folder is no longer listed here.", { project: name }),
+      extra: h("div", { class: "removed" },
+        h("p", { class: "legend", text: t("Removed") }),
+        h("ul", { class: "evidence-list" }, [t("AQT's hooks and rules in the agent's settings"), t("The AQT part of the agent instructions"),
+          t("AQT's Git hook, if there is one")].map((line) => h("li", { text: line }))),
+        h("p", { class: "legend", text: t("Stays") }),
+        h("ul", { class: "evidence-list" }, h("li", { text: t("The folder .aqt with the change history, and everything else") }))) },
+    { label: name }, (body) => post("/api/projects/remove", { project: project.root, reason: body.reason, passphrase: body.passphrase }), removedFiles());
+    if (!done) { key.focus(); return; }
+    // the core unlists the folder with it; an older answer that does not say so is followed by a plain Disconnect
+    if (done.unlisted !== true) await post("/api/projects/disconnect", { project: project.root }).catch(() => null);
+    S.projects = (S.projects || []).filter((p) => (typeof p === "string" ? p : p.root) !== project.root);
+    toast(t("AQT was removed from {project}.", { project: name }));
+    await refresh().catch(() => null);
+    go("/projects");
+  });
+  return pageGroup(t("Remove AQT"), h("div", { class: "module" }, key,
+    h("p", { class: "conseq", text: t("Takes AQT's hooks, rules and instructions out of the folder and stops listing it. The folder .aqt with the change history stays.") }),
+    h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("Asks for your passphrase and a reason; both go on record. Connect the folder again at any time.") })), out));
+}
+// Disconnect a folder that is gone: AQT stops listing it; it can be connected again.
 function disconnectPart(project, can) {
   const name = baseName(project.root);
   const out = h("div", { "aria-live": "polite" });
@@ -4160,8 +4326,8 @@ function disconnectPart(project, can) {
         put(clear(out), h("p", { class: "result refused", text: `${t("Not done:")} ${refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}` }));
       }), h("button", { class: "tbtn", type: "button", text: t("Cancel"), onclick: () => draw(false) }))]
       : [wideKey(t("Disconnect this folder…"), "link-off", () => draw(true))],
-    h("p", { class: "conseq", text: t("AQT stops listing the folder, its changes and its start keys. The hooks and rules stay in the folder: an agent there is still recorded, and still stopped at held pages, at the gate and at the release, but those changes no longer show here.") }),
-    h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("Nothing is deleted. Connect it again at any time. To remove the hooks and rules as well, edit the files under Details.") })), out);
+    h("p", { class: "conseq", text: t("AQT stops listing the folder. Nothing is recorded about it.") }),
+    h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("Connect it again at any time, once the folder is back.") })), out);
   };
   if (!can) return pageGroup(t("Disconnect"), readOnlyLine(t("Read-only: open AQT yourself to disconnect a folder.")));
   draw(false);
@@ -4174,7 +4340,7 @@ function disconnectPart(project, can) {
 // Plain words first: the files, the backup folder and the command sit under "Show what is added" and Details.
 // setup: the first run's keys; onConnected(done) then takes over instead of the result page.
 const PROJECT_PURPOSE = { "claude.hooks": ["Recording", "hooks"], "claude.deny": ["Protect your keys", "deny rules"],
-  instructions: ["Rules for the agent", "instructions"], "change.settings": ["Change control", "change settings"],
+  instructions: ["Rules for the agent", "instructions"], "change.settings": ["Change checks", "plan approval, release signing"],
   "git.hook": ["Commit check", "Git hook"], "ui.project": ["Listed in AQT", null] };
 function connectFlow(box, { path, onDone, onLater, laterLabel, setup, onConnected }) {
   clear(box);
@@ -4223,7 +4389,7 @@ function connectFlow(box, { path, onDone, onLater, laterLabel, setup, onConnecte
 function gitNotice(root, connected, onDone) {
   const out = h("div", { "aria-live": "polite" });
   return h("div", { class: "notice fr-git" }, icon("git-branch"),
-    h("div", {}, h("p", { text: t("This folder has no version history (Git repository) yet. Change control needs one.") }),
+    h("div", {}, h("p", { text: t("This folder has no version history (Git repository) yet. Change checks need one.") }),
       wideKey(t("Create a Git repository here"), "git-branch", async () => {
         let answer;
         if (!connected) {
@@ -4237,7 +4403,7 @@ function gitNotice(root, connected, onDone) {
         put(clear(out), h("p", { class: "result refused", text: `${t("Not created:")} ${refusalWords(data.reason_code, data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}` }));
       }),
       !connected ? h("p", { class: "conseq", text: t("This connects the folder to AQT first.") }) : null,
-      h("p", { class: "conseq", text: t("Or leave it: change control stays off.") }), out));
+      h("p", { class: "conseq", text: t("Or leave it: change checks stay off.") }), out));
 }
 function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnected, again }) {
   clear(out);
@@ -4247,10 +4413,11 @@ function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnecte
     const todo = item.can_apply;
     const locked = item.id === "ui.project";
     const developer = DEVELOPER_ITEMS.has(item.id);         // the commit-msg hook: optional, git work
+    const optional = item.id === "change.settings";          // change checks: offered, not ticked
     const [purpose, term] = PROJECT_PURPOSE[item.id] || [PROJECT_WORDS[item.id] || item.id, null];
-    const box = h("input", { type: "checkbox", id: `pi-${item.id}`, checked: todo && !developer, disabled: !todo || locked });
+    const box = h("input", { type: "checkbox", id: `pi-${item.id}`, checked: todo && !developer && !optional, disabled: !todo || locked });
     if (todo) boxes[item.id] = box;
-    const state = todo ? (developer ? h("span", { class: "tag", text: t("For developers") }) : null)
+    const state = todo ? (developer ? h("span", { class: "tag", text: t("For developers") }) : optional ? h("span", { class: "tag", text: t("Optional") }) : null)
       : item.result === "ok" ? st("pass", t("already in place")) : item.result === "skip" ? st("neutral", t("not used here")) : st("warn", t("yours to do"));
     return h("li", { class: `item${todo ? "" : " done"}` }, box,
       h("div", { class: "item-words" }, h("label", { for: box.id }, h("strong", { text: t(purpose) }), term ? h("span", { class: "muted", text: ` (${t(term)})` }) : null, state ? [" ", state] : null),
@@ -4271,7 +4438,7 @@ function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnecte
     const chosen = Object.entries(boxes).filter(([, el]) => el.checked).map(([id]) => id);
     if (!chosen.length) { put(clear(result), h("div", { class: "result stale", text: t("Choose at least one item.") })); return; }
     connect.disabled = true;
-    const { status, data: done } = await post("/api/projects/connect", { path: data.root, items: chosen });
+    const { status, data: done } = await post("/api/projects/connect", { path: data.root, items: chosen, change_checks: chosen.includes("change.settings") });
     connect.disabled = false;
     if (status !== 200) { put(clear(result), h("div", { class: "result refused", text: `${t("Not connected:")} ${refusalWords(done.reason_code, done.reason_text) || ""} ${msgOf(done, "message")}` })); return; }
     rememberProject(done.root);
@@ -4511,8 +4678,8 @@ async function renderWelcome(main) {
 
   const SCREENS = {
     cover: () => frScreen({ step: "cover",
-      title: t("AQT keeps a record of what your AI agents do."),
-      lede: [t("When AQT starts your agent, it watches from outside and records what happens."),
+      title: t("AQT shows what your coding agent does on this computer, lets you stop and approve it, and keeps a signed log."),
+      lede: [t("When AQT starts your agent, it watches from outside: the programs it starts, the files it changes, the connections it makes."),
         t("When an agent needs your decision, AQT asks you once, and you sign."),
         machine ? t("Your records stay on {machine}. This window shows them over SSH.", { machine }) : t("Your records stay on this computer.")],
       body: [h("p", { class: "fr-length" }, frMeter(0, false), h("span", { text: t("Five steps, about three minutes.") })),
@@ -4524,7 +4691,7 @@ async function renderWelcome(main) {
       does: t("Nothing yet. Each step says what it does before it does it."),
       key: frKey(t("Start the setup"), async () => { if (await markStep("cover")) await advance(); }),
       after: frQuiet(t("Not now"), () => go("/")),
-      details: [h("p", { class: "small", text: t("What is set up: the audit trail with its recorder (aqt-trail), your signing key (aqt-signoff), and hooks in the projects you choose.") }),
+      details: [h("p", { class: "small", text: t("What is set up: the log with its recorder (aqt-trail), your signing key (aqt-signoff), and hooks in the projects you choose.") }),
         h("p", { class: "small muted", text: t("Every step can also be done with the aqt command; Settings shows it for developers.") })] }),
     recorder: recorderScreen,
     you: () => (S.setup && S.setup.signer ? enrolledScreen() : W.sub === "pass" ? passScreen() : whoScreen()),
@@ -4532,10 +4699,20 @@ async function renderWelcome(main) {
     try: () => (W.sub === "wait" ? waitScreen() : practiceScreen()),
     tray: trayScreen,
     done: () => frScreen({ step: "cover", title: t("AQT is set up."),
-      lede: t("It records in the background and speaks up when an agent waits for you."),
+      lede: t("It records in the background and speaks up when an agent waits for you."), body: placesPart(),
       key: frKey(t("Open the Overview"), () => go("/")),
       after: frQuiet(t("Send me a practice case"), async () => { W.marked.delete("try"); W.step = "try"; W.sub = ""; draw(); }) }),
   };
+
+  // The three places of AQT, named on the last screen: Sessions, the decisions in the Overview, the Log.
+  function placesPart() {
+    const place = (glyph, label, words) => h("li", { class: "fr-tray-row" }, h("span", { class: "row-glyph", "aria-hidden": "true" }, icon(glyph)),
+      h("span", { class: "row-main" }, h("span", { class: "row-title", text: label }), h("span", { class: "row-sub", text: words })));
+    return h("div", { class: "fr-places" }, h("p", { class: "legend", text: t("Where you find things") }), h("ul", { class: "plate fr-tray" },
+      place("activity", t("Sessions"), t("What your agents did: the programs, files and connections AQT observed.")),
+      place("hand-stop", t("Overview"), t("The decisions that wait for you: held pages and approvals.")),
+      place("archive", t("Log"), t("The signed log of it all: check it, and export it for an auditor."))));
+  }
 
   // 1 Recording: create the log, start the recorder (hosted by the app where there is no service manager), file
   // what waited, write the review settings. One progress line while it runs; the sub-steps under Details.
@@ -4610,6 +4787,7 @@ async function renderWelcome(main) {
       return h("label", { class: "fr-choice" }, h("input", { type: "radio", name: "ob-role", value, checked,
         onchange: () => { W.role = value || other.value.trim(); otherBox.hidden = !!value; if (!value) other.focus(); update(); } }), h("span", { text: value ? roleWord(value) : t(words) }));
     });
+    if (!W.role) W.role = ROLES[0][0];                    // the role keeps a default; it can be changed under Details
     const otherBox = h("div", { class: "field", hidden: !(W.role && !ROLES.some(([v]) => v === W.role)) }, other);
     other.addEventListener("input", () => { W.other = other.value; roleRadios[2].querySelector("input").checked = true; W.role = other.value.trim(); update(); });
     const idText = document.createTextNode(vis(W.id || "human:…"));
@@ -4661,15 +4839,16 @@ async function renderWelcome(main) {
     name.addEventListener("keydown", (e) => { if (e.key === "Enter" && next.getAttribute("aria-disabled") === "false") next.click(); });
     if ((W.name || W.custom) && !W.idProblem) update();
     return frScreen({ step: "you", title: t("Who signs your decisions?"),
-      lede: t("Your name and role appear on every decision you sign."),
+      lede: t("Your name appears on every decision you sign."),
       body: [h("div", { class: "field" }, h("label", { class: "legend", for: "ob-name", text: t("Your name") }), name,
         h("span", { id: "ob-name-hint", class: "hint", text: t("As it should appear on signatures, for example Alice Example.") })),
-      h("fieldset", { class: "fr-roles" }, h("legend", { class: "legend", text: t("Your role") }), h("div", { class: "fr-choices" }, roleRadios), otherBox),
       h("div", { class: "screen au-screen fr-id" }, h("p", { class: "fr-id-line" }, h("span", { class: "legend", text: t("Your ID (signer ID)") }), h("code", { class: "id-big" }, idText), customize),
         customBox, message)],
       does: t("Makes your ID from your name. An ID is never given to anyone else, also not later."),
       key: next,
-      details: h("p", { class: "small muted", text: t("The ID and the name go into the signer register of aqt-signoff. Rule for IDs: human: followed by lower case letters, digits, . _ or -.") }) });
+      details: [h("fieldset", { class: "fr-roles" }, h("legend", { class: "legend", text: t("Your role") }), h("div", { class: "fr-choices" }, roleRadios), otherBox,
+        h("p", { class: "small muted", text: t("Stands beside your name in each signature. One person can do everything here, whatever the role.") })),
+      h("p", { class: "small muted", text: t("The ID and the name go into the signer register of aqt-signoff. Rule for IDs: human: followed by lower case letters, digits, . _ or -.") })] });
   }
 
   // 2 You (b): the passphrase. The key is created at once; the typed text never leaves these two fields otherwise.
@@ -4854,7 +5033,7 @@ async function renderWelcome(main) {
             grant("lock", t("Cannot see"), t("The rest of your home folder, SSH keys, passwords, browser data and local services.")),
             grant("world", t("Reach"), t("The internet, only through AQT. AQT notes every connection.")))),
         restart, codex, out],
-      does: t("Records every program, connection and file change of the session. You find them under Activity."),
+      does: t("Records every program, connection and file change of the session. You find them under Sessions."),
       key: frKey(t("Start Claude Code"), () => start(true), "player-play"),
       after: frQuiet(t("Start it later"), async () => { if (await markStep("project")) await advance(); }),
       details: [h("p", { class: "small muted break", text: t("Project folder: {path}", { path: W.project }) }),
@@ -4864,7 +5043,7 @@ async function renderWelcome(main) {
   function startedScreen() {
     const observed = !W.session || W.session.observed;
     return frScreen({ step: "project", title: t("Claude Code opens in a terminal."),
-      lede: observed ? [t("Work there as usual. AQT watches the session from outside."), t("Under More › Activity you see what it did.")]
+      lede: observed ? [t("Work there as usual. AQT watches the session from outside."), t("Under Sessions you see what it did.")]
         : t("Work there as usual. AQT records what Claude Code reports."),
       does: observed ? t("Records the session until you close Claude Code. Closing AQT does not end it.") : t("Records what the hooks report."),
       key: frKey(t("Continue"), async () => { if (await markStep("project")) await advance(); }),
@@ -4910,7 +5089,7 @@ async function renderWelcome(main) {
       does: t("Records your signed decision with a practice label. It never counts as a real problem."),
       key: send,
       after: frQuiet(t("Skip the practice"), async () => { if (await markStep("try", { skip: true })) await advance(); }),
-      details: h("p", { class: "small muted", text: t("The practice case is a held page (quarantine hold) with a practice marker. The deviation scanner (CAPA) ignores records with this marker.") }) });
+      details: h("p", { class: "small muted", text: t("The practice case is a held page (quarantine hold) with a practice marker. Nothing that looks for problems in the log counts records with this marker.") }) });
   }
   function waitScreen() {
     const late = Date.now() - W.sent >= PRACTICE_WAIT_MS;
@@ -4971,12 +5150,12 @@ async function renderWelcome(main) {
     if (!APP) {
       return frScreen({ step: "tray", title: t("You are set up."),
         lede: t("AQT records in the background. Open this page whenever you want to look."),
-        body: [switches, out], does: t("Nothing more. When an agent waits for you, the Overview shows it."), key: finish });
+        body: [placesPart(), switches, out], does: t("Nothing more. When an agent waits for you, the Overview shows it."), key: finish });
     }
     return frScreen({ step: "tray", title: tray ? t("AQT now waits in the tray.") : t("AQT now waits in the taskbar."),
       lede: tray ? t("Its small icon shows at a glance whether anything needs you. Each state has its own shape.")
         : t("This desktop shows no tray icons. AQT minimises instead and shows the count in its title."),
-      body: [legend, switches, out],
+      body: [placesPart(), legend, switches, out],
       does: t("Saves both settings and hides this window. Click the icon to open AQT again."),
       key: finish,
       details: h("p", { class: "small muted", text: t("Start with your computer uses your desktop's login items (autostart) and starts AQT with --hidden. Notifications respect your system's Do Not Disturb.") }) });
@@ -4991,7 +5170,6 @@ async function renderWelcome(main) {
 // rows are the evidence, oldest first, read page by page and followed live while the session runs. The routes
 // (activity contract): GET /api/sessions, /api/sessions/<id>, /api/sessions/<id>/events?after=&limit=&source=,
 // POST /api/sessions {project, harness}, POST /api/sessions/<id>/stop. The words come from activity.js.
-const ACTIVITY = { id: "activity", path: "/activity", label: "Activity" };
 const EVENT_PAGE = 500;              // rows per request; more come with "Show the next"
 const LIVE_MS = 2000;                // a running session is looked at again this often while its page is open
 const LEVEL_WORDS = { full: "Full", partial: "Partly", none: "Not observed" };
@@ -5117,7 +5295,7 @@ async function startSession(project, harness, key, out) {
     if (status >= 200 && status < 300 && data && SESSION_ID.test(String(data.id || ""))) {
       toast(t("{agent} opens in a terminal. AQT observes it.", { agent: HARNESSES[harness] }));
       await refresh().catch(() => null);
-      S.activityFrom = location.pathname === "/" ? "/" : location.pathname === "/projects" ? "/projects" : "/activity";
+      S.activityFrom = location.pathname === "/" ? "/" : location.pathname === "/projects" ? "/projects" : "/sessions";
       go(sessionPath(data.id));
       return;
     }
@@ -5128,12 +5306,15 @@ async function startSession(project, harness, key, out) {
   } finally { if (key.isConnected) key.disabled = !(S.mode && S.mode.decisions); }
 }
 
-// /activity: start a session, the running ones, the past ones (newest first).
-async function renderActivity(main, reload = true) {
+// /sessions: what your agents did. Start a session, the running ones, the past ones (newest first) with the log check:
+// AQT writes the hash of each session log to the log when the session ends, and the check compares the two now.
+const CHECK_WORDS_LOG = { match: ["finished", "Log matches the record"], differs: ["blocked", "Log changed after AQT recorded it"],
+  running: ["working", "Checked when it ends"], not_recorded: ["later", "Not in the log yet"], no_log: ["off", "No session log: started outside AQT"] };
+async function renderSessions(main, reload = true) {
   if (reload) await loadSessions();
   const out = h("div", { class: "col overview act-list" });
   put(clear(main), out);
-  put(out, h("p", { class: "act-lede", text: t("Sessions of your agents. Observed ones show programs, connections and file changes; the others only what the agent reported.") }));
+  put(out, h("p", { class: "act-lede", text: t("What your agents did. Observed sessions show programs, connections and file changes; the others only what the agent reported.") }));
   if (S.sessions === null) {
     put(out, empty(t("This AQT core cannot observe sessions."), t("Update AQT on this computer to start observed sessions.")));
     return;
@@ -5142,10 +5323,22 @@ async function renderActivity(main, reload = true) {
   const running = S.sessions.filter((s) => s.state === "running");
   const past = S.sessions.filter((s) => s.state !== "running");
   if (running.length) put(out, h("section", { class: "group" }, h("h2", { class: "legend", text: t("In progress") }),
-    h("ul", { class: "plate queue", "aria-label": t("In progress") }, running.map((s) => sessionRow(s, "/activity")))));
+    h("ul", { class: "plate queue", "aria-label": t("In progress") }, running.map((s) => sessionRow(s, "/sessions")))));
+  const list = past.length ? h("ul", { class: "plate queue", "aria-label": t("Past sessions") }, past.map((s) => sessionRow(s, "/sessions"))) : null;
   put(out, h("section", { class: "group" }, h("h2", { class: "legend", text: t("Past sessions") }),
-    past.length ? h("ul", { class: "plate queue", "aria-label": t("Past sessions") }, past.map((s) => sessionRow(s, "/activity")))
-      : h("p", { class: "act-empty", text: t("No session yet.") })));
+    list || h("p", { class: "act-empty", text: t("No session yet.") }),
+    list ? h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("AQT writes the hash of each session log to the log. The log check compares the two now.") })) : null));
+  if (list) {
+    const rows = [...list.querySelectorAll("button.case-line")];
+    past.forEach((s, i) => {
+      const line = h("span", { class: "row-check" }, lampWord("off", t("Checking the log…")));
+      rows[i]?.querySelector(".row-main")?.appendChild(line);
+      api(sessionApi(s.id, "/check")).then((c) => {
+        const [tone, words] = CHECK_WORDS_LOG[c.state] || ["off", c.state];
+        put(clear(line), lampWord(tone, t(words)));
+      }).catch(() => put(clear(line), lampWord("off", t("The log check did not run."))));
+    });
+  }
   put(out, h("div", { class: "foot", "aria-hidden": "true" }, h("div", { class: "grille" })));
   if (S.lastRow) [...out.querySelectorAll("button.case-line")].find((b) => b.dataset.id === S.lastRow)?.focus({ preventScroll: false });
 }
@@ -5279,7 +5472,7 @@ function drawSummary() {
   if (focus) box.querySelector(`[data-focus="${focus}"]`)?.focus({ preventScroll: true });
 }
 // A lost observation (Needs you) or a session that was not observed (For later) leaves the queue once a person marked it
-// as seen; it stays under Records › Sessions, and the mark is recorded under the person's ID.
+// as seen; it stays under Sessions, and the mark is recorded under the person's ID.
 function seenPart(s) {
   if (!(S.overview && S.overview.needs || []).some((n) => n.id === `activity:${s.id}`)) return null;
   const can = !!(S.mode && S.mode.decisions);
@@ -5287,7 +5480,7 @@ function seenPart(s) {
   const key = wideKey(t("Mark as seen"), "check", async () => {
     const { status, data } = await post(sessionApi(s.id, "/seen"), {});
     if (status >= 200 && status < 300 && data && data.ok !== false) {
-      toast(t("Marked as seen. The session stays under Records › Sessions."));
+      toast(t("Marked as seen. The session stays under Sessions."));
       await refresh().catch(() => null);
       drawSummary();
       return;
@@ -5297,7 +5490,7 @@ function seenPart(s) {
   key.dataset.focus = "seen";
   key.disabled = !can;
   return h("div", { class: "module act-seen" }, key,
-    h("p", { class: "conseq", text: t("It leaves Needs you; the session stays under Records › Sessions. Recorded under your ID.") }),
+    h("p", { class: "conseq", text: t("It leaves Needs you; the session stays under Sessions. Recorded under your ID.") }),
     can ? null : h("p", { class: "rev" }, icon("lock", "s"), h("span", { text: t("Read-only: open AQT yourself to mark it.") })), out);
 }
 // The state: running since, ended, or lost, with how long and why; a running session can be stopped.
@@ -5318,7 +5511,7 @@ function stopPart(s) {
   const agent = harnessName(s);
   if (!ACT.confirm) {
     const key = h("button", { class: "key wide", type: "button", disabled: !can, "data-focus": "stop" }, icon("player-stop"),
-      h("span", { class: "key-words", text: t("Stop the session") }));
+      h("span", { class: "key-words", text: t("Stop this session") }));
     key.addEventListener("click", () => { ACT.confirm = true; drawSummary(); ACT.nodes.summary.querySelector(".act-ask")?.focus(); });
     return h("div", { class: "act-stop" }, key,
       h("p", { class: "conseq", text: t(observedLevel(s) === "none" ? "Ends {agent}. Work the agent has not saved is lost."
@@ -6006,14 +6199,16 @@ async function renderHelp(main) {
       can ? null : readOnlyLine(t("Read-only: open AQT yourself to practise.")), out),
     pageGroup(t("Keys"), h("dl", { class: "glossary keys-list" }, keys.map(([key, words]) => [h("dt", {}, h("kbd", { text: key })), h("dd", { text: words })])),
       h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Enter never decides. A decision needs your passphrase and the Sign key: a click, or Space after you moved to it with Tab.") }))),
-    pageGroup(t("Words used here"), glossaryList()),
-    pageGroup(t("In a terminal"), h("p", { class: "conseq", text: t("Everything the app does, the aqt command does too, for agents, scripts and anyone who likes the terminal. Both write to the same audit trail.") }),
-      h("p", { class: "conseq", text: t("A few rare tasks of a person still need the terminal: another signer or a new key, test mode and your own review settings, fully disconnecting a project, signing a file, Sensei and the outbound checkpoint, a review of a change by a person, opening or reclassifying a deviation by hand, extending an effectiveness check, and writing or locking a validation protocol. A deviation's investigation and corrective action, and the decision on a qualification run, are recorded here in the app.") }),
+    pageGroup(t("Words used here"), glossaryList(), pageDetails(glossaryTerms())),
+    pageGroup(t("In a terminal"), h("p", { class: "conseq", text: t("Everything the app does, the aqt command does too, for agents, scripts and anyone who likes the terminal. Both write to the same log.") }),
+      h("p", { class: "conseq", text: moduleOn()
+        ? t("A few rare tasks still need the terminal: adding another person, the rarer steps of the quality process (opening or reclassifying a deviation by hand, extending an effectiveness check, writing or locking a validation protocol), policies, signing a file, Sensei and the outbound checkpoint.")
+        : t("A few rare tasks still need the terminal: adding another person, policies, signing a file, Sensei and the outbound checkpoint.") }),
       pageDetails(commandSection(S.setup)))));
 }
 
-const RENDER = { home: renderHome, projects: renderProjects, records: renderRecords, settings: renderSettings, welcome: renderWelcome,
-  help: renderHelp, activity: renderActivity };
+const RENDER = { home: renderHome, sessions: renderSessions, log: renderLog, projects: renderProjects, settings: renderSettings,
+  welcome: renderWelcome, help: renderHelp };
 
 // ---- start ---------------------------------------------------------------------------------------------
 async function start() {
@@ -6045,6 +6240,7 @@ async function start() {
     S.install = session.install || {};
     S.projects = session.projects || [];
     S.platform = session.platform || null;          // linux | macos | windows; an older core says nothing (Linux)
+    S.features = session.features || {};            // the optional quality process; an older core says nothing (off)
     renderTopbar();
     await refresh();
     pageLoaded(true);
