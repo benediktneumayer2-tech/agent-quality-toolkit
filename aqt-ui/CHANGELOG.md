@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Files read in Activity (Linux).** A fourth lamp, *Files read* (all · partly · off); a fully observed session says
+  "every file it opened in your project and the folders you allowed", and *Not shown* no longer says "what it read".
+  The rows: the files each program read, one row that opens; the program's own row says "read N files" (names in its
+  details); counted places (system, tools, Git data, the agent's own files) as one count each; files that usually hold
+  keys or passwords and *Tried to open, not in the box* pinned on top; a *Files read* filter. A read follows the step
+  of the program that opened it. A program that mounts for itself makes the lamp *partly* and adds an amber line that
+  says why. Sessions from before 0.4 say that reads were not recorded; macOS and Windows keep "Not shown: what it read".
 - **0.4 navigation and words.** Three first-level pages under the header: *Overview*, *Sessions* (0.3's Activity and
   Records › Sessions in one: start an agent, the running sessions, the past ones with the log check) and *Log* (the
   log's state with *Verify again*, all records, held pages, approvals, checking a signature, the export for auditors);

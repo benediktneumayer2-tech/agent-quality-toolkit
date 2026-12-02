@@ -7,10 +7,11 @@ import { initMachines, machineLine, machineName, machinesPart, onMachine, pageLo
   setupPicker, unknownBox, unknownText } from "./machines.js";
 import { MESSAGES } from "./messages.js";
 import { deskState, laneOf } from "./state.js";
-import { HARNESSES, SESSION_ID, WORDS as AW, baseName, burstOutcome, burstWords, commandText, connectionOutcome, contentStored, defaultGrants, depths,
-  diffLines, durationWords, exitUnknown, fileOutcome, foldRows, grantLines, grantNotes, grantRefusalWords, groupOutcome, harnessName, harnessesOn,
-  isBackground, isDirect, laneRows, mergeEvents, observedLevel, observedWords, observesEveryStart, pinnedFiles, placeOf, platformOf, programOf,
-  programOutcome, runsLaterWhy, secretName, sessionEventWords, startWords, startedByAqt, stateWords, toolWords } from "./activity.js";
+import { HARNESSES, SESSION_ID, WORDS as AW, baseName, burstOutcome, burstWords, commandText, connectionOutcome, contentStored, countedSummary,
+  defaultGrants, depths, diffLines, durationWords, exitUnknown, fileOutcome, foldRows, grantLines, grantNotes, grantRefusalWords, groupOutcome,
+  harnessName, harnessesOn, isBackground, isDirect, laneRows, mergeEvents, observedLevel, observedWords, observesEveryStart, pinnedFiles, pinnedReads,
+  placeOf, platformOf, programOf, programOutcome, readPlaceWords, readsByProgram, readsKnown, readsRecorded, readsWords, runsLaterWhy, secretName,
+  sessionEventWords, startWords, startedByAqt, stateWords, toolWords } from "./activity.js";
 import { vis } from "./text.js";
 
 // ---- language: English by default, German on request; the choice stays in this browser ------------
@@ -5174,11 +5175,11 @@ const EVENT_PAGE = 500;              // rows per request; more come with "Show t
 const LIVE_MS = 2000;                // a running session is looked at again this often while its page is open
 const LEVEL_WORDS = { full: "Full", partial: "Partly", none: "Not observed" };
 const SOURCE_KEYS = [["", "All", null], ["program", "Programs", "programs"], ["connection", "Connections", "connections"],
-  ["file", "File changes", "files"], ["session", "Session", null]];
-const SOURCE_GLYPH = { program: "terminal-2", connection: "world", file: "file-diff", session: "flag" };
-const SOURCE_NAME = { program: "Program", connection: "Connection", file: "File change", session: "Session" };
+  ["file", "File changes", "files"], ["reads", "Files read", "reads"], ["session", "Session", null]];
+const SOURCE_GLYPH = { program: "terminal-2", connection: "world", file: "file-diff", reads: "file-text", session: "flag" };
+const SOURCE_NAME = { program: "Program", connection: "Connection", file: "File change", reads: "File read", session: "Session" };
 const ACT = { token: 0, id: null, source: "", events: [], next: null, loaded: false, session: null, open: new Set(), confirm: false,
-  details: false, timer: null, nodes: {}, pins: [], pinsFor: null };
+  details: false, timer: null, nodes: {}, pins: [], pinsFor: null, reads: { keys: [], tried: [] }, readSums: new Map() };
 
 function sessionApi(id, tail) {
   if (!SESSION_ID.test(String(id))) throw new Error(t("Unknown session"));
@@ -5227,7 +5228,8 @@ function countsWords(c) {
   const counts = c || {};
   return [tn(counts.programs || 0, "1 program", "{n} programs", { n: num(counts.programs || 0) }),
     tn(counts.connections || 0, "1 connection", "{n} connections", { n: num(counts.connections || 0) }),
-    tn(counts.files || 0, "1 file change", "{n} file changes", { n: num(counts.files || 0) })].join(" · ");
+    tn(counts.files || 0, "1 file change", "{n} file changes", { n: num(counts.files || 0) }),
+    Number.isFinite(counts.reads) ? tn(counts.reads, "1 file read", "{n} files read", { n: num(counts.reads) }) : null].filter(Boolean).join(" · ");
 }
 function stepsWords(c) {
   const n = (c && c.tools) || 0;
@@ -5401,7 +5403,7 @@ function livePoll(token) {
     livePoll(token);
   }, LIVE_MS);
 }
-const coreOf = (s) => JSON.stringify([s.state, s.ended, s.end_reason, s.observed, s.coverage, s.grants, s.notes, s.origin]);
+const coreOf = (s) => JSON.stringify([s.state, s.ended, s.end_reason, s.observed, s.coverage, s.grants, s.notes, s.origin, s.own_mounts]);
 async function pollOnce(token) {
   if (ACT.polling === token) return;
   ACT.polling = token;
@@ -5564,6 +5566,7 @@ function observedScreen(s, o) {
     o.what ? h("p", { class: "act-what-all", text: [tv(o.what, o.whatVars), o.programsLine ? tv(o.programsLine[0], o.programsLine[1]) : null,
       o.whatFiles ? t(o.whatFiles) : null].filter(Boolean).join(" ") }) : null,
     lamps.length ? h("ul", { class: "act-lamps", "aria-label": t("What AQT recorded") }, lamps) : null,
+    o.readsNote ? h("p", { class: "act-reads-note" }, icon("info-circle", "s"), h("span", { text: t(o.readsNote) })) : null,
     limitsList(o),
     h("p", { class: "act-not-shown" }, rest.length ? [h("strong", { text: `${head}:` }), ` ${rest.join(": ")}`] : head),
     o.notShownMore ? headed("act-not-shown act-not-shown-more", t(o.notShownMore)) : null,
@@ -5577,7 +5580,8 @@ function headed(cls, text) {
   return h("p", { class: cls }, rest.length ? [h("strong", { text: `${head}:` }), ` ${rest.join(": ")}`] : head);
 }
 function limitsList(o) {
-  const lines = [...o.limits.map((x) => (Array.isArray(x) ? tv(x[0], x[1]) : t(x))),
+  const lines = [o.ownMount ? t(AW.ownMount, { program: o.ownMount.program, time: o.ownMount.t ? clock(o.ownMount.t) : "–" }) : null,
+    ...o.limits.map((x) => (Array.isArray(x) ? tv(x[0], x[1]) : t(x))),
     ...o.lateSockets.map((x) => t(AW.lateSocket, { path: x.path, time: x.since ? clock(x.since) : "–" })),
     o.socketCheckOff ? t(AW.socketCheckOff) : null, o.membershipTree ? t(o.membershipTree) : null].filter(Boolean);
   return lines.length ? h("ul", { class: "act-limits" }, lines.map((x) => h("li", {}, icon("alert-triangle"), h("span", { text: x })))) : null;
@@ -5672,6 +5676,7 @@ function drawLog() {
   put(clear(box), h("h2", { class: "legend", id: "act-log-legend", text: t(none ? AW.laneNoneTitle : lanes && lanes.lane ? AW.laneTitle : "Observed activity") }),
     laneKey(s, o, lanes),
     none || !(ACT.source === "" || ACT.source === "file") ? null : pinnedPart(s),
+    none || !(ACT.source === "" || ACT.source === "reads") ? null : pinnedReadsPart(),
     none ? null : filterBar(s), rowsList(lanes), footPart(s));
   if (focus) box.querySelector(`[data-key="${focus}"]`)?.focus({ preventScroll: true });
   if (follow) main.scrollTop = main.scrollHeight;
@@ -5695,7 +5700,7 @@ function laneKey(s, o, lanes) {
 }
 function filterBar(s) {
   const counts = s.counts || {};
-  return h("div", { class: "act-filter", role: "group", "aria-label": t("Show") }, SOURCE_KEYS.map(([id, label, count]) => {
+  return h("div", { class: "act-filter", role: "group", "aria-label": t("Show") }, SOURCE_KEYS.filter(([id]) => id !== "reads" || readsKnown(s)).map(([id, label, count]) => {
     const chip = h("button", { class: "act-chip", type: "button", "aria-pressed": String(ACT.source === id), "data-key": `filter:${id}` },
       h("span", { text: t(label) }), count && Number.isFinite(counts[count]) ? h("span", { class: "act-chip-n", text: num(counts[count]) }) : null);
     chip.addEventListener("click", async () => {
@@ -5715,21 +5720,25 @@ function rowsList(lanes) {
   const items = [];
   let gap = false;
   for (const unit of units) {
+    const node = unitNode(unit);
+    if (!node) continue;
     if (unit.unlinked && !gap) items.push(h("li", { class: "act-divider" }, icon("link-off"), h("span", { text: t(AW.unlinked) })));
     gap = !!unit.unlinked;
-    items.push(unitNode(unit));
+    items.push(node);
   }
   return h("ol", { class: "act-rows" }, items);
 }
 function unitNode(unit) {
   if (unit.type === "tool") return toolNode(unit);
   if (unit.type === "burst") return burstNode(unit);
-  if (unit.type === "hooks" || unit.type === "host" || unit.type === "place") return groupNode(unit);
+  if (unit.type === "hooks" || unit.type === "host" || unit.type === "place" || unit.type === "reads") return groupNode(unit);
   return eventNode(unit.event, null, { key: unit.key, chain: unit.chain, own: unit.own });
 }
-// Files that Git or the agent runs or follows later, pinned above the rows with their change open (up to three).
+// Files that Git or the agent runs or follows later, pinned above the rows with their change open (up to three); the
+// reads to pin (files that usually hold keys, attempts to open a place the box hides) and each program's count of reads.
 async function loadPins(token) {
   const s = ACT.session;
+  await loadReads(token, s).catch(() => { ACT.reads = { keys: [], tried: [] }; ACT.readSums = new Map(); });
   if (!s || observedLevel(s) === "none") { ACT.pins = []; return; }
   if (s.counts && s.counts.runs_later === 0) { ACT.pins = []; return; }
   let rows = ACT.events;
@@ -5749,6 +5758,32 @@ async function loadPins(token) {
     ACT.pinsFor = ACT.id;
     if (ACT.pins.length <= 3) for (const e of ACT.pins) ACT.open.add(`p${e.seq}`);
   }
+}
+// The reads rows, from the rows shown when they are all here, else read alone (source=reads, at most 10 pages).
+async function loadReads(token, s) {
+  if (!s || observedLevel(s) === "none" || !readsRecorded(s)) { ACT.reads = { keys: [], tried: [] }; ACT.readSums = new Map(); return; }
+  let rows = ACT.events;
+  if (ACT.source !== "" || ACT.next !== null) {
+    rows = [];
+    let next = 0;
+    for (let i = 0; i < 10 && next !== null; i++) {
+      const q = new URLSearchParams({ after: String(next), limit: String(EVENT_PAGE), source: "reads" });
+      const data = await api(sessionApi(ACT.id, `/events?${q}`));
+      if (token !== ACT.token) return;
+      rows.push(...(data.events || []));
+      next = data.next ?? null;
+    }
+  }
+  ACT.reads = pinnedReads(rows);
+  ACT.readSums = readsByProgram(rows);
+}
+function pinnedReadsPart() {
+  const { keys, tried } = ACT.reads || { keys: [], tried: [] };
+  const group = (id, glyph, title, lede, rows) => (rows.length ? h("section", { class: "act-pinned reads", "aria-labelledby": id },
+    h("h3", { class: "act-pinned-head", id }, icon(glyph), h("span", { text: t(title) }), h("span", { class: "count-key", text: num(rows.length) })),
+    h("p", { class: "act-pinned-lede", text: t(lede) }),
+    h("ol", { class: "act-rows pinned" }, rows.map((e) => eventNode(e, null, { key: `r${e.seq}`, pinned: true })))) : null);
+  return [group("act-keys-legend", "key", AW.keysTitle, AW.keysLede, keys), group("act-tried-legend", "lock", AW.triedTitle, AW.triedLede, tried)];
 }
 function pinnedPart(s) {
   const pins = ACT.pins || [];
@@ -5846,6 +5881,9 @@ function groupNode(u) {
       spec = { source: "connection", title: [u.host, ports ? h("span", { class: "nowrap", text: ports }) : null], mono: true, count: `${num(u.count)} ×`,
         sub: [t("{out} sent · {in} received", { out: bytesText(u.bytes_out), in: bytesText(u.bytes_in) }),
           u.programs.length ? t("probably {program}", { program: u.programs.join(", ") }) : null, range] };
+    } else if (u.type === "reads") {
+      spec = { source: "reads", title: t(AW.readGroup, { program: u.program }), count: `${num(u.count)} ×`,
+        sub: [u.names.join(", ") + (u.count > u.names.length ? ", …" : ""), u.keys ? t(AW.mayHoldKeys) : null, range] };
     } else {
       const quiet = u.place === "temp" ? AW.deletedAtEnd : ["harness", "cache"].includes(u.place) ? AW.namesOnly : null;
       spec = { source: "file", title: t(AW[`place_${u.place}`] || AW.place_other, { agent: harnessName(s) }),
@@ -5864,10 +5902,13 @@ function groupNode(u) {
 // opts: key (default e<seq>), chain (the programs of its process), own (the agent's own program), pinned.
 function eventNode(e, member, opts = {}) {
   if (e.source === "session") return sessionEventNode(e);
+  if (countedSummary(e)) return readCountNode(e);
+  if (e.source === "reads" && e.what === "summary") return null;          // a listed place's count is on its program's row
   const key = opts.key || `e${e.seq}`;
   return openable(key, () => {
     const open = ACT.open.has(key);
-    const parts = e.source === "program" ? programParts(e, member, opts) : e.source === "connection" ? connectionParts(e) : fileParts(e, opts);
+    const parts = e.source === "program" ? programParts(e, member, opts) : e.source === "connection" ? connectionParts(e)
+      : e.source === "reads" ? readParts(e, opts) : fileParts(e, opts);
     const depth = member || opts.pinned || !ACT.depth ? 0 : ACT.depth.get((opts.chain && opts.chain[0] ? opts.chain[0] : e).seq) || 0;
     const tag = e.source === "file" && e.runs_later && !opts.pinned ? h("span", { class: "act-tag later" }, icon("pinned"), h("span", { text: t("runs later") })) : null;
     return h("li", { class: `act-row ${e.source}${member ? " member" : ""}${open ? " open" : ""}` },
@@ -5885,8 +5926,11 @@ function programParts(e, member, opts = {}) {
     e.cwd && e.cwd !== s.project ? t("in {folder}", { folder: e.cwd }) : null, o.note ? t(o.note) : null, o.noExit ? t(AW.exitUnknown) : null]
     .filter(Boolean).join(" · ");
   const duration = chain && first.t ? span2(first.t, e.ended) : o.duration;
+  const reads = readsOfProgram(chain || [e]);
+  const readWords = reads ? readsWords(reads) : null;
+  const fullSub = [sub, readWords ? tv(readWords[0], readWords[1]) : null].filter(Boolean).join(" · ");
   return {
-    title: member && member.same ? `pid ${e.pid ?? "–"}` : commandText(e), mono: true, sub: member ? (o.noExit ? t(AW.exitUnknown) : null) : sub,
+    title: member && member.same ? `pid ${e.pid ?? "–"}` : commandText(e), mono: true, sub: member ? (o.noExit ? t(AW.exitUnknown) : null) : fullSub,
     outcome: { tone: o.tone, words: tv(o.word, o.vars) }, duration: durationText(duration),
     details: () => h("div", { class: "screen au-screen" }, readings([
       [t("Program"), e.exe || argv0 || "–", "mono"],
@@ -5899,8 +5943,56 @@ function programParts(e, member, opts = {}) {
       [t(e.exit < 0 ? "Signal" : "Exit code"), exitUnknown(e) ? t(AW.exitUnknown) : e.exit == null ? "–" : String(Math.abs(e.exit)), exitUnknown(e) ? null : "mono"],
       isBackground(e) ? [t("Background"), t("It outlived the program that started it.")] : null,
       e.aqt_hook ? [t("Started by"), t("AQT's own hook, not the agent's work.")] : null,
+      readWords ? [t("Files read"), reads.listed && reads.paths.length
+        ? h("ol", { class: "act-argv act-read-names" }, reads.paths.map((path) => h("li", { text: path }))) : tv(readWords[0], readWords[1])] : null,
+      reads && reads.directories ? [t("Folders listed"), num(reads.directories)] : null,
     ])),
   };
+}
+// The reads of a program in the project and the allowed folders (summed over the programs of one process), or null.
+function readsOfProgram(chain) {
+  const sums = ACT.readSums;
+  if (!sums || !sums.size) return null;
+  const found = chain.map((x) => sums.get(x.seq)).filter(Boolean);
+  if (!found.length) return null;
+  return found.reduce((a, b) => ({ count: a.count + b.count, paths: [...a.paths, ...b.paths], listed: a.listed && b.listed,
+    directories: a.directories + b.directories, project: a.project && b.project }));
+}
+// A read: the file (its path in the project or the allowed folder), which program opened it and when; a try to open a
+// place the box hides. AQT knows that a program opened the file, not how much of it was read.
+function readParts(e, opts = {}) {
+  const s = ACT.session;
+  const program = baseName(e.exe || "?");
+  const tried = e.what === "refused";
+  const rel = e.root && String(e.path || "").startsWith(`${e.root}/`) ? e.path.slice(e.root.length + 1) : e.path;
+  const listed = e.place === "project" || e.place === "allowed_folder";
+  const sub = [tried ? t(AW.triedBy, { program }) : t(AW.readBy, { program }),
+    !tried && e.place !== "project" ? t(readPlaceWords(e.place), { agent: harnessName(s) }) : null,
+    !tried && e.sensitive && !opts.pinned ? t(AW.mayHoldKeys) : null,
+    !tried && e.resolved === false ? t("path as the program gave it") : null].filter(Boolean).join(" · ");
+  return {
+    title: (listed ? rel : e.path) || "–", mono: true, sub, outcome: tried ? { tone: "blocked", words: t(AW.notInBox) } : null,
+    details: () => h("div", { class: "screen au-screen" }, readings([
+      [t("File"), e.path || "–", "mono"],
+      [t("Program"), `${e.exe || "–"} · pid ${e.pid ?? "–"}`, "mono"],
+      [t("Time"), clock(e.t, true)],
+      tried ? null : [t("Place"), t(readPlaceWords(e.place), { agent: harnessName(s) })],
+    ]), h("p", { class: "screen-note", text: tried ? t(AW.triedLede) : t(AW.readNote) }),
+    e.resolved === false ? h("p", { class: "screen-note", text: t(AW.unresolvedNote) }) : null),
+  };
+}
+// A counted place: how many files a program (or all of them) opened there, and how many folders were listed.
+function readCountNode(e) {
+  const s = ACT.session;
+  const program = e.exe ? baseName(e.exe) : null;
+  const sub = [tn(Number(e.count) || 0, AW.openedOne, AW.openedMany, { n: num(Number(e.count) || 0) }),
+    e.directories ? tn(e.directories, AW.foldersOne, AW.foldersMany, { n: num(e.directories) }) : null,
+    program ? t(AW.readBy, { program }) : null].filter(Boolean).join(" · ");
+  return h("li", { class: "act-row reads counted" }, h("div", { class: "act-line reads" },
+    h("span", { class: "act-time", text: clock(e.t) }),
+    h("span", { class: "act-glyph", role: "img", "aria-label": t("File read") }, icon("file-text")),
+    h("span", { class: "act-main" }, h("span", { class: "act-what", text: t(readPlaceWords(e.place), { agent: harnessName(s) }) }),
+      h("span", { class: "act-sub", text: sub }))));
 }
 function span2(from, to) { const a = Date.parse(from), b = Date.parse(to); return Number.isFinite(a) && Number.isFinite(b) ? Math.max(0, b - a) : null; }
 function connectionParts(e) {
