@@ -221,12 +221,15 @@ def test_self_approval_of_an_extra_key_without_revoking_the_old_one_does_not_cou
     assert not row["counts"] and any("it counts once" in p for p in row["problems"])
 
 
-def test_rebootstrap_after_all_keys_are_revoked_counts_but_is_flagged(make, isolated, clock, capsys):
+def test_rebootstrap_after_all_keys_are_revoked_counts_but_is_flagged(make, isolated, clock, capsys, monkeypatch):
     make("human:alice").init_signer("human:alice", "Alice Example", "quality-manager")
     clock.advance(minutes=1)
     make("human:alice").revoke("human:alice", "passphrase forgotten", lost=True)
     clock.advance(minutes=1)
-    make("human:alice").init_signer("human:alice", "", "", add_key=True)
+    with monkeypatch.context() as patch:
+        patch.setattr("aqt_signoff.cli.make_signoff", lambda args: make("human:alice"))
+        assert main(["init", "--id", "human:alice", "--add-key"]) == 0
+    assert "RE-BOOTSTRAP: counts now" in capsys.readouterr().out
     check = make().check_signers()
     new_key = key_id_of(make, "human:alice")
     assert keys(make())[("human:alice", new_key)]["counts"]
