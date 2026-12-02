@@ -23,14 +23,14 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: ${{ matrix.python }}
-      - name: Install bubblewrap, strace, tmux and nftables for optional checks and the observation box
+      - name: Install bubblewrap, strace, tmux, nftables and ripgrep for the observation box and tests
         if: matrix.os != 'ubuntu-24.04'
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap strace tmux nftables
-      - name: Install bubblewrap, tmux and nftables and leave strace for AQT
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap strace tmux nftables ripgrep
+      - name: Install bubblewrap, tmux, nftables and ripgrep and leave strace for AQT
         if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap tmux nftables
+          sudo apt-get install -y bubblewrap tmux nftables ripgrep
           if [ -x /usr/bin/strace ]; then
             sudo apt-get remove -y strace
           fi
@@ -66,7 +66,8 @@ jobs:
           from xml.etree import ElementTree
 
           results = list(ElementTree.parse("aqt-egress/ci-results.xml").iter("testcase"))
-          for name in ("test_linux_box_refuses_terminal_ioctls", "test_activity_linux_session"):
+          for name in ("test_linux_box_refuses_terminal_ioctls", "test_activity_linux_session",
+                       "test_activity_linux_reads", "test_activity_linux_own_mounts"):
               cases = [case for case in results if case.attrib["name"].split("[", 1)[0] == name]
               if not cases:
                   raise SystemExit(f"{name}: no cases ran")

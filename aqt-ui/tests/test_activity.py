@@ -27,7 +27,7 @@ def test_strace_resumed_execs_context_and_exit():
     parser = Programs("/project", emit, lambda seq, **fields: rows[seq].update(fields), init_pid=3)
     example = [
         r'2 100.010 execve("/usr/bin/bwrap", ["bwrap", "aqt-activity-gate"], 0x1 /* 4 vars */) = 0',
-        r'7 100.020 execve("/bin/sh", ["/bin/sh", "-c", "...", "aqt-activity-gate"], 0x1) = 0',
+        r'7 100.020 execve("/bin/bash", ["/bin/bash", "-c", "...", "aqt-activity-gate"], 0x1) = 0',
         r'7 100.030 execve("/bin/bash", ["bash"], 0x1) = 0',
         r'7 100.040 chdir("docs") = 0',
         r'7 100.050 vfork( <unfinished ...>',
