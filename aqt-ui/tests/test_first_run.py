@@ -79,7 +79,7 @@ CHECK = r"""
   };
   try {
     // 0 the cover
-    await atTitle("AQT keeps a record of what your AI agents do.");
+    await atTitle("AQT shows what your coding agent does on this computer, lets you stop and approve it, and keeps a signed log.");
     plain("cover");
     get("main").querySelector(".fr-go").click();
 

@@ -61,7 +61,7 @@ export const WORDS = {
 const W = WORDS;
 
 export const HARNESSES = { claude: "Claude Code", codex: "Codex" };
-export const SOURCES = ["program", "connection", "file", "session"];
+export const SOURCES = ["program", "connection", "file", "reads", "session"];
 const LAMPS = ["programs", "connections", "files"];
 const COVERAGE = ["all", "limited", "sampled", "off"];
 export const BURST_MIN = 4;           // this many runs of one program in a row, from one parent, become one row
@@ -79,10 +79,22 @@ export function baseName(path) {
   return parts.length ? parts[parts.length - 1] : String(path || "");
 }
 
-// Each source's coverage; anything the core does not state counts as off, so the page never claims more.
+// Each source's coverage; anything the core does not state counts as off, so the page never claims more. Files read
+// are a fourth source only where the core recorded them (Linux sessions from 0.4 on): a session without the key has
+// three lamps and says that reads were not recorded.
 export function coverageOf(session) {
   const given = (session && session.coverage) || {};
-  return Object.fromEntries(LAMPS.map((id) => [id, COVERAGE.includes(given[id]) ? given[id] : "off"]));
+  const ids = readsKnown(session) ? [...LAMPS, "reads"] : LAMPS;
+  return Object.fromEntries(ids.map((id) => [id, COVERAGE.includes(given[id]) ? given[id] : "off"]));
+}
+// The core has a reads coverage for this session (it may still be off: switched off for the session).
+export function readsKnown(session) { return !!session && !!session.coverage && Object.hasOwn(session.coverage, "reads"); }
+// Files read were recorded, completely (all) or in part (partly: a program rearranged its folders, or the tracer stopped).
+export function readsRecorded(session) { return readsKnown(session) && ["all", "sampled"].includes(session.coverage.reads); }
+// The first own mount of a session's programs: { program (its name), call, t }, or null.
+export function ownMount(session) {
+  const m = session && session.own_mounts;
+  return m && typeof m === "object" ? { program: baseName(m.exe || m.program || "?"), call: String(m.syscall || ""), t: m.t || null } : null;
 }
 // A session AQT did not observe was started outside AQT, unless the core says AQT started it without its box
 // (origin "aqt": the first run's start when the box is not available).
@@ -108,16 +120,25 @@ export function observedWords(session) {
   const coverage = coverageOf(session);
   const counts = (session && session.counts) || {};
   const platform = platformOf(session);
-  const lamps = level === "none" ? [] : LAMPS.map((id) => ({ id, label: W[id], coverage: coverage[id], word: W[`cov_${coverage[id]}`],
+  const lamps = level === "none" ? [] : Object.keys(coverage).map((id) => ({ id, label: W[id], coverage: coverage[id],
+    word: id === "reads" && coverage[id] === "sampled" ? W.cov_partly : W[`cov_${coverage[id]}`],
     tone: TONE[coverage[id]], count: coverage[id] === "off" ? null : (Number.isFinite(counts[id]) ? counts[id] : null) }));
   const told = platformWords(session, level, coverage);          // macOS, Windows: what the platform observes, or null
-  const limits = told && told.usual ? [] : lamps.filter((x) => x.coverage !== "all").map((x) => (told && told.limit[x.id]) || W[`${x.id}_${x.coverage}`]);
+  const mount = level === "none" ? null : ownMount(session);
+  // a program that mounted for itself: its own amber line says why reads are partly recorded (it replaces the general one)
+  const limits = told && told.usual ? [] : lamps.filter((x) => x.coverage !== "all" && !(x.id === "reads" && mount))
+    .map((x) => (told && told.limit[x.id]) || W[`${x.id}_${x.coverage}`]);
+  const reads = level !== "none" && readsRecorded(session);
   if (told && told.mismatch && coverage.programs === "all") limits.unshift(told.limit.programs);
-  const how = lamps.filter((x) => x.coverage !== "off").map((x) => W[`how_${x.id}_${platform}`] || W[`how_${x.id}`]);
+  const how = lamps.filter((x) => x.coverage !== "off").map((x) => (x.id === "reads" ? [W.how_reads, { agent: harnessName(session) }]
+    : W[`how_${x.id}_${platform}`] || W[`how_${x.id}`]));
   const programDetails = [coverage.programs !== "off" && told?.looks, told?.programCount].filter(Boolean);
   if (programDetails.length) how.splice(coverage.programs === "off" ? 0 : 1, 0, ...programDetails);
   return {
-    level, lamps, limits, how, notShown: W.notShown, platform,
+    level, lamps, limits, how, notShown: reads ? W.notShownReads : W.notShown, platform,
+    // a Linux session from before 0.4: the files it read were not recorded (said beside the lamps)
+    readsNote: level !== "none" && platform === "linux" && !readsKnown(session) ? W.readsNotRecorded : null,
+    ownMount: mount,
     notShownMore: told ? told.notShown : null, boxTitle: told ? told.boxTitle : W.boxAllowed, contained: !told || told.contained,
     whatVars: told ? told.vars : {}, watched: told ? told.watched : [], services: told ? told.services : [],
     // amber lines beside the limits: each outside socket, and a check that did not run (never shown as passed)
@@ -128,12 +149,12 @@ export function observedWords(session) {
     // the lead line stays "Observed by AQT, not reported by the agent." on macOS and Windows (s6 plan, section 3)
     title: level === "none" ? (startedByAqt(session) ? W.titleNoneAqt : W.titleNone)
       : told ? W.titleFull : { full: W.titleFull, partial: W.titlePartial }[level],
-    what: told && told.usual ? told.what : level === "full" ? W.whatFull : level === "partial" ? W.whatPartial : W.whatNone,
+    what: told && told.usual ? told.what : level === "full" ? (reads ? W.whatFullReads : W.whatFull) : level === "partial" ? W.whatPartial : W.whatNone,
     // macOS: the programs line closes the paragraph (when it is not among the limits); [key, vars] or null
     programsLine: told && told.usual ? told.programs || null : null,
     // macOS: the session's programs were found by their parent process (the sandbox self-test failed): an amber line
     membershipTree: level !== "none" && !!(told && told.tree) ? W.macTree : null,
-    whatFiles: level !== "none" && coverage.files === "all" && !(told && told.usual) ? W.whatFiles : null,
+    whatFiles: level !== "none" && coverage.files === "all" && !(told && told.usual) && !(level === "full" && reads) ? W.whatFiles : null,
     network: level !== "none" && coverage.connections === "all" && !told ? W.network : null,
     filesNote: level !== "none" && coverage.files !== "off" ? W.filesNote : null,
     byAqt: level === "none" ? null : told && !told.contained ? W.byAqtUnboxed : W.byAqt,
@@ -224,10 +245,14 @@ export function fileOutcome(event) {
   return { tone: CHANGE_TONE[change] || "later", word: W[change] || String(change || "?") };
 }
 const EVENT_TONE = { started: "working", ended: "finished", stopped: "finished", "tracer-lost": "blocked", "source-off": "warn",
-  "late-socket": "warn" };
+  "late-socket": "warn", "own-mount": "warn" };
 export function sessionEventWords(event) {
   const { what, detail_code: code, detail_args: args, detail } = event || {};
   if (code === "late_socket") return { tone: "warn", words: W["ev_late-socket"], detail: String((args && args.path) || ""), translated: false };
+  if (code === "own_mount" || what === "own-mount") {
+    return { tone: "warn", words: W["ev_own-mount"], detail: [baseName((args && args.program) || event.exe || ""), (args && args.call) || event.syscall || ""]
+      .filter(Boolean).join(" · "), translated: false };
+  }
   let detailWords = reasonWords(code || detail);
   if (code === "file_snapshot_failed")
     detailWords = W[`snapshot_${args?.phase}`] || W.snapshot_rescan;
@@ -413,6 +438,7 @@ Object.assign(WORDS, {
 const FILE_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit", "apply_patch"]);
 const PROGRAM_TOOLS = new Set(["Bash", "shell", "exec_command", "local_shell"]);
 const READ_TOOLS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
+const ONE_FILE_TOOLS = new Set(["Read", "NotebookRead"]);
 const FOLDED_PLACES = new Set(["worktree_git", "harness", "cache", "temp"]);
 export const PLACE_ORDER = ["project", "allowed", "other", "worktree_git", "harness", "cache", "temp"];
 
@@ -490,6 +516,7 @@ export function foldRows(events, session, { prefix = "", min = BURST_MIN } = {})
     if (e.source === "program" && unit.hook) [kind, id] = ["hooks", "hooks"];
     else if (e.source === "connection") [kind, id] = ["host", `host:${isDirect(e) ? "direct:" : ""}${e.host}`];
     else if (e.source === "file" && !e.runs_later && FOLDED_PLACES.has(placeOf(e, session))) [kind, id] = ["place", `place:${placeOf(e, session)}`];
+    else if (e.source === "reads" && e.what === "opened" && e.program !== undefined && e.program !== null) [kind, id] = ["reads", `reads:${e.program}`];
     if (!kind) { out.push(unit); continue; }
     let group = groups.get(id);
     if (!group) {
@@ -502,7 +529,8 @@ export function foldRows(events, session, { prefix = "", min = BURST_MIN } = {})
     group.members.push(unit);
   }
   const folded = out.map((unit) => {
-    if (unit.type === "host" && unit.members.length === 1) return unit.members[0];
+    if ((unit.type === "host" || unit.type === "reads") && unit.members.length === 1) return unit.members[0];
+    if (unit.type === "reads") return Object.assign(unit, readsSummary(unit.members));
     if (unit.type === "hooks") return Object.assign(unit, hooksSummary(unit.members));
     if (unit.type === "host") return Object.assign(unit, hostSummary(unit.members, events));
     if (unit.type === "place") return Object.assign(unit, placeSummary(unit.members));
@@ -540,6 +568,11 @@ function hostSummary(members, events) {
   return { count: rows.length, bytes_out: sum("bytes_out"), bytes_in: sum("bytes_in"), ports: [...new Set(rows.map((e) => e.port))],
     refused: rows.filter((e) => !isDirect(e) && e.result !== "allowed").length, direct: rows.filter(isDirect).length, programs, ...times(members) };
 }
+function readsSummary(members) {
+  const rows = members.map(endOf);
+  return { count: rows.length, program: baseName(rows[0].exe || "?"), names: rows.slice(0, 3).map((e) => baseName(e.path)),
+    keys: rows.filter((e) => e.sensitive).length, ...times(members) };
+}
 function placeSummary(members) {
   const rows = members.map(endOf);
   const by = (change) => rows.filter((e) => e.change === change).length;
@@ -571,11 +604,13 @@ export function laneRows(events, session) {
     const known = calls.get(id);
     calls.set(id, known ? { ...known, tool: { ...known.tool, ...e, seq: known.tool.seq, t: known.tool.t } } : { tool: e });
   }
+  const linkOf = readLinks(events, calls);
   for (const e of events || []) {
     if (!e || e.source === "tool") continue;
-    if (e.tool_call !== undefined && e.tool_call !== null && e.tool_call !== "") {
-      if (!caused.has(e.tool_call)) caused.set(e.tool_call, []);
-      caused.get(e.tool_call).push(e);
+    const call = linkOf(e);
+    if (call !== null) {
+      if (!caused.has(call)) caused.set(call, []);
+      caused.get(call).push(e);
     } else rest.push(e);
   }
   for (const id of caused.keys()) if (!calls.has(id)) calls.set(id, { tool: null });     // its call is on a later page
@@ -583,7 +618,8 @@ export function laneRows(events, session) {
   const lane = calls.size > 0 || counted > 0;
   const units = foldRows(rest, session);
   for (const unit of units) {
-    const quiet = unit.type === "hooks" || (unit.type === "event" && (unit.event.source === "session" || unit.own));
+    const quiet = unit.type === "hooks" || unit.type === "reads" || (unit.type === "event" && (unit.event.source === "session"
+      || unit.event.source === "reads" || unit.own));
     unit.unlinked = lane && !quiet;
   }
   for (const [id, call] of calls) {
@@ -615,6 +651,9 @@ export function toolWords(unit, session) {
     else if (unit.unmatched) {
       saw = { tone: "warn", words: [kind === "programs" ? W.unmatchedProgram : kind === "files" ? W.unmatchedFile : W.unmatchedOther] };
       if (kind && coverage[kind] !== "all") saw.words.push(W.unmatchedSampled);
+    } else if (READ_TOOLS.has(tool.tool) && readsRecorded(session)) {
+      // reads were recorded: no open of the file within the call (Claude Code can answer a repeated Read without opening it)
+      saw = { tone: "quiet", words: [ONE_FILE_TOOLS.has(tool.tool) && tool.path ? W.noOpenSeen : W.nothingLinked] };
     } else saw = { tone: "quiet", words: [READ_TOOLS.has(tool.tool) ? W.nothingRead : W.nothingLinked] };
   }
   return { name: unit.tool ? toolName(tool.tool) : null, summary: tool.summary || "", result, saw, pending: !unit.tool,
@@ -889,3 +928,103 @@ export function defaultGrants(platform) {
   }
   return DEFAULT_GRANTS;
 }
+
+// ---- 0.4: the files a session's programs read (Linux) -------------------------------------------------------------------
+// The core records an open of a file as a read: one row per file at its first read in the project and the folders the
+// person allowed (and for files that usually hold keys, Git's and the agent's files that run later, and the agent's
+// own files opened by another program), a count per place and program for the rest, and an attempt to open a place
+// for keys and logins that the box hides. A program that mounts for itself makes reads partly recorded (own_mounts).
+// Rows: {source: "reads", what: "opened" | "refused" | "summary", t, program (seq of its program row), pid, exe,
+// path, root, place, resolved, sensitive, runs_later; a summary: place, count, directories, paths}.
+Object.assign(WORDS, {
+  reads: "Files read", cov_partly: "partly",
+  whatFullReads: "Every program this session started, every file it opened in your project and the folders you allowed, every connection that left the box, every change in the folders it could write to.",
+  notShownReads: "Not shown: what happens on other computers and services, the content of encrypted connections, what the files it changed do when you or your tools run them, during or after the session.",
+  reads_sampled: "Files read are partly recorded: some opens can be missing.",
+  reads_off: "Files read were not recorded.",
+  readsNotRecorded: "Reads were not recorded in this session.",
+  how_reads: "Files read: a file counts as read when a program opened it. AQT does not see how much of it was read. Looking at a name, size or date without opening the file is not shown. Opened system files, tools and {agent}'s own files are counted, not listed. Programs in the box cannot use io_uring, a fast input and output interface of Linux; most fall back by themselves.",
+  ownMount: "A program in the session rearranged folders for itself ({program}, {time}). File names in its rows may point to other files: a project file can appear under a system path.",
+  "ev_own-mount": "A program rearranged folders for itself",
+  keysTitle: "Opened: files that usually hold keys or passwords", keysLede: "AQT keeps their names only.",
+  triedTitle: "Tried to open, not in the box", triedLede: "The box hides these places. The program could not open them.",
+  readBy: "read by {program}", triedBy: "{program} tried to open it", notInBox: "not in the box", mayHoldKeys: "may hold keys",
+  readGroup: "Files read by {program}",
+  readsOne: "read 1 file", readsMany: "read {n} files", readsManyProject: "read {n} files in the project",
+  foldersOne: "listed 1 folder", foldersMany: "listed {n} folders",
+  openedOne: "1 file opened", openedMany: "{n} files opened",
+  readNote: "A file counts as read when a program opened it. AQT does not see how much of it was read.",
+  unresolvedNote: "AQT could not confirm where this path pointed. It is shown as the program gave it.",
+  noOpenSeen: "AQT saw no open for this file.",
+  rp_project: "Project folder", rp_allowed_folder: "Folder you allowed", rp_worktree_git: "Git data",
+  rp_harness_state: "{agent}'s own files", rp_aqt_cache: "Download cache", rp_box_home_tmp: "Temporary folder and home",
+  rp_system: "System and installed programs", rp_dev_tools: "Your developer tools", rp_aqt_parts: "AQT's recorder parts",
+  rp_harness_program: "{agent}'s program", rp_unknown: "Other places",
+});
+
+// A read row's link to a tool call: its own, the call of the program that opened the file (the same process), or, for
+// the agent's Read of one file, the first read of that path within the call (when the core gives the call's path).
+// Returns e -> call id or null.
+function readLinks(events, calls) {
+  const programCall = new Map();
+  for (const e of events || []) {
+    if (e && e.source === "program" && e.tool_call !== undefined && e.tool_call !== null && e.tool_call !== "") programCall.set(e.seq, e.tool_call);
+  }
+  const byRead = new Map();
+  for (const [id, call] of calls || []) {
+    const tool = call.tool;
+    if (!tool || !ONE_FILE_TOOLS.has(tool.tool) || !tool.path) continue;
+    const from = ms(tool.t), to = ms(tool.ended);
+    const row = (events || []).find((e) => e && e.source === "reads" && e.what === "opened" && e.path === tool.path && !byRead.has(e.seq)
+      && (e.tool_call === undefined || e.tool_call === null) && (from === null || (ms(e.t) ?? 0) >= from) && (to === null || (ms(e.t) ?? 0) <= to));
+    if (row) byRead.set(row.seq, id);
+  }
+  return (e) => {
+    if (e.tool_call !== undefined && e.tool_call !== null && e.tool_call !== "") return e.tool_call;
+    if (e.source !== "reads") return null;
+    return byRead.get(e.seq) ?? programCall.get(e.program) ?? null;
+  };
+}
+
+// The rows to pin above the log: the files that usually hold keys or passwords a program opened (each once, its first
+// read) and the attempts to open a place the box hides.
+export function pinnedReads(events) {
+  const keys = new Map();
+  const tried = [];
+  for (const e of events || []) {
+    if (!e || e.source !== "reads") continue;
+    if (e.what === "opened" && e.sensitive && !keys.has(e.path)) keys.set(e.path, e);
+    else if (e.what === "refused") tried.push(e);
+  }
+  return { keys: [...keys.values()], tried };
+}
+
+const LISTED_PLACES = new Set(["project", "allowed_folder"]);
+// What each program read in the project and the allowed folders, from the core's summary rows: program seq ->
+// { count, paths (the names when the core lists them, up to 20), directories, project (only in the project) }.
+export function readsByProgram(events) {
+  const out = new Map();
+  for (const e of events || []) {
+    if (!e || e.source !== "reads" || e.what !== "summary" || !LISTED_PLACES.has(e.place) || e.program === undefined || e.program === null) continue;
+    const known = out.get(e.program) || { count: 0, paths: [], listed: true, directories: 0, project: true };
+    known.count += Number(e.count) || 0;
+    known.directories += Number(e.directories) || 0;
+    if (Array.isArray(e.paths)) known.paths.push(...e.paths.map(String)); else known.listed = false;
+    if (e.place !== "project") known.project = false;
+    out.set(e.program, known);
+  }
+  return out;
+}
+// The words of a program's reads: "read 3 files" (with the names) or "read 48,211 files in the project".
+export function readsWords(total) {
+  if (!total || !total.count) return null;
+  if (total.count === 1) return [W.readsOne, {}];
+  return [!total.listed && total.project ? W.readsManyProject : W.readsMany, { n: total.count }];
+}
+// A summary row that is shown as a row of its own: the places that are counted, not listed (the listed places' counts
+// go to their program's row).
+export function countedSummary(event) {
+  return !!event && event.source === "reads" && event.what === "summary" && !LISTED_PLACES.has(event.place);
+}
+// The words of a place in a read's row and a summary.
+export function readPlaceWords(place) { return W[`rp_${place}`] || W.rp_unknown; }

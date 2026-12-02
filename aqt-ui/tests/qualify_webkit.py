@@ -30,7 +30,8 @@ FAKE = r"""
     same_thresholds: true, prompt: "Please run the validation again.", prompt_code: null });
   const need = { id: "qualification:web guard", key: "qualification_expired", lane: "later", state: "expired", severity: "medium", view: "qualifications",
     since: now(), title: "Qualification of web guard expired", detail: "", args: { subject: "web guard", kind: "detector", until: "2026-11-01" } };
-  const session = { mode: { decisions: true }, version: "0.4.0", installed: { aqt_signoff: true, aqt_validate: true }, install: {}, projects: [] };
+  const session = { mode: { decisions: true }, version: "0.4.0", installed: { aqt_signoff: true, aqt_validate: true }, install: {}, projects: [],
+    features: { quality_module: true } };      // qualification belongs to the quality process, off by default
   const ok = (body) => ({ status: 200, content_type: "application/json", body });
   function answer(method, url, body) {
     const path = url.split("?")[0];

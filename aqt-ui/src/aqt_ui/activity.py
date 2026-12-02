@@ -22,7 +22,7 @@ from aqt_evidence import actor, new_record, open_sink, platform, state_dir
 from .activity_events import stamp
 from .views import ViewProblem
 
-SOURCES = ("program", "connection", "file", "session", "tool")
+SOURCES = ("program", "connection", "file", "reads", "session", "tool")
 COVERAGE = {"programs": "all", "connections": "all", "files": "all"}
 LAUNCHED_ID = re.compile(r"s-\d{8}-\d{6}-[0-9a-f]{12}")
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
@@ -118,9 +118,10 @@ def _write_private(path: Path, data: bytes) -> None:
 
 
 def _observation_fields(session: dict) -> dict:
-    fields = {key: session[key] for key in ("platform", "contained", "coverage", "watched", "services",
-                                            "programs_sample", "membership")
-              if key in session} if "platform" in session else {}
+    fields = {}
+    if "platform" in session or "reads" in session.get("coverage", {}):
+        fields = {key: session[key] for key in ("platform", "contained", "coverage", "watched", "services",
+                                                "programs_sample", "membership", "own_mounts") if key in session}
     if "process_total" in session.get("counts", {}):
         fields["counts"] = {"process_total": session["counts"]["process_total"]}
     return fields
@@ -133,7 +134,6 @@ class SessionLog:
         self.directory = directory
         self.header = directory / "session.json"
         self.events = directory / "events.jsonl"
-        self.raw_trace = directory / "trace.raw"
         self.lock = threading.Lock()
         self.seq = 0
         self.launcher_fd: int | None = None
@@ -229,6 +229,8 @@ class SessionLog:
             if source == "tool":
                 call = row.get("call_id") or seq
                 tools[call] = row.get("unmatched", tools.get(call, False))
+            elif source == "reads" and row.get("what") == "opened" and row.get("place") != "unknown":
+                counts["reads"] = counts.get("reads", 0) + 1
             elif source + "s" in COVERAGE:
                 counts[source + "s"] += 1
                 if source == "file" and row.get("runs_later"):
@@ -262,7 +264,7 @@ class SessionLog:
     def clear_runtime(self) -> None:
         # Session scratch and the copied profile can contain credentials.
         # Keep the journal and the mount descriptions after the box exits.
-        for name in (self.raw_trace.name, ".claude.json", "resolv.conf", "hook-command", "hook-port"):
+        for name in ("trace.raw", "trace.pipe", ".claude.json", "resolv.conf", "hook-command", "hook-port"):
             (self.directory / name).unlink(missing_ok=True)
         for name in ("proxy", "scratch", "runtime"):
             shutil.rmtree(self.directory / name, ignore_errors=True)
@@ -308,7 +310,7 @@ class SessionLog:
                     self.update(seq, ended=ended, **fields)
             try:
                 state, reason = interrupted(session)
-                self.finish(state, reason, ended, dict.fromkeys(COVERAGE, "off"))
+                self.finish(state, reason, ended, dict.fromkeys(session.get("coverage", COVERAGE), "off"))
             finally:
                 self.clear_runtime()
 
@@ -336,7 +338,8 @@ class SessionLog:
                 else:
                     state, reason = interrupted(session)
                     session.update(state=state, ended=stamp(self.events.stat().st_mtime), end_reason=reason,
-                                   coverage=dict.fromkeys(COVERAGE, "off"), observed="none" if state == "ended" else "partial")
+                                   coverage=dict.fromkeys(session.get("coverage", COVERAGE), "off"),
+                                   observed="none" if state == "ended" else "partial")
         if not all(key in session.get("counts", {}) for key in COUNT_KEYS):
             session["counts"] = {**session.get("counts", {}), **self.counts(self.read()[0])}
         if session.get("observed") == "none":

@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- **Files read in Activity (Linux).** A fourth lamp, *Files read* (all · partly · off); a fully observed session says
+  "every file it opened in your project and the folders you allowed", and *Not shown* no longer says "what it read".
+  The rows: the files each program read, one row that opens; the program's own row says "read N files" (names in its
+  details); counted places (system, tools, Git data, the agent's own files) as one count each; files that usually hold
+  keys or passwords and *Tried to open, not in the box* pinned on top; a *Files read* filter. A read follows the step
+  of the program that opened it. A program that mounts for itself makes the lamp *partly* and adds an amber line that
+  says why. Sessions from before 0.4 say that reads were not recorded; macOS and Windows keep "Not shown: what it read".
+- **0.4 navigation and words.** Three first-level pages under the header: *Overview*, *Sessions* (0.3's Activity and
+  Records › Sessions in one: start an agent, the running sessions, the past ones with the log check) and *Log* (the
+  log's state with *Verify again*, all records, held pages, approvals, checking a signature, the export for auditors);
+  *More* keeps Projects, Settings and Help. Old addresses still work (`/records/…` goes to `/log/…`, `/activity` and
+  `/records/sessions` to `/sessions`). Default pages use plain words (log, check, approval, held page); "ALCOA++"
+  stands only under Details and in Help's GMP terms; the signer's role moved under Details, also in the sign pad.
+- **The quality process is optional and off by default** (`features.quality_module` of `GET /api/session`): with it off
+  no deviation, corrective action, qualification or signed log review shows in the Overview, the Log, Settings, Help
+  or the tabs, in English and German, and an old link to one of its pages says "This part is switched off" with the
+  switch. *Settings › Optional parts › Quality process* switches it (`POST /api/settings/quality-module`, a plain
+  setting without a passphrase). The review-values form is gone.
+- **Test mode is a switch**: on asks for the passphrase (it switches a control off), off does not
+  (`POST /api/settings/test-mode`).
+- **Replace my key** (Settings › You): the current passphrase and the new one twice; the old key approves the new one,
+  and the pad says that a forgotten passphrase means a new identity (`POST /api/signers/replace-key`). Adding a person
+  stays a command, under Details.
+- **Change checks per project** (plan approval, release signing): offered unticked at Connect; on a project page a
+  switch, whose off asks for the passphrase and a reason (`POST /api/projects/change-checks`); off, the project's
+  changes and change items do not show. **Remove AQT from this folder** replaces Disconnect (kept only for a folder
+  that is gone): it lists what goes and that `.aqt` stays, and asks for the passphrase and a reason
+  (`POST /api/projects/remove`).
+- First run: the cover says what AQT does in one sentence, the name is the only question about you (the role keeps a
+  default under Details), and the last screen names Sessions, the decisions in the Overview and the Log. A running
+  session's key reads *Stop this session*.
 - A person **approves or rejects a qualification run in the app**. The run's case (or a new *Qualification run waiting*
   case for a subject that has none) shows AQT's records of the run (when, started by whom), the protocol and whether
   it is the one locked for the subject now, the conclusion with each criterion's limit beside the measured value, the

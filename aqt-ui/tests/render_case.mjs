@@ -2,8 +2,9 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-// path: another page with the case anatomy (a deviation's page) instead of the case of item
-const { item, overview, responses, setup, readOnly, path } = JSON.parse(readFileSync(0, "utf8"));
+// path: another page with the case anatomy (a deviation's page) instead of the case of item; features: GET /api/session's
+// features (the quality process is off unless it says on)
+const { item, overview, responses, setup, readOnly, path, features } = JSON.parse(readFileSync(0, "utf8"));
 const moduleUrl = pathToFileURL(process.argv[2]);
 const noOp = () => {};
 
@@ -47,7 +48,7 @@ async function render(language) {
   const main = new Element("main");
   const shell = Object.fromEntries(["title", "more", "more-btn", "back", "mark", "back-label", "inspector",
     "status-pill", "rec-led", "rec-word", "rec", "ribbon", "more-pages", "more-latches", "more-themes",
-    "more-foot"].map((id) => [id, new Element("div")]));
+    "more-foot", "tabs"].map((id) => [id, new Element("div")]));
   shell.more.hidden = true;
   globalThis.Node = Element;
   globalThis.window = { addEventListener: noOp, scrollTo: noOp };
@@ -74,7 +75,7 @@ async function render(language) {
 
   moduleUrl.searchParams.set("lang", language);
   const { S, route } = await import(moduleUrl.href);
-  Object.assign(S, { overview, mode: { decisions: !readOnly, explicit: readOnly }, setup });
+  Object.assign(S, { overview, mode: { decisions: !readOnly, explicit: readOnly }, setup, features: features || {} });
   await route();
 
   const all = [...elements(main)];

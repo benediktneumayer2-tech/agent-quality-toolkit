@@ -17,24 +17,29 @@ OLD = ("/health", "/trail", "/quarantine", "/signatures", "/capa", "/qualificati
 
 def test_areas_setup_and_old_addresses_are_the_page_shell(env, ui_factory):
     client = ui_factory()
-    for page in ("/", "/projects", "/projects/0", "/projects/12", "/records", "/records/trail", "/records/held",
-                 "/records/actions", "/records/deviations", "/records/qualifications", "/records/signatures",
-                 "/records/sessions", "/records/deviations/DEV-0007", "/settings", "/welcome", "/help",
+    for page in ("/", "/sessions", "/log", "/projects", "/projects/0", "/projects/12", "/log/trail", "/log/held",
+                 "/log/actions", "/log/deviations", "/log/qualifications", "/log/signatures", "/log/deviations/DEV-0007",
+                 "/settings", "/welcome", "/help",
                  # the addresses of 0.3, which the page sends to their new place
+                 "/records", "/records/trail", "/records/held", "/records/actions", "/records/deviations", "/records/qualifications",
+                 "/records/signatures", "/records/sessions", "/records/deviations/DEV-0007", "/activity",
                  "/changes", "/evidence", "/evidence/trail", "/evidence/signatures", "/evidence/quarantine",
                  "/evidence/capa", "/evidence/qualifications", "/evidence/export", *OLD):
         status, raw, _ = client.get(page, key=False)
         assert status == 200 and b'<script type="module" src="/static/app.js">' in raw, page
     for page in ("/evidence/nothing", "/evidence/trail/x", "/setup", "/projects/x", "/projects/0/x", "/records/nothing",
-                 "/records/trail/x", "/records/deviations/..", "/records/deviations/DEV-1/x"):
+                 "/records/trail/x", "/records/deviations/..", "/records/deviations/DEV-1/x", "/log/nothing", "/log/sessions",
+                 "/log/trail/x", "/log/deviations/..", "/sessions/x"):
         assert client.get(page, key=False)[0] == 404, page
 
 
 def test_the_page_sends_every_old_view_to_its_new_place():
     app = (STATIC / "app.js").read_text()
     moved = app[app.index("const MOVED = {"):app.index("};", app.index("const MOVED = {"))]
-    for old in (*OLD, "/evidence", "/evidence/trail", "/evidence/quarantine", "/evidence/capa", "/evidence/export", "/changes"):
-        assert re.search(rf'"{old}": "/(settings|records|records/\w+|projects)"', moved), old
+    for old in (*OLD, "/evidence", "/evidence/trail", "/evidence/quarantine", "/evidence/capa", "/evidence/export", "/changes",
+                "/records", "/records/sessions", "/activity"):
+        assert re.search(rf'"{old}": "/(settings|log|log/\w+|projects|sessions)"', moved), old
+    assert 'location.pathname.startsWith("/records/") ? `/log/${location.pathname.slice("/records/".length)}`' in app     # 0.3's Records › part
     assert 'history.replaceState(null, "", moved + location.search + location.hash)' in app
 
 

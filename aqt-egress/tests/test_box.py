@@ -500,7 +500,7 @@ from pathlib import Path
 
 paths = json.loads(Path("boundary.json").read_text())
 session = Path(paths["activity"]) / os.environ["AQT_SESSION_ID"]
-private = [session / name for name in ("events.jsonl", "session.json", "trace.raw")]
+private = [session / name for name in ("events.jsonl", "session.json", "trace.raw", "trace.pipe")]
 private.append(Path(paths["trail_socket"]))
 for path in private:
     for flags in (os.O_RDONLY, os.O_WRONLY | os.O_APPEND):
@@ -654,6 +654,7 @@ for i in $(seq 200); do /bin/true; done
               and activity.SessionLog(activity.folder() / session).metadata()["state"] != "running")
         launcher.wait(timeout=5)
         result = core.handle("GET", base, {}).body
+        assert not any((activity.folder() / session / name).exists() for name in ("trace.raw", "trace.pipe"))
         assert result["state"] == ("lost" if finish in ("tracer", "launcher") else "ended")
         assert result["ended"] is not None
         assert result["end_reason"] == {"normal": "harness_exited", "stop": "stopped", "tracer": "tracer_lost",
@@ -690,6 +691,152 @@ for i in $(seq 200); do /bin/true; done
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=5)
+
+
+def test_activity_linux_reads(env, monkeypatch, trail):
+    ui_src = Path(__file__).resolve().parents[2] / "aqt-ui" / "src"
+    monkeypatch.syspath_prepend(str(ui_src))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(ui_src), os.environ.get("PYTHONPATH")))))
+    monkeypatch.delenv("AQT_ACTIVITY_READS", raising=False)
+    from aqt_ui.activity import SessionLog, folder
+    from aqt_ui.activity_grants import set_grant
+    from aqt_ui.activity_wrappers import set_observe, wrapper_dir
+
+    require_activity_box()
+    missing = [tool for tool in ("node", "npm", "rg") if not shutil.which(tool)]
+    if missing and os.environ.get("GITHUB_ACTIONS") != "true":
+        pytest.skip(f"the read probe needs {', '.join(missing)}")
+    assert not missing
+
+    project = env / "project"
+    files = project / "files"
+    for sub in ("sub", "names", ".git"):
+        (files / sub).mkdir(parents=True)
+    special_names = ['angle<>.txt', 'quote".txt', 'new\nline.txt', 'tab\tkey.txt', 'é.txt',
+                     ' = -1 ENOENT (x).txt', r'back\slash.txt']
+    names = ["sub/a.txt", "sub/link-target.txt", "sub/dirfd.txt", "sub/reopen.txt", "sub/readwrite.txt", ".env",
+             "fork.txt", "openat2.txt", "only-path.txt", "stat-only.txt", "node.txt", "thread-exec.txt",
+             ".git/object", ".git/config", *(f"names/{name}" for name in special_names)]
+    for name in names:
+        (files / name).write_text("x: synthetic test data\n")
+    (files / "link.txt").symlink_to("sub/link-target.txt")
+    for group in range(40):
+        scan = files / "scan" / str(group)
+        scan.mkdir(parents=True)
+        for i in range(1000):
+            (scan / f"{i}.txt").write_text("scan pattern\n")
+
+    allowed = env / "allowed"
+    allowed.mkdir()
+    granted_file = allowed / "shared.txt"
+    granted_file.write_text("x\n")
+    set_grant(project, str(allowed), "read")
+    home = Path.home()
+    hidden = home / ".ssh" / "id_ed25519"
+    hidden.parent.mkdir()
+    hidden.write_text("synthetic test data\n")
+    harness_state = home / ".claude" / "state.txt"
+    harness_state.parent.mkdir()
+    harness_state.write_text("synthetic test data\n")
+    harness = home / ".local" / "bin" / "claude"
+    harness.parent.mkdir(parents=True)
+    shutil.copyfile(Path(__file__).with_name("fixtures") / "activity_reads_probe.py", harness)
+    harness.chmod(0o700)
+
+    set_observe({"on": True})
+    run = subprocess.run([str(wrapper_dir() / "claude"), str(granted_file)], cwd=project, stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, timeout=180)
+    assert run.returncode == 0, run.stderr or run.stdout
+    assert "read probe finished" in run.stdout
+    [directory] = (path for path in folder().iterdir() if (path / "session.json").exists())
+    log = SessionLog(directory)
+    header = log.metadata()
+    assert header["coverage"]["reads"] == "all" and header["end_reason"] == "harness_exited", header
+    assert header["own_mounts"] is None
+    assert header["harness_version"] == "1.0.0"
+    rows = list(log.read()[0].values())
+    programs = [row for row in rows if row["source"] == "program"]
+    assert sum(row["exe"] == "/bin/true" for row in programs) == 200
+    assert {"node", "npm", "rg"} <= {Path(row["exe"]).name for row in programs}
+    [main] = [row for row in programs if row.get("harness")]
+    read_rows = [row for row in rows if row["source"] == "reads"]
+    assert log.page({"source": "reads", "limit": 2})["events"] == read_rows[:2]
+    opened = {row["path"]: row for row in read_rows if row["what"] == "opened"}
+    assert len(opened) == sum(row["what"] == "opened" for row in read_rows)
+    for name in set(names) - {"node.txt", "thread-exec.txt", "only-path.txt", "stat-only.txt", ".git/object"}:
+        row = opened[str(files / name)]
+        assert row["resolved"] and row["program"] == main["seq"] and row["pid"] == main["pid"], row
+    assert not {str(files / name) for name in ("link.txt", "sub", "sub/new.txt", "only-path.txt", "stat-only.txt",
+                                               ".git/object")}.intersection(opened)
+    assert opened[str(files / ".env")]["sensitive"]
+    assert opened[str(files / ".git/config")]["runs_later"]
+    assert opened[str(granted_file)]["place"] == "allowed_folder"
+    assert Path(opened[str(harness_state)]["exe"]).name == "cat"
+    assert Path(opened[str(files / "thread-exec.txt")]["exe"]).name == "cat"
+    assert Path(opened[str(files / "node.txt")]["exe"]).name == "node"
+    [attempt] = [row for row in read_rows if row["what"] == "refused" and row["path"] == str(hidden)]
+    assert attempt["program"] == main["seq"] and str(hidden) not in opened
+    summary = [row for row in read_rows if row["what"] == "summary"]
+    [scan] = [row for row in summary if row["place"] == "project" and Path(row["exe"]).name == "rg"]
+    assert scan["count"] == 40_000 and "paths" not in scan
+    assert sum(path.startswith(str(files / "scan") + "/") for path in opened) == 40_000
+    assert any(row["place"] == "project" and row.get("program") == main["seq"] and row["directories"] >= 1
+               for row in summary)
+    [grant_summary] = [row for row in summary if row["place"] == "allowed_folder"]
+    assert grant_summary["count"] == 1 and grant_summary["paths"] == [str(granted_file)]
+    assert any(row["place"] == "system" and "program" not in row for row in summary)
+    assert not any(path.startswith("/usr/") for path in opened)
+    assert "synthetic test data" not in log.events.read_text()
+
+
+def test_activity_linux_own_mounts(env, monkeypatch):
+    import select
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "aqt-ui" / "src"))
+    from aqt_ui.activity import COVERAGE, SessionLog
+    from aqt_ui.activity_box import TracedBox, check_tools
+    from aqt_ui.activity_events import Programs, stamp
+    from aqt_ui.activity_reads import Reads
+    from aqt_ui.activity_grants import SYSTEM_LINKS
+
+    require_activity_box()
+    log = SessionLog(env)
+    session = {"coverage": {**COVERAGE, "reads": "all"}, "observed": "full", "grants": []}
+    log.save(session)
+    args = ["--unshare-user", "--unshare-pid", "--die-with-parent", "--clearenv", "--dev", "/dev", "--proc", "/proc",
+            "--ro-bind", "/usr", "/usr", "--tmpfs", "/tmp", "--chdir", "/tmp", "--setenv", "PATH", "/usr/bin:/bin"]
+    for name in SYSTEM_LINKS:
+        link = Path(name)
+        if link.is_symlink():
+            args += ["--symlink", os.readlink(link), name]
+        elif link.is_dir():
+            args += ["--ro-bind", name, name]
+    # This fixture permits a nested mount namespace. Both bind targets are private scratch folders.
+    command = ["/usr/bin/unshare", "-Urm", "/bin/sh", "-c",
+               "mkdir source target && mount --bind source target && mountpoint -q target"]
+    reads = Reads(log, session, str(Path.home()))
+    programs = Programs("/tmp", log.emit, log.update, reads=reads)
+    with log.claim() as claimed, tempfile.TemporaryFile() as diagnostic:
+        assert claimed
+        box = TracedBox(log, SimpleNamespace(stopped_at=None), args, command, *check_tools(), programs, stderr=diagnostic)
+        try:
+            box.release()
+            deadline = time.monotonic() + 15
+            while box.process.poll() is None and time.monotonic() < deadline:
+                if select.select([box.trace.fd], [], [], 0.1)[0]:
+                    box.trace.drain()
+            assert box.trace.finish()
+            assert programs.finish(stamp())
+            diagnostic.seek(0)
+            assert box.process.returncode == 0, diagnostic.read().decode("utf-8", "replace")
+        finally:
+            box.close()
+    header = log.metadata()
+    assert header["observed"] == "partial" and header["coverage"]["reads"] == "sampled"
+    assert header["own_mounts"]["syscall"] in ("mount", "move_mount")
+    mounts = [row for row in log.read()[0].values() if row.get("what") == "own-mount"]
+    assert any(row["syscall"] in ("mount", "move_mount") and Path(row["exe"]).name == "mount" for row in mounts)
 
 
 def test_activity_a2_real_core(env, monkeypatch, trail):
