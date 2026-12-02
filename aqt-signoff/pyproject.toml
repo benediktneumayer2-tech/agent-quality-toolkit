@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aqt-signoff"
-version = "0.3.0"
+version = "0.3.1"
 description = "Signatures with a stated meaning, bound to exact content, and approved agent actions that run once (Agent Quality Toolkit)"
 readme = "README.md"
 requires-python = ">=3.11"
