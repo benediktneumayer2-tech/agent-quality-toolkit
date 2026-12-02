@@ -123,6 +123,10 @@
 - Overview cases carry `lane` and `state`. Writer and spool cases escalate after sustained interruptions.
 - Stdio `queue` events include the current cases and their states, plus a `--lang en|de` option for titles.
 
+## 0.3.1 — 2026-12-01
+
+- Version bump only, to match the other AQT packages.
+
 ## 0.3.0 — 2026-11-14
 
 - Packaging: released at 0.3.0, the version of every AQT package; the other AQT packages it needs are required at `>=0.3,<0.4`.

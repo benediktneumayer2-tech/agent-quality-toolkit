@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aqt-change"
-version = "0.3.0"
+version = "0.3.1"
 description = "Change control for AI coding agent work: hash-bound plans, tool-captured verification receipts, reviews and a release gate (Agent Quality Toolkit)"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aqt-egress"
-version = "0.3.0"
+version = "0.3.1"
 description = "Outbound checkpoint for AI coding agents: every request leaves a sandbox through one proxy and is recorded with the process that sent it (Agent Quality Toolkit)"
 readme = "README.md"
 requires-python = ">=3.12"
