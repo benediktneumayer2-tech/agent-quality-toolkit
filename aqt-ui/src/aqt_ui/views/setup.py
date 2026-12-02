@@ -19,13 +19,14 @@ import shutil
 import subprocess
 import sys
 import unicodedata
+from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 from typing import Callable
 
 from aqt_evidence import Text, state_dir
 
-from ..config import replace_text
+from ..config import CONFIG_LOCK, UiConfig, load_config, remove_project, replace_text, set_project_checks
 from . import Stale, UsageProblem, coded_fields, message, require
 
 # The machine steps the page may apply (aqt setup's steps without the personal one, enrolling a signer).
@@ -265,7 +266,7 @@ def enrol(*, name: str, role: str, signer: str, passphrase: str, human_check: Ca
 
 
 # -- projects ----------------------------------------------------------------------------------------------
-def _project_ctx(path: str, say=_quiet):
+def _project_ctx(path: str, say=_quiet, *, config_path: Path | None = None):
     _checks, project = _cli()
     if not str(path or "").strip():
         raise UsageProblem("choose a folder")
@@ -276,7 +277,7 @@ def _project_ctx(path: str, say=_quiet):
         root, git = project.resolve_root(candidate)
     except (OSError, ValueError) as error:
         raise UsageProblem(str(error)) from error
-    return project.ProjectContext(root=root, git=git, say=say, yes=True)
+    return project.ProjectContext(root=root, git=git, say=say, yes=True, ui_config=config_path)
 
 
 def _shown(project, ctx, path: Path) -> str:
@@ -294,11 +295,11 @@ def _preview_text(project, ctx, check_id: str, result) -> tuple[str | None, str]
         return _shown(project, ctx, project.settings_target(ctx)), "\n".join(data.get("missing", []))
     if check_id == "instructions":
         files = [name for name, state in (data.get("files") or {}).items() if state != "current"]
-        return " + ".join(files) or "CLAUDE.md", project.instructions_block()
+        return " + ".join(files) or "CLAUDE.md", project.instructions_block(change_checks=ctx.change_checks)
     if check_id == "change.settings":
         return ".aqt/change.toml", project.change_settings_text(project.service_key_id())
     if check_id == "ui.project":
-        return _shown(project, ctx, project.ui_config_path()), f"[changes] projects += \"{project._project_entry(ctx.root)}\""
+        return _shown(project, ctx, ctx.ui_config or project.ui_config_path()), f"[changes] projects += \"{project._project_entry(ctx.root)}\""
     if check_id == "git.hook":
         try:
             hook = _shown(project, ctx, project._commit_msg_hook(ctx))
@@ -314,14 +315,15 @@ def _exists(project, ctx, check_id: str) -> bool:
     if check_id == "instructions":
         return any(path.exists() for path in project.instruction_files(ctx))
     if check_id == "ui.project":
-        return project.ui_config_path().exists()
+        return (ctx.ui_config or project.ui_config_path()).exists()
     return False
 
 
-def _project_rows(checks, project, ctx) -> list[dict]:
+def _project_rows(checks, project, ctx, *, preview: bool = False) -> list[dict]:
     rows = []
     for check in project.PROJECT_CHECKS:
-        result = checks.run_check(ctx, check)
+        candidate = replace(ctx, change_checks=True) if preview and check.id == "change.settings" else ctx
+        result = checks.run_check(candidate, check)
         row = _project_row(checks, check, result)
         if check.id in PROJECT_ITEMS:
             row["file"], row["preview"] = _preview_text(project, ctx, check.id, result)
@@ -374,18 +376,28 @@ def project_git_init(path, connected) -> dict:
         return {"ok": False, "message": explanation, **coded_fields("message", explanation), "details": detail}
 
 
-def project_preview(path: str) -> dict:
+def _listed(config: UiConfig, root: Path) -> bool:
+    return any(p.resolve() == root for p in config.projects)
+
+
+def _project_config(path: Path) -> UiConfig:
+    return load_config(path) if path.exists() else UiConfig()
+
+
+def project_preview(path: str, config_path: Path) -> dict:
     """What ``aqt project init DIR`` would write, item by item, without writing anything."""
     checks, project = _cli()
-    ctx = _project_ctx(path)
-    rows = _project_rows(checks, project, ctx)
+    ctx = _project_ctx(path, config_path=config_path)
+    config = _project_config(config_path)
+    ctx.change_checks = _listed(config, ctx.root) and config.change_checks_on(ctx.root)
+    rows = _project_rows(checks, project, ctx, preview=True)
     return {"root": str(ctx.root), "git": ctx.git, "checks": rows,
             "items": [row for row in rows if row["id"] in PROJECT_ITEMS],
             "backup_dir": project.show(ctx, project.backup_dir(ctx.root)),
             "connected": any(row["id"] == "ui.project" and row["result"] == checks.OK for row in rows)}
 
 
-def project_connect(path: str, items) -> dict:
+def project_connect(path: str, items, *, change_checks: bool, config_path: Path) -> dict:
     """Apply the chosen items of ``aqt project init`` in its order (each changed file is backed up first, nothing
     is committed), then check the project again."""
     checks, project = _cli()
@@ -393,7 +405,17 @@ def project_connect(path: str, items) -> dict:
     if not chosen:
         raise UsageProblem("choose at least one item")
     said: list[str] = []
-    ctx = _project_ctx(path, say=said.append)
+    ctx = _project_ctx(path, say=said.append, config_path=config_path)
+    config = _project_config(config_path)
+    connected = _listed(config, ctx.root)
+    already_on = connected and config.change_checks_on(ctx.root)
+    if change_checks and not already_on and not ctx.git:
+        raise Stale("Set up a Git repository in the folder before turning on change checks.")
+    ctx.change_checks = already_on or change_checks
+    if change_checks:
+        chosen.add("change.settings")
+    elif not already_on:
+        chosen.discard("change.settings")
     # Hooks call the AppImage's launcher by its full path, so agents need no PATH entry: install it before the
     # hooks are written. When that fails, they call aqt from PATH and the command check names the problem.
     if checks.appimage_path() and checks.bundled_hook_launcher() is None:
@@ -411,28 +433,107 @@ def project_connect(path: str, items) -> dict:
         error = _apply(checks, ctx, check, step)
         if error:
             errors[check.id] = error
+    if connected and not already_on and ctx.change_checks and not errors:
+        set_change_checks(str(ctx.root), True, config_path=config_path)
     rows = _project_rows(checks, project, ctx)
     done = [row["id"] for row in rows if row["id"] in chosen and row["result"] == checks.OK and row["id"] not in errors]
-    return {"ok": not errors, "root": str(ctx.root), "errors": errors, "said": said, "checks": rows, "done": done,
+    return {"ok": not errors, "root": str(ctx.root), "change_checks": ctx.change_checks,
+            "errors": errors, "said": said, "checks": rows, "done": done,
             "backups": sum(1 for line in said if "(backup:" in line),
             "backup_dir": project.show(ctx, project.backup_dir(ctx.root))}
 
 
-def projects(paths) -> dict:
+def projects(config: UiConfig) -> dict:
     """``aqt project status`` of every project listed in ui.toml."""
     checks, project = _cli()
     out = []
-    for index, path in enumerate(paths):
-        entry = {"index": index, "root": str(path)}
+    for index, path in enumerate(config.projects):
+        on = config.change_checks_on(path)
+        entry = {"index": index, "root": str(path), "change_checks": on}
         if not Path(path).is_dir():
             out.append({**entry, "missing": True, "verdict": checks.FAIL, "checks": []})
             continue
         try:
-            ctx = _project_ctx(str(Path(path).expanduser().resolve()))
+            ctx = _project_ctx(str(path.resolve()), config_path=config.path)
         except UsageProblem as error:
             out.append({**entry, "missing": True, "verdict": checks.FAIL, "checks": [], "error": str(error)})
             continue
+        ctx.change_checks = on
         rows = [_project_row(checks, check, checks.run_check(ctx, check)) for check in project.PROJECT_CHECKS]
         out.append({**entry, "root": str(ctx.root), "git": ctx.git, "checks": rows,
                     "verdict": checks.verdict([checks.Result(row["result"], "") for row in rows])})
-    return {"projects": out, "config": str(project.ui_config_path()), "can_disconnect": True}
+    return {"projects": out, "config": str(config.path or project.ui_config_path()), "can_disconnect": True}
+
+
+def _connected_context(path, config_path: Path):
+    config = _project_config(config_path)
+    try:
+        root = Path(path).expanduser().resolve() if isinstance(path, str) and path else None
+        ctx = _project_ctx(path, config_path=config_path) if root and _listed(config, root) else None
+    except (OSError, ValueError, RuntimeError, UsageProblem):
+        ctx = None
+    if ctx is None or ctx.root != root:
+        raise Stale("The connected folder changed or is no longer available. Open Projects again.")
+    return config, ctx
+
+
+def _reason(reason) -> str:
+    if not isinstance(reason, str) or not reason.strip():
+        raise UsageProblem("A reason is required.")
+    return reason.strip()
+
+
+def set_change_checks(path, on: bool, *, config_path: Path, reason=None, passphrase: str | None = None) -> dict:
+    import tomlkit
+    from .settings import authenticate, desk_actor, record_change
+    _, project = _cli()
+    with CONFIG_LOCK:
+        config, ctx = _connected_context(path, config_path)
+        before = config.change_checks_on(ctx.root)
+        if not on:
+            reason = _reason(reason)
+            auth = authenticate("turn off change checks", passphrase)
+            if not auth["ok"]:
+                return auth
+            who = auth["actor"]
+        else:
+            reason = "switched change checks on in AQT"
+            who = desk_actor()
+        if before == on:
+            return {"ok": True, "on": on}
+        doc = tomlkit.parse(config_path.read_text(encoding="utf-8"))
+        set_project_checks(doc, ctx.root, on)
+        try:
+            if on:
+                project.enable_change_checks(ctx)
+            else:
+                project.apply_project_edits(ctx, project.uninstall_project_edits(ctx, change_only=True))
+            replace_text(config_path.resolve(), doc.as_string())
+        except (OSError, ValueError, project.SettingsError) as error:
+            raise UsageProblem(str(error)) from error
+        action = "on" if on else "off"
+        stored = record_change(f"ui.change_checks.{action}", action, who, ctx.root, reason=reason,
+                               before={"change_checks": before}, after={"change_checks": on}, project=True)
+        return {"ok": True, "on": on, **stored}
+
+
+def project_remove(path, *, config_path: Path, reason, passphrase: str | None = None) -> dict:
+    from .settings import authenticate, record_change
+    _, project = _cli()
+    with CONFIG_LOCK:
+        config, ctx = _connected_context(path, config_path)
+        reason = _reason(reason)
+        auth = authenticate("remove AQT from this folder", passphrase)
+        if not auth["ok"]:
+            return auth
+        try:
+            edits = project.uninstall_project_edits(ctx)
+            project.apply_project_edits(ctx, edits)
+            unlisted = bool(remove_project(config_path, ctx.root))
+        except (OSError, ValueError, project.SettingsError) as error:
+            raise UsageProblem(str(error)) from error
+        stored = record_change("ui.project.removed", "remove", auth["actor"], ctx.root, reason=reason,
+                               before={"listed": True, "change_checks": config.change_checks_on(ctx.root)},
+                               after={"listed": False}, data={"files": [project.show(ctx, file) for file, _ in edits]},
+                               project=True)
+        return {"ok": True, "root": str(ctx.root), "unlisted": unlisted, **stored}

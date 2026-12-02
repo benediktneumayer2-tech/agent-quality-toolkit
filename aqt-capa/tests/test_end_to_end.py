@@ -178,12 +178,12 @@ def test_rebuild_when_index_missing_keeps_ids(env):
                                category="tool")["data"]["dev_id"] == "DEV-0002"
 
 
-def test_self_approval_refused_by_default(env):
-    capa = env.capa()
+def test_self_approval_can_be_disabled(env):
+    capa = env.capa(allow_self_approval=False)
     dev = capa.new_deviation(title="t", description=None, severity="minor", category="tool")["data"]["dev_id"]
     aid = capa.plan(dev, kind="corrective", target="AGENTS.md", description="d")["data"]["action_id"]
     (env.root / "AGENTS.md").write_text("x\n")
     capa.implement(aid)
     with pytest.raises(Blocked, match="another person"):
         capa.approve(aid, reason="mine")
-    assert env.capa(allow_self_approval=True).approve(aid, reason="solo project")["action"] == "approved"
+    assert env.capa().approve(aid, reason="solo project")["action"] == "approved"

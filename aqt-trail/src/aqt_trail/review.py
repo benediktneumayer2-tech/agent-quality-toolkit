@@ -177,11 +177,16 @@ def own_key_record(record: dict) -> bool:
     """A signer's enrolment, rotation or revocation of their own key (``data.signer`` is the actor). It is not
     activity for reviewer independence; approving someone else's enrolment, or importing enrolments, is."""
     data = _data(record)
-    return record.get("type") in OWN_KEY_TYPES and data.get("signer") == _aid(record) and "imported" not in data
+    if record.get("type") not in OWN_KEY_TYPES or data.get("signer") != _aid(record) or "imported" in data:
+        return False
+    block = data.get("signature")
+    statement = block.get("statement") if isinstance(block, dict) else None
+    enrolment = statement.get("enrolment") if isinstance(statement, dict) else None
+    return not isinstance(enrolment, dict) or enrolment.get("self_role_change") is not True
 
 
 def scope_actors(scope: list[dict], *, legacy: bool = False) -> list[str]:
-    """Identities that acted in ``scope`` (they may not review it): every non-service actor, except on
+    """Identities that acted in ``scope``: every non-service actor, except on
     records that are not activity (refusals, reviews, gaps, anchors) and on a signer's records about their own
     key (``own_key_record``). ``legacy``: the rule before that exception (reviews signed with it still verify)."""
     return sorted({_aid(r) for r in scope if _actor(r).get("kind") != "service" and r.get("type") not in NOT_ACTIVITY
@@ -447,6 +452,8 @@ BUILTIN_PARAMS = {**DEFAULTS["review"], "test_tsa": False}    # the code's defau
 def load_profile(spec: str | None, defaults: dict) -> dict:
     """The built-in ``default`` profile, or a TOML file with ``name``, ``queries`` and ``[params]``.
     ``defaults`` are the configured ``[review]`` values (plus ``test_tsa`` when test mode is on)."""
+    # This is a signing rule, separate from the worksheet's query parameters.
+    defaults = {k: v for k, v in defaults.items() if k != "require_independent_reviewer"}
     profile = {"name": "default", "queries": list(QUERIES), "params": dict(defaults)}
     if spec and spec != "default":
         path = Path(spec)
@@ -637,7 +644,8 @@ def check_worksheet(sheet: dict, records: list[dict], *, log_id: str | None = No
 def build_review(sheet: dict, records: list[dict], *, reviewer_id: str, signer: Signer, dispositions: dict,
                  notes: dict, reason: str, conclusion: str, registry: dict[str, SignerInfo],
                  name: str | None = None, role: str | None = None, tz: str = "UTC", log_id: str | None = None,
-                 keys: dict | None = None, expected_sha256: str | None = None) -> dict:
+                 keys: dict | None = None, expected_sha256: str | None = None,
+                 require_independent_reviewer: bool = False) -> dict:
     """The signed ``trail.review`` client record. Raises ``ReviewRefused`` or ``ValueError``.
 
     ``records`` must be the trail itself, not a copy that came with the worksheet: the worksheet is recomputed from
@@ -649,7 +657,7 @@ def build_review(sheet: dict, records: list[dict], *, reviewer_id: str, signer: 
         raise ReviewRefused("not_human", Text("trail.refused.not_human",
                                               "a review is signed by a human identity (human:<id>)"))
     fresh = check_worksheet(sheet, records, log_id=log_id, keys=keys, expected_sha256=expected_sha256)
-    if reviewer_id in fresh["actors_reviewed"]:
+    if require_independent_reviewer and reviewer_id in fresh["actors_reviewed"]:
         raise ReviewRefused("not_independent", Text("trail.refused.not_independent", "{reviewer} is an actor in the "
                                                     "reviewed scope", reviewer=reviewer_id))
     if registry:
@@ -699,6 +707,8 @@ def build_review(sheet: dict, records: list[dict], *, reviewer_id: str, signer: 
             "profile_differs": fresh["profile"]["differs_from_builtin"], "worksheet_sha256": worksheet_digest(sheet),
             "actors_reviewed": fresh["actors_reviewed"], "findings": findings, "conclusion": conclusion,
             "signer_registered": info is not None}
+    if not require_independent_reviewer:
+        data["independence_required"] = False
     review_subject = subject("trail-review", fresh["id"], sha256=content_hash(review_body(data)))
     signer_info = {"id": reviewer_id, "name": name or reviewer_id, "role": role or "reviewer"}
     statement = build_statement(record_type="trail.review", signer=signer_info, key=signer.key_id,

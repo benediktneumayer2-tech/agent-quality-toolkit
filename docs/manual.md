@@ -1,10 +1,10 @@
 # Agent Quality Toolkit: user manual
 
-Version 0.3.1 (preview), December 2026.
+Version 0.4.0 (preview), December 2026.
 
 This manual shows you how to install the Agent Quality Toolkit (AQT), set it up on one developer machine, and use its tools in the right order. It is written for developers and QA people. The desktop app needs no command line; the manual still shows the commands, because the app and the commands do the same and write to the same audit trail. You do not need to know anything about large language models, GMP/GDP or cryptography. Every term is explained when it first appears, and the [glossary](#7-glossary) at the end repeats the short definitions.
 
-> Agent Quality Toolkit supports quality-management practices; it is not a validated system and does not by itself make any process compliant with GMP, GDP, 21 CFR Part 11 or EU Annex 11.
+> AQT draws on GMP record-keeping and makes no compliance claim. The formal quality process is optional and starts off.
 
 How the tools work inside (record format, chaining, verification, module structure) is described in the [technical documentation](technical-documentation.md). Each package also has its own `README.md` and `docs/` folder with complete reference tables. This manual links to them where that helps.
 
@@ -61,13 +61,13 @@ The desktop app holds the whole toolkit as one program: the pages of aqt-ui (4.9
 | macOS 12 or later | `aqt-desktop_<version>_arm64.dmg` (Apple silicon), `aqt-desktop_<version>_x86_64.dmg` (Intel) | Drag *Agent Quality Toolkit* into *Applications* and open it. macOS refuses the first start: click *Done*, then *System Settings → Privacy & Security*, *Open Anyway* next to the message about the app, and confirm with your password or Touch ID. On macOS 14 and earlier: Control-click the app, *Open*, then *Open* again. Settings → *This app*: *Install 'aqt' command* links `aqt` and `aqt-toolkit` in `/usr/local/bin`, after macOS asks for an administrator's password. |
 | Windows 10 or 11 (x64) | `aqt-desktop_<version>_x64-setup.exe` | SmartScreen warns about an unknown publisher: click *More info*, then *Run anyway*. It installs for your user, without administrator rights, and puts `aqt` and `aqt-toolkit` on your `PATH`. |
 
-**First start.** Open the app yourself, from the applications menu, the Dock or the Start menu, not from an agent session: started by an agent, the app is read-only and says why. While there is no audit trail or no signer, it guides you through the setup: language, who you are, your passphrase, the audit trail and its writer, your first project. These are the checks and steps of `aqt setup` and `aqt project init` (chapter 3 and 3.9), so both ways give the same result.
+**First start.** Open AQT yourself from your applications menu. The app starts the recorder, asks for your name and signing passphrase, and helps you connect a folder. To start an observed session on any platform, use **Sessions** after setup. On Linux, observation needs `bubblewrap` and `strace`. On Ubuntu 24.04 and later, AQT asks for administrator approval once to set up its bubblewrap helper. Follow the [quick start](../README.md#quick-start).
 
-**Every day.** The window opens on *Needs you*, the cases waiting for a person. *Changes*, *Projects*, *Evidence* and *Settings* hold the rest; *Settings* also runs `aqt status`, with a fix per problem. The tray icon (on macOS the menu bar) shows the number of open cases, each new case brings a system notification, and a click on it opens the case. Closing the window keeps the app running there; Settings → *This app* can start it in the background at login. Every decision asks for your passphrase on the signing sheet.
+**Every day.** The app opens on **Overview**, with decisions under **Needs you now**. **Sessions** opens live and past observations, **Log** opens the trail and decisions, and **More** opens Projects, Settings and Help. The tray or menu bar counts cases that need attention and opens new ones from their notifications. **More → Settings → Optional parts → Quality process** enables deviations, corrective actions, qualification and periodic signed log reviews.
 
 **Another machine.** When the agents work on a server, the app on your laptop can show the server's AQT: Settings → *This app* → *Machines*, add the server's SSH destination (`user@host`, or a `Host` from `~/.ssh/config`), then *Test connection*. The app runs `ssh <destination> aqt core --stdio` with your own SSH keys and agent: no tunnel, no web server, no open port. The server needs only the `aqt` command, from a clone (1.2 to 1.4). Decisions there are signed with the signing key on the server; your passphrase travels there through the SSH connection.
 
-**Systems.** Linux and macOS have every function. On Windows, the advisor sandbox of aqt-sensei (4.4) and the aqt-egress box (4.10) are not available; `aqt status` says so instead of failing.
+**Systems.** Observation coverage and testing vary by platform. The Windows app groups session processes in a Job Object. The standalone Sensei sandbox and Egress box need Linux or macOS. [Coverage by platform](../README.md#what-aqt-observes-on-each-platform).
 
 **Without the app.** `aqt ui` (4.9) serves the same pages as a local web page in your browser, for a machine where the app does not run.
 
@@ -101,10 +101,10 @@ On Debian or Ubuntu, the optional tools come with `sudo apt install bubblewrap t
 
 ### 1.2 Get the code
 
-PyPI packages are planned; until then, install from a clone of the release. Each release is a tag of the repository, `v` followed by the version. Clone this one, 0.3.1:
+PyPI packages are planned; until then, install from a clone of the release. Each release is a tag of the repository, `v` followed by the version. Clone this one, 0.4.0:
 
 ```bash
-git clone --branch v0.3.1 https://github.com/benediktneumayer2-tech/agent-quality-toolkit.git ~/agent-quality-toolkit
+git clone --branch v0.4.0 https://github.com/benediktneumayer2-tech/agent-quality-toolkit.git ~/agent-quality-toolkit
 cd ~/agent-quality-toolkit
 ```
 
@@ -197,7 +197,7 @@ A new release is a new tag. Switch the clone to it, then run the install command
 ```bash
 cd ~/agent-quality-toolkit
 git fetch --tags
-git checkout v0.3.1                # the version you want, for example; git tag lists them
+git checkout v0.4.0                # the version you want, for example; git tag lists them
 uv pip install --python .venv/bin/python -e "aqt-spec[schema]" -e aqt-trail -e aqt-signoff \
     -e aqt-change -e aqt-sensei -e aqt-quarantine -e aqt-validate -e aqt-capa -e aqt-ui -e aqt-cli
 ```
@@ -319,7 +319,7 @@ Before you start, write down:
 
 - **Your ID**, for example `human:alice`. IDs are never reused. Use lower-case letters, digits, `.`, `_` and `-`.
 - **Your role**, for example `quality-manager` or `developer`. It is printed on every signature.
-- **A second person**, if possible. Some controls need someone who did not take part. An audit-trail review is refused when the reviewer acted in the reviewed period, and a corrective action cannot be approved by the person who implemented it (unless you allow it, see 4.6). A solo developer can still use every tool; chapter 5.4 explains the limits.
+- **A second person**, if your policies require one. One person can complete the workflow with the default signing and review policies (5.4).
 
 ### 3.2 Start the trail writer
 
@@ -452,7 +452,7 @@ roles = ["quality-manager"]   # only the quality function releases
 
 [policy.approved]
 min_signatures = 2            # two-person rule: needs two enrolled people,
-distinct_from_author = true   # or plan and CAPA approvals can never be met
+distinct_from_author = true   # require action approval by a different person
 ```
 
 Create `~/.config/aqt/trail.toml` for the review settings (all values optional; see `aqt-trail/examples/trail.toml`):
@@ -544,7 +544,7 @@ cd ~/code/my-project
 aqt project init
 ```
 
-It lists the steps, then asks before each one. A real first run in a new repository, with all tools installed:
+New folders start with **Change checks** off. Use `aqt project init --change-checks` or enable **Change checks** on the app's project page for plan approval, checks and release signing. The example below shows the steps with change checks enabled and all tools installed.
 
 ```text
 aqt project init: 5 step(s) to do
@@ -569,7 +569,7 @@ What it does, for the tools that are installed:
 | aqt-ui project list | Adds the repository to `[changes] projects` in `~/.config/aqt/ui.toml` (4.9). |
 | Git commit-msg hook | `aqt-change hooks install-git`, only when the repository has no commit-msg hook. |
 
-Before it changes an existing file, it copies it to `~/.local/state/aqt/backups/project-init/` (2.5). It never commits.
+Before it changes an existing file, it copies it to `~/.local/state/aqt/backups/project-init/` (2.5). It never commits. The app's **Remove AQT from this folder…** and `aqt project remove` remove the integrations and keep recorded evidence.
 
 **Commit the files.** Until you do, the line `committed` warns and prints the command, as above. Commit them before an agent begins a plan: a commit of `.aqt/change.toml` during a plan changes the project settings and gives MANUAL_VERIFY_REQUIRED (4.2).
 
@@ -1155,7 +1155,7 @@ Key terms:
 
    `--accept-deviation` approves a result that is not `meets`; the reason must justify it.
 
-   In the app, a test run waits on the subject's case (and under Records › Qualifications) when its folder is in AQT's runs folder, which is where `detector run` and `reviewer run` write it without `--out`. The case shows the run, the protocol and whether it is the one locked for the subject now, the conclusion with each criterion's limit beside the measured value, the thresholds, and the report under "Read the report". *Approve this run* and *Reject this run* record what `qualify` records; the decision is bound to the report shown. A run that is not `meets` can only be rejected there, and a run whose protocol is not the one locked for its subject now is not decided at all (`qualify` refuses it too).
+   In the app (with the quality process switched on under Settings › Optional parts), a test run waits on the subject's case (and under Log › Qualifications) when its folder is in AQT's runs folder, which is where `detector run` and `reviewer run` write it without `--out`. The case shows the run, the protocol and whether it is the one locked for the subject now, the conclusion with each criterion's limit beside the measured value, the thresholds, and the report under "Read the report". *Approve this run* and *Reject this run* record what `qualify` records; the decision is bound to the report shown. A run that is not `meets` can only be rejected there, and a run whose protocol is not the one locked for its subject now is not decided at all (`qualify` refuses it too).
 
 7. Wire the thresholds into aqt-quarantine. Copy the file to a stable place and name it in `~/.config/aqt/quarantine.toml`:
 
@@ -1231,7 +1231,7 @@ repos = ["~/code/app"]          # git repositories scanned for reverted commits
 # agent_commit_patterns = ["Co-Authored-By: .*(Claude|Codex)"]   # count only reverts of agent commits
 
 [approval]
-allow_self_approval = false     # true lets the implementer approve the action (solo projects)
+allow_self_approval = true      # the default allows the implementer to approve the action
 ```
 
 Without `[identity]`, decisions are recorded as `human:local`. The records to scan are read from the trail log, the default sink file and the spool; you only need `[evidence] paths` (or `AQT_EVIDENCE`) for other places.
@@ -1268,7 +1268,7 @@ Without `[identity]`, decisions are recorded as `human:local`. The records to sc
        --root-cause "Agent instructions do not forbid deciding quarantine cases" --root-category instructions
    ```
 
-   An agent may prepare a draft with `--draft`; the recorded investigation is yours. In the app the same investigation is recorded under Records › Deviations › the deviation (or from the "Investigation overdue" case): the fields are these flags, empty at first, and the pad unlocks your key as for the other CAPA decisions. "Copy for the agent" asks the agent for the texts in plain text, not for a command.
+   An agent may prepare a draft with `--draft`; the recorded investigation is yours. In the app (with the quality process switched on) the same investigation is recorded under Log › Deviations › the deviation (or from the "Investigation overdue" case): the fields are these flags, empty at first, and the pad unlocks your key as for the other CAPA decisions. "Copy for the agent" asks the agent for the texts in plain text, not for a command.
 
 4. **[agent or you]** Plan one action on one control file, with the effectiveness window (how many later agent sessions and/or days without recurrence count as effective):
 
@@ -1393,7 +1393,7 @@ Exit 1 when an attribute fails. A failing *attributable* means that human decisi
 
 #### Audit-trail review
 
-A documented, risk-based review of the trail by a person who was not involved, with findings followed up.
+A person reviews a period of the trail, documents findings and signs the result. In the app, enable **Quality process** to use the periodic review. Set `[review].require_independent_reviewer = true` in `trail.toml` to require a reviewer who took no action in the period.
 
 1. **[agent or you]** Run the risk queries for a period. This writes a worksheet (`worksheet.json` and `worksheet.md`):
 
@@ -1403,7 +1403,7 @@ A documented, risk-based review of the trail by a person who was not involved, w
    # 4 finding(s) {'major': 1, 'minor': 1, 'info': 2}
    ```
 
-   `--profile aqt-trail/examples/review-profile.toml` selects queries and parameters. The worksheet lists the profile's parameters and flags those that differ from the built-in defaults; `review sign` shows them again before the passphrase prompt and signs them with the review. A profile named `default` may not change parameters. `--out DIR` writes the worksheet elsewhere; when the trail state is not writable (separate-user mode), it goes to `$XDG_STATE_HOME/aqt/trail-reviews`. The worksheet lists the **actors in scope** (they may not sign) and findings `F1`, `F2` and so on:
+   `--profile aqt-trail/examples/review-profile.toml` selects queries and parameters. The worksheet lists the profile's parameters and flags those that differ from the built-in defaults; `review sign` shows them again before the passphrase prompt and signs them with the review. A profile named `default` may not change parameters. `--out DIR` writes the worksheet elsewhere; when the trail state is not writable (separate-user mode), it goes to `$XDG_STATE_HOME/aqt/trail-reviews`. The worksheet lists the **actors in scope** (they may sign under the default policy) and findings `F1`, `F2` and so on:
 
    | Query | Flags |
    |---|---|
@@ -1420,7 +1420,7 @@ A documented, risk-based review of the trail by a person who was not involved, w
 
 2. Read `worksheet.md` and look into each finding.
 
-3. **[you]**, as a reviewer who is not in the "actors in scope" list, sign it. The example uses a third person, `human:rita`, enrolled as in 3.4. Every finding needs a disposition: `ok`, `explained` or `deviation`; the last two need a note.
+3. **[you]** Sign the review. The example uses a third person, `human:rita`, enrolled as in 3.4. Every finding needs a disposition: `ok`, `explained` or `deviation`; the last two need a note.
 
    ```bash
    aqt-trail review sign ~/.local/state/aqt/trail/reviews/rv_97880f18f80a/worksheet.json --reviewer human:rita \
@@ -1428,7 +1428,7 @@ A documented, risk-based review of the trail by a person who was not involved, w
        --reason "weekly audit-trail review" --conclusion "no unexplained findings"
    ```
 
-   Your key comes from `~/.config/aqt/keys/`, and the passphrase is asked. Before the prompt, `review sign` recomputes the worksheet from the trail and shows what will be signed: the worksheet file is only a working copy, which any program of your user could have edited. Signing is refused (and recorded) inside an agent session, without a terminal, when the reviewer acted in the period (`not_independent`), when the reviewer is not a `human:` ID, when the trail no longer has the worksheet's head (`stale_worksheet`), when the trail does not verify up to there (`trail_broken`), and when the worksheet differs from the trail (`worksheet_mismatch`; run `review run` again). With a signer registry, the reviewer must be registered (`unknown_signer`) and sign with their own key (`key_mismatch`), whose enrolment counts by the records in the trail (`unenrolled_key`; see 3.4). Your own enrolment, key rotation or revocation in the period does not count as acting in it; approving someone else's enrolment does. `aqt-trail verify` later reports a review that is unsigned, signed by someone other than its reviewer, or signed by a person who acted in its period, and counts a copied review once.
+   Your key comes from `~/.config/aqt/keys/`, and the passphrase is asked. Before the prompt, `review sign` recomputes the worksheet from the trail and shows what will be signed: the worksheet file is only a working copy, which any program of your user could have edited. Signing is refused (and recorded) inside an agent session, without a terminal, when the policy requires independence and the reviewer acted in the period (`not_independent`), when the reviewer is not a `human:` ID, when the trail no longer has the worksheet's head (`stale_worksheet`), when the trail does not verify up to there (`trail_broken`), and when the worksheet differs from the trail (`worksheet_mismatch`; run `review run` again). With a signer registry, the reviewer must be registered (`unknown_signer`) and sign with their own key (`key_mismatch`), whose enrolment counts by the records in the trail (`unenrolled_key`; see 3.4). Your own enrolment, key rotation or revocation in the period does not count as acting in it; approving someone else's enrolment does. `aqt-trail verify` later reports a review that is unsigned, signed by someone other than its reviewer, or signed by a person who acted in its period, and counts a copied review once.
 
 4. `aqt-trail review list` shows signed reviews. Findings marked `deviation` appear in the next `aqt-capa scan`.
 
@@ -1470,7 +1470,7 @@ See chapter 6 for a known 0.1 issue with two aqt-quarantine record types.
 
 ### 4.8 Combining the Claude Code hooks
 
-The hooks of aqt-trail (record everything), aqt-quarantine (scan web results) and aqt-change (no done without evidence) can run together. `aqt project init` (3.9) writes them combined into a repository's `.claude/settings.json`, keeping your own entries; hooks that are already in `~/.claude/settings.json` count, so it adds nothing twice. To do it by hand, for one repository or for all projects in `~/.claude/settings.json`, merge this combination of the three snippets, keeping any hooks you already have:
+The hooks of aqt-trail (record everything), aqt-quarantine (scan web results) and aqt-change (no done without evidence) can run together. `aqt project init --change-checks` (3.9) writes all three sets together into a repository's `.claude/settings.json`, keeping your own entries; hooks that are already in `~/.claude/settings.json` count, so it adds nothing twice. To do it by hand, for one repository or for all projects in `~/.claude/settings.json`, merge this combination of the three snippets, keeping any hooks you already have:
 
 ```json
 {
@@ -1515,22 +1515,13 @@ It comes with the install of section 1.3. Start it yourself in a terminal, not f
 ```bash
 aqt-ui
 # aqt-ui: decisions are on (each one asks for your passphrase)
-# aqt-ui 0.3.1 on http://127.0.0.1:41377/
+# aqt-ui 0.4.0 on http://127.0.0.1:41377/
 # login link (works once): http://127.0.0.1:41377/login?t=…
 ```
 
 The browser opens the login link through a private page that only you can read, so the link appears in no command line: a `0600` file in a `0700` folder `~/aqt-ui-login-*` in your home folder, where snap-packaged browsers (such as Ubuntu's default Firefox) can read it too. The page is deleted once a link was used and when the server stops. If your browser cannot open it (for example a Flatpak browser), use the printed link; after a crash, delete a leftover `~/aqt-ui-login-*` folder. A link works once, and each browser tab needs its own: press Enter in the terminal for a fresh link, which makes older unused links invalid. Every use of a link is printed in the terminal, so a login that was not yours shows up there. Ctrl+C stops the server and ends every session. The session cookie alone is not enough to use the page: each request also carries a session key that only the tab that logged in has.
 
-- **Needs you** is the home page: one line per case, most urgent first, with why it needs you and how long it has waited (held cases, prepared actions, plan versions to approve, gates that are not GO, finished changes to release, CAPA candidates, refused attempts, a review that is due, qualifications about to expire). An empty queue says "Everything in order".
-- **A case page** opens for each line: at the top what waits for whom (a red STOP when it waits for you), in the middle the evidence (the highlighted passages, failing receipts and reasons, the action and its hash, the candidate's evidence), at the bottom the decisions you may take, each with one sentence on what follows from it. After a decision the page shows the record and offers **Next case**. A case without a decision on the page shows the exact command or place to fix it. Keys: `j`/`k` move through the queue, `Enter` opens a case, `n` goes to the next one, `Escape` closes a dialog.
-- **A change page** follows one aqt-change plan: Plan → Checks → Review → Gate → Release, with the current STOP marked. When the gate is GO and the change is finished, **Sign released** signs its `change.finish` record with the meaning `released`, as 4.2 step 11 does in the terminal: the page evaluates the gate again first, and nothing is signed unless it is still GO and the record is the one shown. `[policy.released]` in `signoff.toml` applies (roles, distinct from the author). The page shows whether the change is released, verified as `aqt-signoff verify --require released` does.
-- **Health** answers "Is everything in order?": trail status and ALCOA++ per attribute, tool health and recent refusals. The tool views (Trail, Quarantine, Changes, Signatures, CAPA, Qualifications) stay available under "Records and tools".
-- Only RFC 3161 anchors that the writer wrote (TEST ONLY anchors only in test mode), and signed reviews whose signature is valid and not a copy, count as the last anchor and the last review. In test mode (`[anchor] test_tsa = true` in `trail.toml`) the top bar says TEST MODE and "Needs you" lists it; review parameters in `trail.toml` that differ from aqt-trail's built-in defaults are listed there too and in the review panel, before you sign. Any process of your user can edit `trail.toml`, so remove what you did not set. Refusals are shown with their code and in plain words, for example `enrolment_pending`: "The key waits for approval by an enrolled signer and does not count yet".
-- **Decisions in the page:** release a quarantine case (offered only once this browser session was shown the whole held content; long content comes in pages of 200,000 characters) or declare it a threat (the highlighted passages are enough, because a threat keeps the content withheld); trust a source until a date (this only lowers the band for later content from that domain and releases no case) or revoke that trust; approve the plan version a gate shows (for the repositories under `[changes] projects` in `~/.config/aqt/ui.toml`, which `aqt project init` fills in, 3.9); sign a finished change as released; approve or reject a prepared action; accept or dismiss a CAPA candidate, record a deviation's investigation, plan, record or cancel a corrective action, approve an implemented one (never your own) and close a deviation; sign the audit-trail review (a person who acted in the period cannot sign it; the page signs the worksheet it showed you, and in separate-user mode keeps worksheets in `$XDG_STATE_HOME/aqt/trail-reviews`). Each one shows who signs, with which meaning, over which content, and asks for your passphrase again. If the content changed since you opened it, nothing is signed. Each is recorded by the owning package, as the command line does it.
-- **Without a passphrase:** verify the trail, download a verification bundle for an auditor, verify signatures, follow deviations and qualifications. Signing a file or record, the rarer CAPA steps (opening or reclassifying a deviation by hand, extending a window), and writing or locking a validation protocol stay in the terminal; a deviation's investigation and its corrective action (plan, implementation, cancel, approval, close) and the decision on a qualification run are recorded in the app.
-- **Language:** a switch in the top bar shows English or German labels; the browser remembers the choice.
-- **Trail and record inspector:** the Trail view shows 100 records per page; the home page stays fast with tens of thousands of records. The inspector shows the claimed actor next to the observed process chain and its status (a human claim the writer could not confirm is marked "unconfirmed", as in the review), and each detached signature with its verification status, checked against the trail's enrolment records.
-- **Started by an agent, it is read-only.** A ribbon names the agent markers found, and decision requests are refused and recorded as `<tool>.refused`. A decision request sent by a program that runs under an agent (for example `curl` started by Claude Code) is refused the same way, even when you started the page yourself.
+**Overview** shows decisions, **Sessions** shows observations, and **Log** verifies and exports the audit trail. **More** opens Projects, Settings and Help. An agent-started window is read-only. The [aqt-ui navigation and decisions](../aqt-ui/README.md#what-the-page-shows) show where to find each action.
 
 The page listens on `127.0.0.1` only. Its security model and limits are in the [aqt-ui README](../aqt-ui/README.md).
 
@@ -1556,7 +1547,7 @@ cd ~/agent-quality-toolkit
 uv pip install --python .venv/bin/python -e "aqt-cli[egress]"
 ln -sf ~/agent-quality-toolkit/.venv/bin/aqt-egress ~/.local/bin/      # 1.4
 aqt egress status
-# aqt-egress 0.3.1: box ok (bubblewrap with user and network namespaces works)
+# aqt-egress 0.4.0: box ok (bubblewrap with user and network namespaces works)
 #   CA: not created yet (the first run creates it)
 #   last session: none
 ```
@@ -1748,10 +1739,12 @@ At the end of the day:
 
 ### 5.3 Weekly and periodic routine
 
+The signed review, deviation and qualification steps apply when you use the optional quality process.
+
 Weekly:
 
 1. `aqt-trail verify --pin-key … --heads …`.
-2. `aqt-trail review run --since <last review> --until <now>`; an independent person signs it (4.7).
+2. `aqt-trail review run --since <last review> --until <now>`. A person signs it under the review policy (4.7).
 3. `aqt-capa scan`, decide all candidates; `aqt-capa effectiveness`; `aqt-capa list --overdue`.
 4. `aqt-validate check --protocol … --thresholds …` (or daily from cron). Pass `--observed-fp K/N` when you know how many harmless pages were wrongly held.
 5. `aqt-trail alcoa --since <last week>`.
@@ -1767,13 +1760,16 @@ Monthly or quarterly:
 
 ### 5.4 One developer or a small team
 
-**One developer.** The separation that matters most, between you and the agent, works fully: the agent prepares and runs, you decide with your passphrase. Two controls need a second person:
+One person can use the full workflow with the defaults below. Teams can set their own signing and review policies.
 
-- **Audit-trail review.** You cannot sign a review of a period in which you decided things (`not_independent`). You can review periods in which only agents acted, for example from a change's first receipt to its finish (`aqt-trail review run --since <first receipt time> --until <finish time>`), and ask a colleague to review the rest from time to time.
-- **CAPA approval.** With `allow_self_approval = true` you approve your own actions. This is recorded and visible, and weaker than a second person.
-- **Your key.** You are the first signer. If you lose your key, the new one counts as a re-bootstrap, which `aqt-signoff signers check` and `aqt status` keep flagging (3.7): check once that the re-bootstrap and the revocation before it were yours. If a second person can enrol, enrol them in time; then another signer approves your new key, and no re-bootstrap is needed.
+| File and setting | Default |
+|---|---|
+| `trail.toml`, `[review].require_independent_reviewer` | `false` |
+| `capa.toml`, `[approval].allow_self_approval` | `true` |
+| `signoff.toml`, `[actions].distinct_from_author` | `false` |
+| `signoff.toml`, `[signoff].require_independent_role_change` | `false` |
 
-**A small team.** Each person enrols with their own ID and passphrase (3.4); the first person enrolled approves the others, and from then on any enrolled person can approve a newcomer or a role change. Use `[policy.released] roles = ["quality-manager"]` so that only the quality function releases, and a reviewer who did not act in the period for audit-trail reviews. Share `aqt-signoff signers export` with anyone who verifies on another machine.
+Use **More → Settings → You → Replace my key…** to approve a replacement with your current key. If you forget its passphrase, the app needs a new identity. To add another person, enrol them at the terminal with their own ID and passphrase (3.4). Share `aqt-signoff signers export` with anyone who verifies on another machine.
 
 ## 6. Troubleshooting and FAQ
 

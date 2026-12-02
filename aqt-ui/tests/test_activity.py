@@ -27,7 +27,7 @@ def test_strace_resumed_execs_context_and_exit():
     parser = Programs("/project", emit, lambda seq, **fields: rows[seq].update(fields), init_pid=3)
     example = [
         r'2 100.010 execve("/usr/bin/bwrap", ["bwrap", "aqt-activity-gate"], 0x1 /* 4 vars */) = 0',
-        r'7 100.020 execve("/bin/sh", ["/bin/sh", "-c", "...", "aqt-activity-gate"], 0x1) = 0',
+        r'7 100.020 execve("/bin/bash", ["/bin/bash", "-c", "...", "aqt-activity-gate"], 0x1) = 0',
         r'7 100.030 execve("/bin/bash", ["bash"], 0x1) = 0',
         r'7 100.040 chdir("docs") = 0',
         r'7 100.050 vfork( <unfinished ...>',
@@ -379,6 +379,29 @@ def test_tool_account_links_bash_and_edit_and_marks_missing_program(tmp_path, mo
     assert "tool_call" not in rows[unrelated]
     assert rows[1]["result"] == rows[2]["result"] == "ok"
     assert rows[3]["result"] == "error" and rows[3]["unmatched"]
+    assert "DO_NOT_COPY_THIS" not in log.events.read_text()
+
+
+def test_read_tool_row_records_path_and_completion(tmp_path):
+    from aqt_ui.activity_reports import ToolReports
+
+    log = SessionLog(tmp_path)
+    reports = ToolReports(log)
+    start = "2026-01-01T01:01:01.000+00:00"
+    end = "2026-01-01T01:01:03.000+00:00"
+    root = tmp_path.resolve()
+    call = {"tool_use_id": "read-one", "tool_name": "Read", "cwd": str(root)}
+    with log.claim():
+        reports.hook({**call, "hook_event_name": "PreToolUse", "tool_input": {"file_path": "notes.txt"}},
+                     received_at=start)
+        changed = log.emit("file", root=str(root), path="notes.txt", t="2026-01-01T01:01:02.000+00:00")
+        reports.hook({**call, "hook_event_name": "PostToolUse", "tool_response": {"content": "DO_NOT_COPY_THIS"}},
+                     received_at=end)
+        reports.link()
+    rows, _ = log.read()
+    assert rows[1]["path"] == str(root / "notes.txt")
+    assert (rows[1]["t"], rows[1]["ended"], rows[1]["result"]) == (start, end, "ok")
+    assert "tool_call" not in rows[changed] and not rows[1].get("unmatched")
     assert "DO_NOT_COPY_THIS" not in log.events.read_text()
 
 

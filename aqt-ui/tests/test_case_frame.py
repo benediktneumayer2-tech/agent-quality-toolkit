@@ -176,7 +176,9 @@ def fixture_for(key, lane, state):
         if key == "review_params":
             status["review_profile"]["differs_from_builtin"] = {"work_start": {"value": "08:00", "builtin": "07:00"}}
     overview["needs"].append(item)
-    return {"item": item, "overview": overview, "setup": setup, "responses": responses, "readOnly": state == "read_only"}
+    module = key.startswith(("capa_", "qualification_")) or key in ("review_due", "review_params")      # the quality process, off by default
+    return {"item": item, "overview": overview, "setup": setup, "responses": responses, "readOnly": state == "read_only",
+            "features": {"quality_module": module}}
 
 
 CASES = [

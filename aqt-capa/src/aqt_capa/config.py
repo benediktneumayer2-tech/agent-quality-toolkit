@@ -29,7 +29,7 @@ class Config:
     agent_commit_patterns: list[str] = field(default_factory=list)  # empty = every revert counts
     due_days: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_DUE_DAYS))
     similarity_threshold_ppm: int = 300_000
-    allow_self_approval: bool = False
+    allow_self_approval: bool = True
     tz: str | None = None
     db_path: Path = field(default_factory=lambda: state_dir() / "capa" / "capa.db")
 
@@ -67,7 +67,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
     cfg.agent_commit_patterns = list(scan.get("agent_commit_patterns", []))
     cfg.due_days.update(data.get("due_days", {}))
     cfg.similarity_threshold_ppm = int(data.get("similarity", {}).get("threshold_ppm", cfg.similarity_threshold_ppm))
-    cfg.allow_self_approval = bool(data.get("approval", {}).get("allow_self_approval", False))
+    cfg.allow_self_approval = bool(data.get("approval", {}).get("allow_self_approval", True))
     if os.environ.get("AQT_CAPA_DB"):
         cfg.db_path = Path(os.environ["AQT_CAPA_DB"])
     elif "db" in data.get("state", {}):

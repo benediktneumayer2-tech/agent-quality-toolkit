@@ -1,6 +1,10 @@
-"""The rare pages behind More (Projects, Records, Settings, Help) rendered by the real router in Node: a link to one
-record selects it whatever list it is in (inventory problems 5 and 6), every setting says what it does, and a walk
-through the pages shows no command, path or config name outside Details, in English and German."""
+"""The pages rendered by the real router in Node: Sessions and the Log at the first level, Projects, Settings and Help
+behind More. A link to one record selects it whatever list it is in (inventory problems 5 and 6), every setting says
+what it does, and a walk through the pages shows no command, path or config name outside Details, in English and German.
+0.4: a fresh home (the quality process off) shows no item, page or word of it anywhere, and switching it on brings them
+back; old links to its parts say that it is switched off, with the switch. The new switches and pads (test mode, change
+checks, Remove AQT, Replace my key) follow the pad rule: their legends, the focus on a field and never on the key that
+decides, Enter decides nothing, and no command outside Details."""
 
 import json
 import re
@@ -74,6 +78,17 @@ RESPONSES = {
     "/api/settings/timestamp": {"url": None},
     "/api/settings/observe-every-start": {"on": False, "folder": "/home/demo/.local/share/aqt/wrappers", "changed": []},
     "/api/sessions/s-1/check": {"id": "s-1", "state": "match"},
+    # 0.4 routes of the reshape contract, mocked here until the core has them
+    "/api/settings/quality-module": {"ok": True, "on": True, "record_id": "rec_qm"},
+    "/api/settings/test-mode": {"ok": True, "changed": True, "record_id": "rec_tm"},
+    "/api/projects/change-checks": {"ok": True, "record_id": "rec_cc"},
+    "/api/projects/remove": {"ok": True, "record_id": "rec_rm", "unlisted": True},
+    "/api/projects/disconnect": {"ok": True, "removed": [PROJECT["root"]]},
+    "/api/signers/replace-key": {"ok": True, "record_id": "rec_key"},
+    "/api/projects/preview?path=%2Fhome%2Fdemo%2Fcode%2Fnew": {"root": "/home/demo/code/new", "git": True, "connected": False,
+                                                              "backup_dir": "/home/demo/.local/state/aqt/backups", "items": [
+        {"id": item, "result": "warn", "can_apply": True} for item in ("ui.project", "claude.hooks", "claude.deny", "instructions",
+                                                                       "change.settings", "git.hook")]},
 }
 SESSIONS = [{"id": "s-1", "project": PROJECT["root"], "harness": "claude", "started": TIME, "ended": TIME, "state": "ended", "observed": "full",
              "coverage": {"programs": "all", "connections": "all", "files": "all"}, "counts": {"programs": 3, "connections": 1, "files": 1}}]
@@ -90,7 +105,7 @@ def app_module(tmp_path_factory):
     app = folder / "app.js"
     code = app.read_text(encoding="utf-8")
     assert code.rstrip().endswith("\nstart();")
-    app.write_text(code.rstrip().removesuffix("start();") + "export { S, route };\n", encoding="utf-8")
+    app.write_text(code.rstrip().removesuffix("start();") + "export { S, route, refresh };\n", encoding="utf-8")
     return app
 
 
@@ -104,18 +119,23 @@ def render(app_module, path, lang="en", **extra):
     return page
 
 
+MODULE_ON = {"quality_module": True}
+
+
 def test_a_link_to_a_held_page_selects_it_whatever_its_state(app_module):
-    page = render(app_module, "/records/held?item=W2")
-    assert page["selected"] == ["W2"]                                # warned, not in the default list of held pages
-    assert "state=warned" in page["location"] and "/api/quarantine/W2" in page["requested"]
-    assert "Open the case" in page["sheet"]                         # a case that still waits for a decision
+    for path in ("/log/held?item=W2", "/records/held?item=W2"):      # the address of 0.4, and of 0.3's Records
+        page = render(app_module, path)
+        assert page["selected"] == ["W2"]                            # warned, not in the default list of held pages
+        assert page["location"].startswith("/log/held") and "state=warned" in page["location"] and "/api/quarantine/W2" in page["requested"]
+        assert "Open the case" in page["sheet"]                     # a case that still waits for a decision
 
 
 def test_a_link_to_a_deviation_opens_its_part_and_selects_it(app_module):
-    page = render(app_module, "/records/deviations?item=DEV-0001")
+    page = render(app_module, "/log/deviations?item=DEV-0001", features=MODULE_ON)
     assert page["selected"] == ["DEV-0001"] and "/api/capa/DEV-0001" in page["requested"]
     assert "Sample investigation" in page["sheet"]
-    assert render(app_module, "/evidence/capa?item=DEV-0001")["selected"] == ["DEV-0001"]     # the address of 0.3
+    for old in ("/evidence/capa?item=DEV-0001", "/records/deviations?item=DEV-0001"):      # the addresses of 0.3
+        assert render(app_module, old, features=MODULE_ON)["selected"] == ["DEV-0001"]
 
 
 def test_every_setting_says_what_it_does(app_module):
@@ -125,17 +145,18 @@ def test_every_setting_says_what_it_does(app_module):
         assert all(row["label"] and len(row["effect"].split()) >= 4 for row in settings), settings
 
 
-@pytest.mark.parametrize("path", ["/records", "/records/trail", "/records/held", "/records/actions", "/records/deviations",
-                                  "/records/qualifications", "/records/signatures", "/records/sessions", "/projects", "/projects/0",
+@pytest.mark.parametrize("module", [False, True], ids=["module-off", "module-on"])
+@pytest.mark.parametrize("path", ["/", "/sessions", "/log", "/log/trail", "/log/held", "/log/actions", "/log/deviations",
+                                  "/log/qualifications", "/log/signatures", "/projects", "/projects/0",
                                   "/settings", "/help", "/change/0/s01"])
-def test_no_command_path_or_config_name_outside_details(app_module, path):
+def test_no_command_path_or_config_name_outside_details(app_module, path, module):
     responses = {**RESPONSES, "/api/change/0/s01": {"root": PROJECT["root"], "project": 0, "signers": SIGNERS, "installed": {"aqt-signoff": True},
                                                     "release_policy": {"min_signatures": 1, "roles": [], "distinct_from_author": False},
                                                     "steps": [{"id": step, "state": "done" if step == "plan" else "evidence", "current": step == "checks", "codes": []}
                                                               for step in ("plan", "checks", "review", "gate", "release")],
                                                     "plan": {**PLAN, "evaluated_at": TIME, "receipts": [], "review_records": [], "release": {}}}}
     for lang in ("en", "de"):
-        page = render(app_module, path, lang, responses=responses)
+        page = render(app_module, path, lang, responses=responses, features={"quality_module": module})
         found = [word for word in page["words"] if COMMAND.search(word)]
         assert not found, (path, lang, found)
         assert not page["unexpected"], page["unexpected"]
@@ -161,3 +182,194 @@ def test_a_change_with_a_reason_no_record_clears_asks_to_undo_the_edit(app_modul
         assert words.index(keys[1], copy) > copy
         assert not [word for word in words if COMMAND.search(word)]
         assert not any("accept" in word.lower() or "akzept" in word.lower() for word in words)
+
+
+# -- 0.4: the quality process is optional and off; one switch brings it back ---------------------------------------------
+MODULE_WORDS = {"en": re.compile(r"deviation|\bCAPA\b|qualif|ALCOA|corrective action", re.I),
+                "de": re.compile(r"Abweichung|\bCAPA\b|Qualifi|ALCOA|Korrekturma", re.I)}
+NEEDS = [  # one case of each kind of the quality process, and some of the default desk
+    {"key": "capa_candidates", "id": "capa:candidates", "lane": "later", "state": "pending", "title": "1 CAPA candidate to accept or dismiss",
+     "detail": "aqt-capa found new candidates in the evidence", "args": {"n": 1}},
+    {"key": "capa_overdue", "id": "capa:overdue", "lane": "later", "state": "overdue", "title": "1 deviation overdue",
+     "detail": "Investigation not recorded by the due date", "args": {"n": 1}},
+    {"key": "qualification_expired", "id": "qualification:web", "lane": "later", "state": "expired", "title": "Qualification of web expired",
+     "detail": "detector, valid until 2026-09-01", "args": {"subject": "web", "kind": "detector", "until": "2026-09-01"}},
+    {"key": "review_due", "id": "trail:review_due", "lane": "later", "state": "due", "title": "Audit-trail review due",
+     "detail": "No signed audit-trail review for 30 days", "args": {"days": 30}},
+    {"key": "review_params", "id": "trail:review_params", "lane": "later", "state": "changed", "title": "Review parameters differ", "detail": "", "args": {}},
+    {"key": "case_held", "id": "quarantine:H1", "lane": "now", "state": "held", "title": "A web page from example.invalid was held back",
+     "detail": "suspicion: high (case H1)", "args": {"source": "example.invalid", "suspicion": "high", "case": "H1"}},
+    {"key": "alcoa_fail", "id": "trail:alcoa:alcoa:attributable", "lane": "later", "state": "failed", "title": "ALCOA++ attributable failed",
+     "detail": "1 record(s) claim a human but came from an agent harness", "args": {"attribute": "attributable"}},
+    {"key": "refusals", "id": "trail:refusals", "lane": "later", "state": "refused", "title": "1 refused decision attempt in the last 24 h",
+     "detail": "An agent or another process tried to decide: agent:x", "args": {"n": 1, "tools": "agent:x"}},
+]
+DESK = {**OVERVIEW, "needs": NEEDS, "refusals": [{"time": TIME, "actor": {"id": "agent:x"}, "reason_code": "agent-context", "type": "quarantine.refused"}],
+        "alcoa": [{"id": "alcoa:attributable", "attribute": "attributable", "status": "fail", "detail": "1 record(s) claim a human"}]}
+DEFAULT_PAGES = ["/", "/sessions", "/log", "/log/trail", "/log/held", "/log/actions", "/log/signatures", "/projects", "/projects/0",
+                 "/settings", "/help", "/case/quarantine:W2", "/case/trail:refusals", "/case/trail:alcoa:alcoa:attributable", "/case/trail:test_mode"]
+MODULE_PAGES = ["/log/deviations", "/log/qualifications", "/log/deviations/DEV-0001", "/case/capa:candidates", "/case/capa:overdue",
+                "/case/qualification:web", "/case/trail:review_due", "/case/trail:review_params", "/records/deviations", "/capa", "/qualifications"]
+
+
+def fresh(app_module, path, lang, **extra):
+    return render(app_module, path, lang, overview=DESK, skip=["quality-module"], steps=[{"poll": True}], **extra)
+
+
+@pytest.mark.parametrize("path", DEFAULT_PAGES)
+def test_a_fresh_home_shows_no_item_page_or_word_of_the_quality_process(app_module, path):
+    for lang in ("en", "de"):
+        page = fresh(app_module, path, lang)
+        words = [*page["words"], *page["nav"], page["title"]]
+        found = [word for word in words if MODULE_WORDS[lang].search(word)]
+        assert not found, (path, lang, found)
+        assert not [url for url in page["requested"] if url.startswith(("/api/capa", "/api/qualifications"))], page["requested"]
+        assert not page["unexpected"], page["unexpected"]
+    nav = fresh(app_module, path, "en")["nav"]
+    assert [word for word in nav if word in ("Overview", "Sessions", "Log", "Projects", "Settings", "Help")] == \
+        ["Overview", "Sessions", "Log", "Projects", "Settings", "Help"], nav
+
+
+def test_the_overview_leaves_the_quality_process_out_and_the_log_names_its_parts_only_when_on(app_module):
+    off = fresh(app_module, "/", "en")["words"]
+    assert "Held page ·" in off and "example.invalid" in off
+    assert not any(word.startswith(("Possible deviations", "Investigation overdue", "Qualification", "Log review due", "Review settings")) for word in off)
+    on = fresh(app_module, "/", "en", features=MODULE_ON)["words"]
+    assert any("Possible deviations" in word for word in on) and any("Log review due" in word for word in on)
+    log_off, log_on = (render(app_module, "/log", features={"quality_module": module})["words"] for module in (False, True))
+    assert "Deviations" not in log_off and "Qualifications" not in log_off and "Download the deviation trends" not in log_off
+    assert "Deviations" in log_on and "Qualifications" in log_on and "Download the deviation trends" in log_on
+    assert ("Regular log review" in render(app_module, "/settings", features=MODULE_ON)["words"]
+            and "Regular log review" not in render(app_module, "/settings")["words"])
+    assert "CAPA" in render(app_module, "/help", features=MODULE_ON)["words"]
+    assert "Values of the log review" not in render(app_module, "/settings", features=MODULE_ON)["words"]      # the review-values form is gone
+
+
+@pytest.mark.parametrize("path", MODULE_PAGES)
+def test_a_part_of_the_quality_process_says_it_is_switched_off_and_offers_the_switch(app_module, path):
+    for lang, said in (("en", "This part is switched off."), ("de", "Dieser Teil ist ausgeschaltet.")):
+        page = render(app_module, path, lang, overview=DESK)
+        assert said in page["words"], page["words"]
+        assert [row["label"] for row in page["settings"]] == [{"en": "Quality process (deviations, corrective actions, qualification)",
+                                                               "de": "Qualitätsprozess (Abweichungen, Korrekturmaßnahmen, Qualifizierung)"}[lang]]
+        assert not [url for url in page["requested"] if url.startswith(("/api/capa", "/api/qualifications"))]
+        assert not [word for word in page["words"] if COMMAND.search(word)]
+    # the switch is a plain setting: no pad, no passphrase; once on, the page shows what it switched on
+    page = render(app_module, "/log/deviations", overview=DESK,
+                  steps=[{"press": "quality-module", "waitForRequest": "/api/capa"}])
+    assert page["posted"] == ["/api/settings/quality-module"] and page["bodies"] == [{"on": True}] and page["dialogs"] == 0
+    assert "/api/capa" in page["requested"] and "This part is switched off." not in page["words"]
+
+
+def test_with_the_quality_process_on_its_pages_open_as_before(app_module):
+    for path in ("/log/deviations", "/case/capa:candidates"):
+        page = render(app_module, path, overview=DESK, features=MODULE_ON)
+        assert "This part is switched off." not in page["words"] and "/api/capa" in page["requested"], path
+
+
+# -- 0.4: the new switches and pads ------------------------------------------------------------------------------------
+PASS = "a passphrase of mine"
+PROJECT_OFF = {**PROJECT, "change_checks": False}
+TEST_MODE_ON = {**OVERVIEW, "status": {**STATUS, "test_mode": True}}
+SWITCHES = {   # a plain switch: one request, no pad
+    "quality-module-on": ("/settings", {}, "quality-module", "/api/settings/quality-module", {"on": True}),
+    "test-mode-off": ("/settings", {"overview": TEST_MODE_ON}, "test-mode", "/api/settings/test-mode", {"on": False}),
+    "change-checks-on": ("/projects/0", {"responses": {**RESPONSES, "/api/projects": {**RESPONSES["/api/projects"], "projects": [PROJECT_OFF]}}},
+                         "change-checks", "/api/projects/change-checks", {"project": PROJECT["root"], "on": True}),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SWITCHES))
+def test_a_plain_switch_changes_at_once_without_a_pad(app_module, name):
+    path, extra, switch, route, body = SWITCHES[name]
+    page = render(app_module, path, steps=[{"press": switch}], **extra)
+    assert page["dialogs"] == 0 and page["posted"] == [route] and page["bodies"] == [body], page
+
+
+# The pads: [how it opens, its title, its legends, the key that decides, the fields to fill, the request it sends]
+PADS = {
+    "test-mode-on": ("/settings", {}, {"press": "test-mode"}, "Switch test mode on", ["You confirm", "Passphrase", "What exactly is recorded?"],
+                     "Switch it on", {"ss-pass": PASS}, "/api/settings/test-mode", {"on": True, "passphrase": PASS}),
+    "change-checks-off": ("/projects/0", {}, {"press": "change-checks"}, "Switch change checks off",
+                          ["You confirm", "Reason", "Passphrase", "What exactly is recorded?"], "Switch them off",
+                          {"ss-reason": "Only trying it out", "ss-pass": PASS}, "/api/projects/change-checks",
+                          {"project": PROJECT["root"], "on": False, "passphrase": PASS, "reason": "Only trying it out"}),
+    "remove-aqt": ("/projects/0", {}, {"click": "Remove AQT from this folder…"}, "Remove AQT from shop",
+                   ["You confirm", "Removed", "Stays", "Reason", "Passphrase", "What exactly is recorded?"], "Remove AQT",
+                   {"ss-reason": "The project moved", "ss-pass": PASS}, "/api/projects/remove",
+                   {"project": PROJECT["root"], "reason": "The project moved", "passphrase": PASS}),
+    "replace-key": ("/settings", {}, {"click": "Replace my key…"}, "Replace my key",
+                    ["You confirm", "Current passphrase", "New passphrase", "Type it again", "What exactly is recorded?"], "Replace my key",
+                    {"ss-pass": PASS, "ss-new1": "a new passphrase of mine", "ss-new2": "a new passphrase of mine"}, "/api/signers/replace-key",
+                    {"passphrase": PASS, "new_passphrase": "a new passphrase of mine"}),
+}
+
+
+@pytest.mark.parametrize("name", sorted(PADS))
+def test_a_pad_has_its_legends_no_focus_on_its_key_and_enter_decides_nothing(app_module, name):
+    path, extra, opening, title, legends, key, fields, route, body = PADS[name]
+    first = next(iter(fields))
+    steps = [opening, {"key": "Enter", "on": "ss-pass"}, {"key": "Enter", "onText": key}]
+    page = render(app_module, path, steps=steps, **extra)
+    assert page["dialogs"] == 1 and not page["posted"], page["posted"]          # opening it, and Enter in it, decide nothing
+    pad = page["pads"][0]
+    assert pad["title"] == title and pad["legends"] == legends, pad
+    assert pad["focused"].startswith(first) and pad["focused"] != key           # a field to type into, never the key that decides
+    assert page["prevented"] == [True, True]
+    assert key in pad["keys"] and "Cancel" in pad["keys"]
+    assert not [word for word in pad["words"] if COMMAND.search(word)], pad["words"]
+    if name == "remove-aqt":                 # what goes and what stays, in plain words; the files under the pad's Details
+        assert "The folder .aqt with the change history, and everything else" in pad["words"]
+        assert "AQT's hooks and rules in the agent's settings" in pad["words"]
+    filled = render(app_module, path, steps=[opening, *({"set": k, "value": v} for k, v in fields.items()), {"click": key}], **extra)
+    assert filled["posted"][0] == route and filled["bodies"][0] == body, (filled["posted"], filled["bodies"])
+    assert filled["dialogs"] == 0
+    german_keys = {"Replace my key…": "Meinen Schlüssel ersetzen …", "Remove AQT from this folder…": "AQT aus diesem Ordner entfernen …"}
+    for lang in ("de",):                     # the pad speaks German too
+        german = render(app_module, path, lang, steps=[{"click": german_keys[opening["click"]]} if "click" in opening else opening], **extra)["pads"][0]
+        assert german["legends"][0] == "Du bestätigst" and german["legends"][-1] == "Was genau wird aufgezeichnet?", german
+
+
+def test_replace_my_key_sends_nothing_while_the_new_passphrase_differs_or_is_short(app_module):
+    for new1, new2 in (("a new passphrase of mine", "a new passphrase of yours"), ("short", "short")):
+        page = render(app_module, "/settings", steps=[{"click": "Replace my key…"}, {"set": "ss-pass", "value": PASS},
+                                                     {"set": "ss-new1", "value": new1}, {"set": "ss-new2", "value": new2},
+                                                     {"click": "Replace my key"}])
+        assert not page["posted"] and page["dialogs"] == 1, page["posted"]
+
+
+def test_the_role_sits_under_details_and_add_a_person_stays_a_command(app_module):
+    for lang in ("en", "de"):
+        words = render(app_module, "/settings", lang)["words"]
+        assert not [word for word in words if word in ("Quality manager", "Qualitätssicherung")], words
+        assert "Demo Example" in words
+    page = render(app_module, "/settings", steps=[{"click": "Replace my key…"}])
+    assert not [word for word in page["pads"][0]["words"] if "Quality manager" in word]
+
+
+def test_connect_offers_change_checks_unticked(app_module):
+    page = render(app_module, "/projects", steps=[{"click": "Connect a project…"}, {"set": "project-path", "value": "/home/demo/code/new"},
+                                                  {"click": "Show what AQT adds"}, {"checked": "pi-change.settings"}, {"checked": "pi-claude.hooks"},
+                                                  {"checked": "pi-git.hook"}])
+    assert [read["checked"] for read in page["reads"]] == [False, True, False], page["reads"]
+    assert "Change checks" in page["words"] and "(plan approval, release signing)" in page["words"]
+
+
+def test_without_change_checks_a_project_shows_no_changes_and_its_items(app_module):
+    responses = {**RESPONSES, "/api/projects": {**RESPONSES["/api/projects"], "projects": [PROJECT_OFF]}}
+    words = render(app_module, "/projects/0", responses=responses)["words"]
+    assert "Change checks (plan approval, release signing)" in words and "s01" not in words and "Changes" not in words
+    assert "s01" in render(app_module, "/projects/0")["words"]           # an older core without the field: change checks stay on
+
+
+def test_a_running_session_has_its_stop_key(app_module):
+    """Check 4 of the reshaping plan: a running session AQT started or observes can be stopped from its page
+    (POST /api/sessions/<id>/stop, the existing route); the key asks once more before it stops."""
+    running = {**SESSIONS[0], "id": "s-run", "state": "running", "ended": None, "origin": "aqt"}
+    responses = {**RESPONSES, "/api/sessions/s-run": running, "/api/sessions/s-run/events?after=0&limit=500": {"events": [], "next": None}}
+    for lang, key in (("en", "Stop this session"), ("de", "Diese Sitzung stoppen")):
+        page = render(app_module, "/activity/s-run", lang, responses=responses, sessions=[running])
+        assert key in page["words"], page["words"]
+    page = render(app_module, "/activity/s-run", responses={**responses, "/api/sessions/s-run/stop": {"ok": True}}, sessions=[running],
+                  steps=[{"click": "Stop this session"}, {"click": "Stop now"}])
+    assert page["posted"] == ["/api/sessions/s-run/stop"], page["posted"]

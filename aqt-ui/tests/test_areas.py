@@ -17,24 +17,29 @@ OLD = ("/health", "/trail", "/quarantine", "/signatures", "/capa", "/qualificati
 
 def test_areas_setup_and_old_addresses_are_the_page_shell(env, ui_factory):
     client = ui_factory()
-    for page in ("/", "/projects", "/projects/0", "/projects/12", "/records", "/records/trail", "/records/held",
-                 "/records/actions", "/records/deviations", "/records/qualifications", "/records/signatures",
-                 "/records/sessions", "/records/deviations/DEV-0007", "/settings", "/welcome", "/help",
+    for page in ("/", "/sessions", "/log", "/projects", "/projects/0", "/projects/12", "/log/trail", "/log/held",
+                 "/log/actions", "/log/deviations", "/log/qualifications", "/log/signatures", "/log/deviations/DEV-0007",
+                 "/settings", "/welcome", "/help",
                  # the addresses of 0.3, which the page sends to their new place
+                 "/records", "/records/trail", "/records/held", "/records/actions", "/records/deviations", "/records/qualifications",
+                 "/records/signatures", "/records/sessions", "/records/deviations/DEV-0007", "/activity",
                  "/changes", "/evidence", "/evidence/trail", "/evidence/signatures", "/evidence/quarantine",
                  "/evidence/capa", "/evidence/qualifications", "/evidence/export", *OLD):
         status, raw, _ = client.get(page, key=False)
         assert status == 200 and b'<script type="module" src="/static/app.js">' in raw, page
     for page in ("/evidence/nothing", "/evidence/trail/x", "/setup", "/projects/x", "/projects/0/x", "/records/nothing",
-                 "/records/trail/x", "/records/deviations/..", "/records/deviations/DEV-1/x"):
+                 "/records/trail/x", "/records/deviations/..", "/records/deviations/DEV-1/x", "/log/nothing", "/log/sessions",
+                 "/log/trail/x", "/log/deviations/..", "/sessions/x"):
         assert client.get(page, key=False)[0] == 404, page
 
 
 def test_the_page_sends_every_old_view_to_its_new_place():
     app = (STATIC / "app.js").read_text()
     moved = app[app.index("const MOVED = {"):app.index("};", app.index("const MOVED = {"))]
-    for old in (*OLD, "/evidence", "/evidence/trail", "/evidence/quarantine", "/evidence/capa", "/evidence/export", "/changes"):
-        assert re.search(rf'"{old}": "/(settings|records|records/\w+|projects)"', moved), old
+    for old in (*OLD, "/evidence", "/evidence/trail", "/evidence/quarantine", "/evidence/capa", "/evidence/export", "/changes",
+                "/records", "/records/sessions", "/activity"):
+        assert re.search(rf'"{old}": "/(settings|log|log/\w+|projects|sessions)"', moved), old
+    assert 'location.pathname.startsWith("/records/") ? `/log/${location.pathname.slice("/records/".length)}`' in app     # 0.3's Records › part
     assert 'history.replaceState(null, "", moved + location.search + location.hash)' in app
 
 
@@ -104,13 +109,13 @@ def test_add_a_time_stamp_from_the_page(trail, signer, ui_factory, env):
 
 def test_keeping_the_review_values_closes_the_case_until_they_change(trail, signer, ui_factory, env):
     from aqt_ui.guard import Mode
-    refusing = ui_factory(mode=Mode(False, "started with --read-only", explicit=True))
+    refusing = ui_factory(quality_module=True, mode=Mode(False, "started with --read-only", explicit=True))
     refusing.login()
     assert refusing.post("/api/trail/review-params/keep", {"params": {}})[0] == 403
     (env / "config/aqt").mkdir(parents=True, exist_ok=True)
     toml = env / "config/aqt/trail.toml"
     toml.write_text("[review]\nrepeated_failures = 100000\n")
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     differs = client.get("/api/trail/status")[1]["status"]["review_profile"]["differs_from_builtin"]
     assert "review_params" in {n["code"] for n in client.get("/api/overview")[1]["needs"]}
@@ -124,7 +129,7 @@ def test_keeping_the_review_values_closes_the_case_until_they_change(trail, sign
     assert kept["data"]["digest"] and kept["observed"] and "sig" not in kept["data"]
     assert "review_params" not in {n["code"] for n in client.get("/api/overview")[1]["needs"]}
     toml.write_text("[review]\nrepeated_failures = 99\n")
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     assert "review_params" in {n["code"] for n in client.get("/api/overview")[1]["needs"]}
 

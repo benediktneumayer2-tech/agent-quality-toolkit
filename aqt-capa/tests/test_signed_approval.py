@@ -64,7 +64,7 @@ def approve(so, act, signer_id: str) -> dict:
 
 
 def test_unsigned_independent_claim_does_not_combine_with_a_self_approval(env, signoff):
-    capa, aid, act = implemented_by_alice(env)
+    capa, aid, act = implemented_by_alice(env, allow_self_approval=False)
     alice = person(signoff, env, "human:alice")
     approve(alice, act, "human:alice")                         # genuine, but by the implementer
     assert capa.approval(act)["status"] == "awaiting-approval"
@@ -79,7 +79,7 @@ def test_unsigned_independent_claim_does_not_combine_with_a_self_approval(env, s
 
 
 def test_an_independent_verified_signature_approves_and_is_the_one_attributed(env, signoff):
-    capa, aid, act = implemented_by_alice(env)
+    capa, aid, act = implemented_by_alice(env, allow_self_approval=False)
     alice, bob = person(signoff, env, "human:alice"), person(signoff, env, "human:bob")
     approve(alice, act, "human:alice")
     signed = approve(bob, act, "human:bob")
@@ -91,8 +91,8 @@ def test_an_independent_verified_signature_approves_and_is_the_one_attributed(en
     assert capa.evaluate(aid)["result"] == "effective"
 
 
-def test_self_approval_counts_only_when_allowed(env, signoff):
-    capa, _, act = implemented_by_alice(env, allow_self_approval=True)
+def test_self_approval_counts_by_default(env, signoff):
+    capa, _, act = implemented_by_alice(env)
     signed = approve(person(signoff, env, "human:alice"), act, "human:alice")
     status = capa.approval(act)
     assert status["status"] == "signed-verified" and (status["by"], status["record"]) == ("human:alice", signed["id"])

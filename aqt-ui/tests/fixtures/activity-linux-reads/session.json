@@ -1,0 +1,75 @@
+{
+  "id": "s-20261202-090000-000000000001",
+  "project": "/workspace/project",
+  "harness": "claude",
+  "harness_version": "2.1.332",
+  "started": "2026-12-02T09:00:00.000+00:00",
+  "ended": "2026-12-02T09:00:01.000+00:00",
+  "state": "ended",
+  "observed": "partial",
+  "coverage": {
+    "programs": "all",
+    "connections": "all",
+    "files": "all",
+    "reads": "sampled"
+  },
+  "grants": [
+    {
+      "mode": "read",
+      "code": "system",
+      "path": "/usr",
+      "by_user": false
+    },
+    {
+      "mode": "write",
+      "code": "project",
+      "path": "/workspace/project",
+      "by_user": false
+    },
+    {
+      "mode": "read",
+      "code": "allowed_folder",
+      "path": "/workspace/shared",
+      "by_user": true
+    },
+    {
+      "mode": "write_temp",
+      "code": "box_home_tmp",
+      "path": "/home/agent",
+      "by_user": false
+    },
+    {
+      "mode": "network",
+      "code": "web_via_recorder",
+      "path": "",
+      "by_user": false
+    },
+    {
+      "mode": "hidden",
+      "code": "everything_else",
+      "path": "",
+      "by_user": false
+    }
+  ],
+  "notes": [],
+  "counts": {
+    "programs": 3,
+    "connections": 0,
+    "files": 0,
+    "reads": 4,
+    "tools": 0,
+    "unmatched": 0,
+    "runs_later": 0
+  },
+  "late_sockets": [],
+  "own_mounts": {
+    "t": "2026-12-02T09:00:00.105+00:00",
+    "syscall": "mount",
+    "program": 9,
+    "pid": 9,
+    "exe": "/usr/bin/mount"
+  },
+  "late_socket_check": "on",
+  "log_hash": "sha256:dbad1f464eb50d92bb869cdd0305f7cd7edbb14056e2f591f88f7e3e24674766",
+  "end_reason": "harness_exited"
+}

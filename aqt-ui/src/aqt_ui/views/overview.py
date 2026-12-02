@@ -52,10 +52,10 @@ class TrailAttention:
         self._seen_trail = False
         self._since: dict[str, float] = {}
 
-    def read(self, trail: TrailView) -> tuple[dict, bool, bool, bool]:
+    def read(self, trail: TrailView, *, include_review: bool) -> tuple[dict, bool, bool, bool]:
         # Read and time the sample together, including when the watcher and API overlap.
         with self._lock:
-            status = trail.status()
+            status = trail.status(include_review=include_review)
             writer = status["writer"]
             present = status["state"] != "missing"
             # Init writes metadata before the first run. The writer leaves a lock file when opening
@@ -95,7 +95,8 @@ def _age_hours(value) -> float | None:
 def build(app) -> dict:
     """Everything the home screen shows. ``app`` provides the view adapters and settings."""
     trail: TrailView = app.trail
-    status, seen_trail, paused, backlog = app.trail_attention.read(trail)
+    quality_module = app.config.quality_module
+    status, seen_trail, paused, backlog = app.trail_attention.read(trail, include_review=quality_module)
     trail_state = status["state"]
     check = status["check"] or {}
     alcoa = trail.alcoa()
@@ -134,7 +135,7 @@ def build(app) -> dict:
         enduring = result["id"] == "alcoa:enduring"
         if result["status"] == "fail" and (time_stamps or not enduring):
             covered = (log_problem and result["id"] in INTEGRITY_ATTRIBUTES) or (enduring and unanchored)
-            needs.append(item("critical", "trail", f"ALCOA++ {result['attribute']} failed", result["detail"],
+            needs.append(item("critical", "trail", f"Log check failed: {result['attribute']}", result["detail"],
                               code=result["id"], key="alcoa_fail", page=f"trail:alcoa:{result['id']}",
                               since=check.get("checked_at"), attribute=result["attribute"],
                               lane="status" if covered else "later", state="covered" if covered else "failed"))
@@ -158,7 +159,7 @@ def build(app) -> dict:
         needs.append(item("medium", "trail", waiting, "Move them into the trail on this case's page", code="spooled",
                           lane="later" if backlog else "status", state="backlog" if backlog else "waiting",
                           n=writer["spooled"]))
-    if status["records"]:
+    if quality_module and status["records"]:
         rows = trail.index.refresh()
         # never reviewed: due review_due_days after the trail's first record, not at once
         review_age = _age_hours(status["last_review"] or (rows[0].get("time") if rows else None))
@@ -177,7 +178,7 @@ def build(app) -> dict:
                           code="test_mode",
                           lane="later", state="enabled"))
     differs = (status.get("review_profile") or {}).get("differs_from_builtin") or {}
-    if differs and not trail.review_params_accepted(differs):
+    if quality_module and differs and not trail.review_params_accepted(differs):
         what = ", ".join(f"{key}={_word(value['value'])} (built-in {_word(value['builtin'])})"
                          for key, value in sorted(differs.items()))
         needs.append(item("medium", "trail", "Review parameters differ from the built-in defaults",
@@ -257,7 +258,7 @@ def build(app) -> dict:
         tools_state["aqt-change"] = str(error)
 
     # CAPA
-    if installed("aqt_capa"):
+    if quality_module and installed("aqt_capa"):
         try:
             capa = capa_counts(app)
             if capa["candidates"]:
@@ -276,9 +277,11 @@ def build(app) -> dict:
             tools_state["aqt-capa"] = f"{type(error).__name__}: {error}"
 
     # qualifications
-    from .qualifications import qualifications
-    quals = qualifications(app.config.qualification_warn_days)
-    for row in quals["qualifications"]:
+    quals = {}
+    if quality_module:
+        from .qualifications import qualifications
+        quals = qualifications(app.config.qualification_warn_days)
+    for row in quals.get("qualifications", []):
         if row["state"] in ("expired", "expiring", "triggered"):
             words = {"expired": "expired", "expiring": "expires in 1 day" if row["days_left"] == 1
                      else f"expires in {row['days_left']} days",
@@ -313,7 +316,7 @@ def build(app) -> dict:
                 continue                       # a person looked at it; it stays under Records › Sessions
             if session["state"] == "lost" and session.get("observed") != "none":
                 needs.append(item("high", "activity", "Observation interrupted",
-                                  "Open Activity to see where observation stopped.",
+                                  "Open Sessions to see where observation stopped.",
                                   code="observation_interrupted", page=f"activity:{session['id']}",
                                   since=session.get("ended"), lane="now", state="lost",
                                   project_name=Path(session["project"]).name))
@@ -322,7 +325,7 @@ def build(app) -> dict:
                 project_name = Path(session["project"]).name
                 where = "outside AQT" if session["origin"] == "outside" else "by AQT without its box"
                 entry = item("low", "activity", f"{agent} in {project_name} was started {where}",
-                             "Activity shows the steps the agent reported.", code="session_unobserved",
+                             "Sessions shows the steps the agent reported.", code="session_unobserved",
                              page=f"activity:{session['id']}", since=session["started"], lane="later", state="none",
                              agent=agent, project_name=project_name, session=session["id"])
                 entry["origin"] = session["origin"]

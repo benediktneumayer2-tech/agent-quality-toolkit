@@ -328,7 +328,9 @@ def own_key_statement(record: dict) -> bool:
     """A ``signoff.key.enrolled`` request or a ``signoff.key.revoked`` record signed by the key it is about."""
     data = record.get("data") if isinstance(record.get("data"), dict) else {}
     block = data.get("signature") if isinstance(data.get("signature"), dict) else {}
+    statement = block.get("statement") if isinstance(block.get("statement"), dict) else {}
     return (record.get("type") in ("signoff.key.enrolled", "signoff.key.revoked") and "imported" not in data
+            and statement.get("meaning") != "approved"
             and isinstance(block.get("key"), str) and data.get("key_id") == block["key"])
 
 
@@ -369,7 +371,8 @@ def _review_problems(record: dict, seq: int, data: dict, records: list[dict]) ->
     # reviews signed before a signer's own enrolment stopped counting as activity list those signers too
     if data.get("actors_reviewed") not in (actors, scope_actors(selected, legacy=True)):
         problems.append(Text("trail.review_check.actors", "its actors in scope differ from the trail"))
-    if signer.get("id") in actors:
+    # Reviews signed before the option existed required an independent reviewer.
+    if data.get("independence_required") is not False and signer.get("id") in actors:
         problems.append(Text("trail.review_check.not_independent", "the reviewer {reviewer} acted in the reviewed "
                              "scope (not independent)", reviewer=signer.get("id")))
     return problems

@@ -206,7 +206,7 @@ def test_approve_the_plan_version_shown(project, signer, ui_factory):
 # -- CAPA ------------------------------------------------------------------------------------------------
 def test_accept_and_dismiss_candidates_then_close_without_action(candidates, ui_factory, trail):
     (first, second), _ = candidates
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     _, data, _ = client.get("/api/capa")
     assert {c["candidate_id"] for c in data["candidates"]} == {first, second} and data["signers"]
@@ -242,7 +242,7 @@ def test_approve_an_implemented_corrective_action(candidates, ui_factory, trail)
                           window_sessions=1)["data"]["action_id"]
     (agent_home / "AGENTS.md").write_text("# Agent rules\n- Never decide quarantine cases.\n")
     capa_with_identity(agent=True).implement(action_id)
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     _, shown, _ = client.get(f"/api/capa/{dev_id}")
     action = shown["actions"][0]
@@ -266,7 +266,8 @@ def run_review(client, since=None):
 
 
 def test_sign_a_review_as_an_independent_reviewer(trail, signer, reviewer, ui_factory):
-    client = ui_factory()
+    trail.source.write_text("[review]\nrequire_independent_reviewer = true\n")
+    client = ui_factory(quality_module=True)
     client.login()
     # the quality manager decides something, so they act in the period and may not review it
     assert client.post("/api/quarantine/sources/trust", body(domain="docs.example.org", expires=FUTURE))[0] == 200
@@ -334,14 +335,14 @@ DECISIONS = {
 @pytest.mark.parametrize("name", sorted(DECISIONS))
 def test_every_decision_is_refused_without_csrf_and_in_read_only_mode(name, trail, signer, ui_factory):
     path, extra, _ = DECISIONS[name]
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     before = len(trail_records(trail))
     status, result, _ = client.post(path, body(**extra), csrf=False)
     assert status == 403 and "CSRF" in result["message"]
     status, result, _ = client.post(path, body(**extra), origin=False)
     assert status == 403 and "Origin" in result["message"]
-    read_only = ui_factory(mode=Mode(False, "started with --read-only", explicit=True))
+    read_only = ui_factory(quality_module=True, mode=Mode(False, "started with --read-only", explicit=True))
     read_only.login()
     status, result, raw = read_only.post(path, body(**extra))
     assert status == 403 and "--read-only" in result["message"] and PASSPHRASE.encode() not in raw
@@ -351,7 +352,7 @@ def test_every_decision_is_refused_without_csrf_and_in_read_only_mode(name, trai
 @pytest.mark.parametrize("name", sorted(DECISIONS))
 def test_every_decision_from_a_process_under_an_agent_is_refused_and_recorded(name, trail, signer, ui_factory):
     path, extra, refusal_type = DECISIONS[name]
-    client = ui_factory(peer=AGENT_PEER)
+    client = ui_factory(quality_module=True, peer=AGENT_PEER)
     client.login()
     before = len(trail_records(trail))
     status, result, raw = client.post(path, body(**extra))

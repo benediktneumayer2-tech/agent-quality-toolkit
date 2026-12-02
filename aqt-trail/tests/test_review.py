@@ -126,7 +126,7 @@ def test_sign_review_and_verify_detached_signature(planted, reviewer):
 
 
 @pytest.mark.parametrize("change,code", [
-    ({"reviewer_id": "human:bob"}, "not_independent"),
+    ({"reviewer_id": "human:bob", "require_independent_reviewer": True}, "not_independent"),
     ({"reviewer_id": "agent:claude-code:s1"}, "not_human"),
 ])
 def test_refusals(planted, reviewer, change, code):

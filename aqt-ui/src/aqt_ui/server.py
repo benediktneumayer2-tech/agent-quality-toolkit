@@ -36,14 +36,15 @@ from .views import UsageProblem
 STATIC = Path(__file__).parent / "static"
 STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
                 ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8", ".woff2": "font/woff2"}
-# the Overview and the pages behind More (Activity, Projects, Records, Settings, Help), the first-run setup, and the
-# views of 0.2 and 0.3 whose addresses the page sends to their new place (old bookmarks keep working)
-PAGES = {"/", "/projects", "/records", "/settings", "/welcome", "/help", "/activity",
-         "/changes", "/evidence", "/health", "/trail", "/quarantine", "/signatures", "/capa", "/qualifications"}
-RECORDS_ROUTE = re.compile(r"/records/(trail|held|actions|deviations|qualifications|signatures|sessions)")
+# the three first-level pages (Overview, Sessions, Log), the pages behind More (Projects, Settings, Help), the first-run
+# setup, and the views of 0.2 and 0.3 whose addresses the page sends to their new place (old bookmarks keep working)
+PAGES = {"/", "/sessions", "/log", "/projects", "/settings", "/welcome", "/help",
+         "/records", "/activity", "/changes", "/evidence", "/health", "/trail", "/quarantine", "/signatures", "/capa", "/qualifications"}
+# a part of the Log (/log/<part>); 0.3's /records/<part> is sent there
+RECORDS_ROUTE = re.compile(r"/(log|records)/(trail|held|actions|deviations|qualifications|signatures)|/records/sessions")
 EVIDENCE_ROUTE = re.compile(r"/evidence/(trail|signatures|quarantine|capa|qualifications|export)")
-# one deviation's page (Records › Deviations › DEV-0007)
-DEVIATION_ROUTE = re.compile(r"/records/deviations/(?!\.\.?$)[A-Za-z0-9._-]{1,64}")
+# one deviation's page (Log › Deviations › DEV-0007)
+DEVIATION_ROUTE = re.compile(r"/(log|records)/deviations/(?!\.\.?$)[A-Za-z0-9._-]{1,64}")
 # a connected project, by its position in ui.toml
 PROJECT_ROUTE = re.compile(r"/projects/[0-9]{1,4}")
 # a case page (/case/<case id>) and a change page (/change/<project>/<plan id>): the same page shell

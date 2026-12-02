@@ -165,7 +165,7 @@ def test_explicit_read_only_refuses_without_a_record(trail, held_case, ui_factor
 
 
 def test_read_views_write_no_evidence(trail, held_case, ui_factory, env):
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     before_trail, before_journal = len(trail_records(trail)), len(journal(env))
     case = case_detail(client, held_case)

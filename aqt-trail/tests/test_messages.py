@@ -79,6 +79,6 @@ def test_review_findings_codes_beside_the_findings_and_refusals(planted, reviewe
     shown = json.loads(json.dumps(sheet))
     assert shown["finding_codes"] == sheet["finding_codes"] and _sign(planted, reviewer, shown)
     with pytest.raises(ReviewRefused) as caught:
-        _sign(planted, reviewer, sheet, reviewer_id="human:bob")
+        _sign(planted, reviewer, sheet, reviewer_id="human:bob", require_independent_reviewer=True)
     assert caught.value.code == "not_independent"
     assert coded(caught.value) == {"code": "trail.refused.not_independent", "args": {"reviewer": "human:bob"}}

@@ -16,6 +16,7 @@ from test_case_frame import SHARED_UI_WORDS
 from test_rare_pages_view import COMMAND, OVERVIEW, RESPONSES, SETUP
 
 HERE = Path(__file__).resolve().parent
+MODULE_ON = {"quality_module": True}       # these pages belong to the quality process, which is off by default
 STATIC = HERE.parent / "src" / "aqt_ui" / "static"
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(not NODE, reason="node is not installed")
@@ -100,7 +101,7 @@ def fixture(kind, variant):
 @pytest.mark.parametrize("variant", sorted(VARIANTS))
 def test_the_qualification_case(app_module, kind, variant):
     item, responses = fixture(kind, variant)
-    request = {"item": item, "overview": {**OVERVIEW, "needs": [item]}, "setup": {"checks": []}, "responses": responses}
+    request = {"features": MODULE_ON, "item": item, "overview": {**OVERVIEW, "needs": [item]}, "setup": {"checks": []}, "responses": responses}
     proc = subprocess.run([NODE, str(HERE / "render_case.mjs"), str(app_module)], input=json.dumps(request), text=True, encoding="utf-8",
                           capture_output=True, timeout=15, check=True)
     cases = json.loads(proc.stdout)
@@ -141,7 +142,7 @@ def test_no_command_outside_details_and_the_report_only_when_asked(app_module, k
     for variant in VARIANTS:
         item, responses = fixture(kind, variant)
         for lang in ("en", "de"):
-            request = {"path": f"/case/{item['id']}", "responses": {**RESPONSES, **responses}, "overview": {**OVERVIEW, "needs": [item]},
+            request = {"features": MODULE_ON, "path": f"/case/{item['id']}", "responses": {**RESPONSES, **responses}, "overview": {**OVERVIEW, "needs": [item]},
                        "setup": SETUP, "sessions": [], "lang": lang}
             proc = subprocess.run([NODE, str(HERE / "render_page.mjs"), str(app_module)], input=json.dumps(request), text=True,
                                   encoding="utf-8", capture_output=True, timeout=20)
@@ -154,7 +155,7 @@ def test_no_command_outside_details_and_the_report_only_when_asked(app_module, k
 
 def test_records_show_a_waiting_run_and_open_its_case(app_module):
     _, responses = fixture("detector", "meets")
-    request = {"path": "/records/qualifications?item=web%20guard", "responses": {**RESPONSES, **responses}, "overview": OVERVIEW,
+    request = {"features": MODULE_ON, "path": "/log/qualifications?item=web%20guard", "responses": {**RESPONSES, **responses}, "overview": OVERVIEW,
                "setup": SETUP, "sessions": [], "lang": "en"}
     proc = subprocess.run([NODE, str(HERE / "render_page.mjs"), str(app_module)], input=json.dumps(request), text=True, encoding="utf-8",
                           capture_output=True, timeout=20)

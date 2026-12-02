@@ -796,7 +796,8 @@ class Demo:
         records = list(read_jsonl(self.trail_log))
         try:
             build_review(full_sheet, records, reviewer_id=QM, signer=signer, dispositions={"all": "ok"}, notes={},
-                         reason="weekly review", conclusion="-", registry=load_registry(), tz=TZ)
+                         reason="weekly review", conclusion="-", registry=load_registry(), tz=TZ,
+                         require_independent_reviewer=True)
             refused_code = None
         except ReviewRefused as refused:
             refused_code = refused.code
@@ -824,7 +825,7 @@ class Demo:
                               dispositions=dispositions, notes=notes,
                               reason="Review of the implementation period of change s01",
                               conclusion="no unexplained findings; evidence complete for s01", registry=load_registry(),
-                              tz=TZ)
+                              tz=TZ, require_independent_reviewer=True)
         stored = SocketSink(str(self.sock), spool=False).append(record)
         self.expect(stored["type"] == "trail.review" and stored.get("meaning") == "reviewed",
                     "trail.review signed by the independent QM (meaning reviewed)")

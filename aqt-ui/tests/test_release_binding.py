@@ -193,7 +193,7 @@ DECISIONS = {
 @pytest.mark.parametrize("name", sorted(DECISIONS))
 def test_an_agent_naming_an_unknown_signer_is_refused_and_recorded(name, finished, trail, ui_factory):
     path, extra, refusal_type = DECISIONS[name]
-    client = ui_factory(config=UiConfig(projects=[finished]), peer=AGENT_PEER)
+    client = ui_factory(config=UiConfig(quality_module=True, projects=[finished]), peer=AGENT_PEER)
     client.login()
     before = len(trail_records(trail))
     status, result, _ = client.post(path, {"reason": "agent try", "passphrase": "x" * 12, "signer_id": "human:nobody",

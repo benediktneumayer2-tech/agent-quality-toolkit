@@ -21,16 +21,18 @@ from types import SimpleNamespace
 import uuid
 from pathlib import Path
 
-from aqt_egress.box import GATE, BoxUnavailable, _legacy_tiocsti, linux_seccomp
+from aqt_egress.box import BoxUnavailable, _legacy_tiocsti, linux_seccomp
 from aqt_egress.netns import PROXY_PORT, open_listeners, system_tool
 from aqt_evidence import platform, state_dir
 
 from .activity import (COVERAGE, SESSION_ID, ActivityProblem, SessionLog, _dump, _write_private,
                        control_address, control_listener, folder, local_peer, new_session, observation, system_env, words)
-from .activity_events import GATE_NAME, TRACE_CALLS, Programs, file_changes, interim_baseline, manifest, stamp
+from .activity_events import (GATE_NAME, GATE_SHELL, READ_TRACE_CALLS, TRACE_CALLS, Programs, file_changes,
+                              interim_baseline, manifest, stamp)
 from .activity_grants import (CACHE_PATHS, DEV_TOOLS, SYSTEM_FOLDERS, SYSTEM_LINKS, Mounts, host_sockets,
                               project_grants, safe_grant)
 from .activity_hooks import HOOK_BIN, bind_commands, serve_hooks
+from .activity_reads import Reads
 from .activity_reports import ToolReports
 from .activity_wrappers import HARNESSES, observe_status, terminal_path, without_wrappers
 from .box_setup import box_path, strace_path
@@ -40,6 +42,9 @@ CLAUDE_RO = ("settings.json", "settings.local.json", "CLAUDE.md", "keybindings.j
              "hooks", "plugins", "skills", "agents", "commands", "output-styles")
 LOCAL_ENV = ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "USER", "LOGNAME", "TZ")
 RUNNING_RESCAN = 5.0
+READS_DEFAULT = True
+GATE = ('IFS= read -r go < "/proc/self/fd/$1" && [ "$go" = "$2" ] || exit 125; '
+        'gate_fd=$1; exec {gate_fd}<&-; shift 2; exec "$@"')
 
 
 def check_tools() -> tuple[str, str]:
@@ -346,45 +351,80 @@ class Control:
         return process.returncode
 
 
-def _box_pid(fd: int) -> int:
+class TraceStream:
+    def __init__(self, path: Path, programs: Programs):
+        self.path, self.programs, self.tail = path, programs, b""
+        os.mkfifo(path, 0o600)
+        # Keep the read side open across tracer startup. The descriptor is private to the supervisor.
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+
+    def drain(self) -> bool:
+        try:
+            chunk = os.read(self.fd, 65536)
+        except BlockingIOError:
+            return False
+        lines = (self.tail + chunk).split(b"\n")
+        self.tail = lines.pop()
+        for line in lines:
+            self.programs.line(line.decode("ascii", "replace"))
+        return bool(chunk)
+
+    def finish(self) -> bool:
+        while self.drain():
+            pass
+        return not self.tail
+
+    def close(self) -> None:
+        os.close(self.fd)
+        self.path.unlink(missing_ok=True)
+
+
+def _box_pid(fd: int, trace: TraceStream | None = None) -> int:
     # bwrap may write its info in more than one piece: read until the JSON is complete.
     deadline = time.monotonic() + 8
     raw = b""
-    while (left := deadline - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
-        chunk = os.read(fd, 4096)
-        if not chunk:
-            break
-        raw += chunk
-        try:
-            return int(json.loads(raw)["child-pid"])
-        except ValueError:
-            continue
+    watching = [fd] if trace is None else [fd, trace.fd]
+    while (left := deadline - time.monotonic()) > 0:
+        ready = select.select(watching, [], [], left)[0]
+        if fd in ready:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            raw += chunk
+            try:
+                return int(json.loads(raw)["child-pid"])
+            except ValueError:
+                pass
+        if trace is not None and trace.fd in ready:
+            trace.drain()
     raise ActivityProblem("activity_box_unavailable")
 
 
 class TracedBox:
-    def __init__(self, log: SessionLog, control: Control, args: list[str], command: list[str], bwrap: str, tracer: str, *, stderr=None):
-        self.log = log
+    def __init__(self, log: SessionLog, control: Control, args: list[str], command: list[str], bwrap: str, tracer: str,
+                 programs: Programs, *, stderr=None):
         self.token = uuid.uuid4().hex
         self.block = None
         self.process = None
+        self.trace = None
         outer_r, outer_w = os.pipe()
         inner_r, inner_w = os.pipe()
         gate_r, gate_w = os.pipe()
         fds = [outer_r, outer_w, inner_r, inner_w, gate_r, gate_w]
         try:
-            _write_private(log.raw_trace, b"")
+            self.trace = TraceStream(log.directory / "trace.pipe", programs)
             outer = [bwrap, "--unshare-user", "--unshare-pid", "--as-pid-1", "--die-with-parent",
                      "--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc",
                      "--info-fd", str(outer_w)]
+            calls = TRACE_CALLS if programs.reads is None else f"{TRACE_CALLS},{READ_TRACE_CALLS}"
             trace = [tracer, "-f", "-q", "--seccomp-bpf", "--kill-on-exit", "--interruptible=3",
-                     "-e", f"trace={TRACE_CALLS}", "-e", "signal=none", "-ttt", "-s", "4096", "-y",
-                     "--decode-pids=pidns", "-o", str(log.raw_trace)]
+                     "-e", f"trace={calls}", "-e", "signal=none", "-ttt", "-s", "4096", "-y",
+                     "--decode-pids=pidns", "-o", str(self.trace.path)]
             if control.stopped_at is not None:
                 raise ActivityProblem("activity_start")
             with linux_seccomp(restrict_sockets=True) as seccomp:
                 inner = [bwrap, *args, "--seccomp", str(seccomp), "--info-fd", str(inner_w),
-                         "--", "/bin/sh", "-c", GATE, GATE_NAME, str(gate_r), self.token, *command]
+                         "--", GATE_SHELL, "-c", GATE, GATE_NAME, str(gate_r), self.token, *command]
                 self.process = subprocess.Popen([*outer, "--", *trace, "--", *inner],
                                                 pass_fds=(outer_w, inner_w, gate_r, seccomp), stderr=stderr,
                                                 env={"PATH": os.defpath, "LC_ALL": "C"})
@@ -394,13 +434,13 @@ class TracedBox:
                 os.close(fd)
                 fds.remove(fd)
             self.observer_pid = _box_pid(outer_r)
-            self.init_pid = _box_pid(inner_r)
+            programs.init_pid = self.init_pid = _box_pid(inner_r, self.trace)
+            self.trace.path.unlink()
             self.proc = Path("/proc") / str(self.observer_pid) / "root/proc"
             self.block = gate_w
             fds.remove(gate_w)
         except BaseException:
-            if self.process is not None:
-                self.close()
+            self.close()
             raise
         finally:
             for fd in fds:
@@ -412,11 +452,14 @@ class TracedBox:
         self.block = None
 
     def close(self):
-        self.process.kill()
-        self.process.wait()
+        if self.process is not None:
+            self.process.kill()
+            self.process.wait()
         if self.block is not None:
             os.close(self.block)
             self.block = None
+        if self.trace is not None:
+            self.trace.close()
 
 
 def probe_box(bwrap: str, tracer: str) -> tuple[bool, str | None]:
@@ -438,6 +481,9 @@ def probe_box(bwrap: str, tracer: str) -> tuple[bool, str | None]:
                 args += ["--ro-bind", name, name]
         box = None
         listeners = {}
+        executions = []
+        programs = Programs("/", lambda _source, **row: executions.append(row["exe"]),
+                            lambda *_args, **_fields: None)
 
         async def exercise() -> int:
             addon = Egress(session="setup-probe", session_record=None, writer=Connections(log),
@@ -446,14 +492,18 @@ def probe_box(bwrap: str, tracer: str) -> tuple[bool, str | None]:
             master = make_master(platform.ensure_private_dir(log.directory / "proxy"), addon)
             task = asyncio.create_task(master.run())
             servers = []
+            loop = asyncio.get_running_loop()
+            loop.add_reader(box.trace.fd, box.trace.drain)
             try:
                 servers = await serve_listeners(master, addon, listeners)
                 box.release()
                 code = await asyncio.to_thread(box.process.wait, 8)
                 if task.done():
                     task.result()
+                box.trace.finish()
                 return code
             finally:
+                loop.remove_reader(box.trace.fd)
                 for server in servers:
                     server.close()
                 master.shutdown()
@@ -461,16 +511,11 @@ def probe_box(bwrap: str, tracer: str) -> tuple[bool, str | None]:
                 await asyncio.gather(task, return_exceptions=True)
 
         try:
-            box = TracedBox(log, control, args, ["/usr/bin/true"], bwrap, tracer, stderr=diagnostic)
+            box = TracedBox(log, control, args, ["/usr/bin/true"], bwrap, tracer, programs, stderr=diagnostic)
             facts, listeners = open_listeners(box.init_pid, proc=str(box.proc))
             if not facts.get("loopback") or "proxy" not in listeners:
                 raise ActivityProblem("activity_egress")
             code = asyncio.run(exercise())
-            executions = []
-            reader = Programs("/", lambda _source, **row: executions.append(row["exe"]),
-                              lambda *_args, **_fields: None, init_pid=box.init_pid)
-            for line in log.raw_trace.read_text(encoding="ascii", errors="replace").splitlines():
-                reader.line(line)
             return code == 0 and "/usr/bin/true" in executions, None
         except (OSError, ActivityProblem, BoxUnavailable, subprocess.TimeoutExpired) as error:
             diagnostic.seek(0)
@@ -544,25 +589,17 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
                    own_addresses=host_addresses(), passthrough_tls=True)
     master = make_master(platform.ensure_private_dir(log.directory / "proxy"), addon)
     proxy_task = asyncio.create_task(master.run())
+    loop = asyncio.get_running_loop()
     box = None
     sockets, servers, transports = {}, [], []
-    programs = None
+    reads = Reads(log, session, str(Path.home().resolve())) if coverage["reads"] != "off" else None
+    programs = Programs(str(cwd or session["project"]), log.emit, log.update, reads=reads)
     reports = ToolReports(log)
     start_record = None
     reason = None
     ended = None
     visible: dict[tuple[str, str], tuple[int, dict]] = {}
     baseline = baseline_running = None
-
-    def read_trace(handle) -> None:
-        # Do not consume the tail of a line still being written by strace.
-        position = handle.tell()
-        for raw in handle:
-            if not raw.endswith(b"\n"):
-                handle.seek(position)
-                break
-            programs.line(raw.decode("ascii", "replace"))
-            position += len(raw)
 
     def source_off(code: str, **args) -> None:
         log.emit("session", what="source-off", detail_code=code, detail_args=args)
@@ -633,7 +670,8 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
 
     scan_task = None
     try:
-        box = TracedBox(log, control, box_args, command, *tools)
+        box = TracedBox(log, control, box_args, command, *tools, programs)
+        loop.add_reader(box.trace.fd, box.trace.drain)
         facts, sockets = open_listeners(box.init_pid, proc=str(box.proc), local_ports=(0,) if hook_port else ())
         if not facts.get("loopback"):
             raise ActivityProblem("activity_egress")
@@ -650,7 +688,6 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
             hook_port.write_text(str(listener.getsockname()[1]), encoding="ascii")
             servers.append(await serve_hooks(listener, log.directory, on_hook=reports.hook))
         servers.extend(await serve_listeners(master, addon, sockets))
-        loop = asyncio.get_running_loop()
         for name in ("dns", "dns6"):
             if name in sockets:
                 transport, _ = await loop.create_datagram_endpoint(lambda: ResolverProtocol(addon.on_lookup),
@@ -669,23 +706,22 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
         start_record = await asyncio.to_thread(log.start, session)
         if not complete:
             source_off("file_snapshot_failed", phase="start")
-        programs = Programs(str(cwd or session["project"]), log.emit, log.update, init_pid=box.init_pid)
         scan_task = asyncio.create_task(rescan())
         if control.stopped_at is not None:
             raise ActivityProblem("activity_start")
         box.release()
         control.reply(ready=True)
-        with log.raw_trace.open("rb") as trace:
-            while control.poll_box(box.process) is None:
-                read_trace(trace)
-                if proxy_task.done() and coverage["connections"] != "off":
-                    coverage["connections"] = "off"
-                    source_off("network_recorder_lost")
-                await asyncio.sleep(0.10)
-            ended = stamp()
-            read_trace(trace)
-            if not programs.finish(ended, stopped_at=control.stopped_at):
-                coverage["programs"] = "sampled"
+        while control.poll_box(box.process) is None:
+            if proxy_task.done() and coverage["connections"] != "off":
+                coverage["connections"] = "off"
+                source_off("network_recorder_lost")
+            await asyncio.sleep(0.10)
+        ended = stamp()
+        drained = box.trace.finish()
+        if not programs.finish(ended, stopped_at=control.stopped_at) or not drained:
+            coverage["programs"] = "sampled"
+            if reads is not None:
+                coverage["reads"] = "sampled"
         if control.stopped_at is not None:
             reason = "stopped"
         else:
@@ -702,6 +738,7 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
             coverage["programs"] = "sampled"
     finally:
         if box:
+            loop.remove_reader(box.trace.fd)
             box.close()
         if scan_task:
             scan_task.cancel()
@@ -723,6 +760,10 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
             await check_sockets(snapshot[0], t=ended)
             reports.link()
             reason = reason or "tracer_lost"
+            if reads is not None:
+                if reason == "tracer_lost":
+                    coverage["reads"] = "sampled"
+                reads.finish()
             state = "ended" if reason in ("harness_exited", "stopped") else "lost"
             log.finish(state, reason, ended, coverage, start_record=start_record)
 
@@ -747,10 +788,11 @@ def run_linux(log: SessionLog, project: Path, harness: str, sock: socket.socket,
         try:
             tools = check_tools()
             box_args, command, mounts, version, hook_port = prepare(log, project, harness, extra, bwrap=tools[0], cwd=cwd)
+            reads = "all" if os.environ.get("AQT_ACTIVITY_READS", str(int(READS_DEFAULT))) == "1" else "off"
             session = {"id": log.directory.name, "project": str(project), "harness": harness, "harness_version": version,
                        "started": stamp(), "ended": None, "state": "running", "observed": "partial",
-                       "coverage": dict(COVERAGE), "grants": mounts.grants(), "notes": mounts.notes,
-                       "counts": dict.fromkeys(COVERAGE, 0), "late_sockets": [],
+                       "coverage": {**COVERAGE, "reads": reads}, "grants": mounts.grants(), "notes": mounts.notes,
+                       "counts": {**dict.fromkeys(COVERAGE, 0), "reads": 0}, "late_sockets": [], "own_mounts": None,
                        "late_socket_check": "on" if system_tool("ss") else "off",
                        "log_hash": None, "end_reason": None}
             return asyncio.run(observe(log, control, session, box_args, command, tools, mounts, hook_port, cwd=cwd))

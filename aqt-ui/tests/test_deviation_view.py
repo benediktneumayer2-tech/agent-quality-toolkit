@@ -15,10 +15,11 @@ from test_case_frame import SHARED_UI_WORDS, deviation_fixture
 from test_rare_pages_view import COMMAND, OVERVIEW, RESPONSES, SETUP
 
 HERE = Path(__file__).resolve().parent
+MODULE_ON = {"quality_module": True}       # these pages belong to the quality process, which is off by default
 STATIC = HERE.parent / "src" / "aqt_ui" / "static"
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(not NODE, reason="node is not installed")
-PAGE = "/records/deviations/DEV-0001"
+PAGE = "/log/deviations/DEV-0001"
 INVESTIGATION = {"whys": ["The agent released its own input", "No rule forbids it"], "factors": [{"category": "method", "text": "No rule"}],
                  "root_cause": "AGENTS.md has no rule about it", "root_category": "instructions"}
 ACTION = {"action_id": "CAPA-0001-1", "kind": "corrective", "description": "Add the rule", "path": "AGENTS.md", "before_sha256": None,
@@ -92,7 +93,7 @@ def shown(state):
 
 
 def case_render(app_module, state):
-    fixture = {"item": None, "overview": {**OVERVIEW, "needs": []}, "setup": {"checks": []}, "path": PAGE,
+    fixture = {"features": MODULE_ON, "item": None, "overview": {**OVERVIEW, "needs": []}, "setup": {"checks": []}, "path": PAGE,
                "responses": {"/api/capa/DEV-0001": shown(state)}}
     proc = subprocess.run([NODE, str(HERE / "render_case.mjs"), str(app_module)], input=json.dumps(fixture), text=True, encoding="utf-8",
                           capture_output=True, timeout=15, check=True)
@@ -100,7 +101,7 @@ def case_render(app_module, state):
 
 
 def page_render(app_module, lang="en", steps=None, state="investigation"):
-    request = {"path": PAGE, "responses": {**RESPONSES, "/api/capa/DEV-0001": shown(state)}, "overview": OVERVIEW, "setup": SETUP,
+    request = {"features": MODULE_ON, "path": PAGE, "responses": {**RESPONSES, "/api/capa/DEV-0001": shown(state)}, "overview": OVERVIEW, "setup": SETUP,
                "sessions": [], "lang": lang, "steps": steps or []}
     proc = subprocess.run([NODE, str(HERE / "render_page.mjs"), str(app_module)], input=json.dumps(request), text=True, encoding="utf-8",
                           capture_output=True, timeout=20)
@@ -178,7 +179,7 @@ def test_the_form_takes_its_lists_from_the_core(app_module):
     fixture = shown("investigation")
     fixture["choices"] = {**fixture["choices"], "root_categories": [*fixture["choices"]["root_categories"], "new-kind"],
                           "whys": {"min": 2, "max": 4}}
-    request = {"path": PAGE, "responses": {**RESPONSES, "/api/capa/DEV-0001": fixture}, "overview": OVERVIEW, "setup": SETUP, "sessions": [],
+    request = {"features": MODULE_ON, "path": PAGE, "responses": {**RESPONSES, "/api/capa/DEV-0001": fixture}, "overview": OVERVIEW, "setup": SETUP, "sessions": [],
                "lang": "en", "steps": [{"click": "Record the investigation"}, {"options": "inv-root_category-"}]}
     proc = subprocess.run([NODE, str(HERE / "render_page.mjs"), str(app_module)], input=json.dumps(request), text=True, encoding="utf-8",
                           capture_output=True, timeout=20)
@@ -193,7 +194,7 @@ def test_the_overdue_case_offers_the_form_and_shows_no_command_outside_details(a
     capa = {**RESPONSES["/api/capa"], "deviations": [{"dev_id": "DEV-0001", "title": "Sample investigation", "state": "open", "severity": "minor",
                                                       "overdue": True, "due": "2026-10-01T09:00:00Z"}]}
     for lang, keys in (("en", ["Record the investigation", "Copy for the agent"]), ("de", ["Untersuchung erfassen", "Für den Agenten kopieren"])):
-        request = {"path": "/case/capa:overdue", "responses": {**RESPONSES, "/api/capa": capa, "/api/capa/DEV-0001": shown("investigation")},
+        request = {"features": MODULE_ON, "path": "/case/capa:overdue", "responses": {**RESPONSES, "/api/capa": capa, "/api/capa/DEV-0001": shown("investigation")},
                    "overview": {**OVERVIEW, "needs": [item]}, "setup": SETUP, "sessions": [], "lang": lang,
                    "steps": [{"click": keys[0]}, {"set": "inv-whys-", "value": "One why"}, {"poll": True}, {"route": True}, {"read": "inv-whys-"}]}
         proc = subprocess.run([NODE, str(HERE / "render_page.mjs"), str(app_module)], input=json.dumps(request), text=True, encoding="utf-8",
@@ -223,7 +224,7 @@ def test_the_plan_form_starts_empty_takes_the_core_lists_and_keeps_typed_text(ap
 def test_i_did_it_myself_waits_for_a_changed_file(app_module):
     fixture = shown("planned")
     fixture["actions"] = [{**PLANNED, "current_sha256": H1}]                 # unchanged since the plan
-    request = {"path": PAGE, "responses": {**RESPONSES, "/api/capa/DEV-0001": fixture}, "overview": OVERVIEW, "setup": SETUP, "sessions": [],
+    request = {"features": MODULE_ON, "path": PAGE, "responses": {**RESPONSES, "/api/capa/DEV-0001": fixture}, "overview": OVERVIEW, "setup": SETUP, "sessions": [],
                "lang": "en"}
     proc = subprocess.run([NODE, str(HERE / "render_page.mjs"), str(app_module)], input=json.dumps(request), text=True, encoding="utf-8",
                           capture_output=True, timeout=20)

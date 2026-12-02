@@ -54,6 +54,7 @@ def test_approve_exact_hash_then_run_once(people, make, tmp_path):
 
 def test_preparer_cannot_approve_own_action(people):
     alice = people["human:alice"]
+    alice.settings.action_policy.distinct_from_author = True
     view = alice.actions.prepare("command", "self", {"argv": ["true"]},
                                  who=actor("human", "human:alice"))
     with pytest.raises(Refused) as refused:

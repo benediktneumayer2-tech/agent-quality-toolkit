@@ -300,7 +300,7 @@ def test_guided_setup_resumes_each_step_with_no_service_manager(tmp_path):
         second.recorder.close()
 
 
-def test_git_init_only_initializes_a_connected_folder_and_enables_its_checks(tmp_path):
+def test_git_init_only_initializes_a_connected_folder_and_offers_change_checks(tmp_path):
     project_path = tmp_path / "project"
     project_path.mkdir()
     other = tmp_path / "other"
@@ -320,8 +320,10 @@ def test_git_init_only_initializes_a_connected_folder_and_enables_its_checks(tmp
     assert post(core, route, {"project": str(project_path)}) == (200, {"ok": True})
     after = get(core, "/api/projects")[1]["projects"][0]
     rows = {row["id"]: row for row in after["checks"]}
-    assert after["git"] and rows["change.settings"]["result"] == "warn"
-    assert get(core, "/api/changes")[1]["projects"][0]["error"] is None
+    assert after["git"] and not after["change_checks"] and rows["change.settings"]["result"] == "skip"
+    preview = get(core, "/api/projects/preview", path=str(project_path))[1]
+    assert next(row for row in preview["items"] if row["id"] == "change.settings")["can_apply"]
+    assert not get(core, "/api/changes")[1]["projects"]
     config = project_path / ".git" / "config"
     before = (config.read_bytes(), config.stat().st_mtime_ns)
     assert post(core, route, {"project": str(project_path)}) == (200, {"ok": True})
@@ -378,7 +380,7 @@ def test_connecting_from_an_appimage_installs_the_launcher_before_the_hooks(tmp_
     settings = json.loads((repo / ".claude/settings.json").read_text())
     assert all(shlex.split(handler["command"])[0] == str(launcher)
                for groups in settings["hooks"].values() for group in groups for handler in group["hooks"])
-    ctx = project.ProjectContext(root=repo)
+    ctx = project.ProjectContext(root=repo, change_checks=False)
     assert project.check_hooks(ctx).result == checks.OK
 
 
@@ -419,7 +421,7 @@ def test_reconnecting_updates_existing_project_hooks_in_place(tmp_path, monkeypa
         {event: len(groups) for event, groups in after["hooks"].items()}
     assert all(shlex.split(handler["command"])[0] == str(checks.bundled_hook_launcher())
                for groups in after["hooks"].values() for group in groups for handler in group["hooks"])
-    assert project.check_hooks(project.ProjectContext(root=repo)).result == checks.OK
+    assert project.check_hooks(project.ProjectContext(root=repo, change_checks=False)).result == checks.OK
 
 
 @pytest.mark.parametrize("path", ["", "relative/dir", "/does/not/exist"])
