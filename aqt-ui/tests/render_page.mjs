@@ -125,6 +125,8 @@ const defaults = { "/api/overview": overview, "/api/sessions": { sessions: sessi
 const posted = [];
 const bodies = [];
 globalThis.fetch = async (url, options) => {
+  // a slow machine, for tests of the waiting itself: SLOW_MS of busy time per request
+  if (process.env.SLOW_MS) { const end = Date.now() + Number(process.env.SLOW_MS); while (Date.now() < end) { /* busy */ } }
   requested.push(url);
   if (options && options.method === "POST") { posted.push(url); bodies.push(JSON.parse(options.body || "null")); }
   const answers = { ...defaults, ...responses };
@@ -137,8 +139,20 @@ const app = await import(moduleUrl.href);
 const { S, route } = app;
 Object.assign(S, { overview, mode: { decisions: true }, setup, sessions: sessions ?? null, installed: { aqt_signoff: true, aqt_capa: true }, setupState: { step: "done", done: [], resume: false },
   platform: platform ?? null, features: features || {}, ...(projects ? { projects } : {}) });
+// Wait until the page is quiet: no new request for three looks in a row (at most 3 s). A fixed wait is not enough on a
+// slow machine, where what a step starts (a request, then a redraw in a timer) can take longer than the wait.
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function settle() {
+  let seen = -1;
+  let quiet = 0;
+  for (const end = Date.now() + 3000; quiet < 3 && Date.now() < end;) {
+    await sleep(20);
+    quiet = requested.length === seen ? quiet + 1 : 0;
+    seen = requested.length;
+  }
+}
 await route();
-await new Promise((resolve) => setTimeout(resolve, 50));
+await settle();
 
 const everything = () => [...elements(main), ...document.body.children.flatMap((pad) => [...elements(pad)])];
 const byId = (prefix) => everything().find((node) => String(node.attrs.id || "").startsWith(prefix));
@@ -156,7 +170,7 @@ for (const step of steps || []) {
   else if (step.options) reads.push({ options: byId(step.options).children.map((option) => option.attrs.value) });
   else if (step.checked) reads.push({ checked: Object.hasOwn(byId(step.checked).attrs, "checked") });
   else if (step.read) { const field = byId(step.read); reads.push(field ? { value: field.value ?? "", hidden: !!field.parentNode && hiddenAbove(field) } : null); }
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settle();
 }
 function hiddenAbove(node) { for (let at = node; at; at = at.parentNode) if (at.hidden) return true; return false; }
 
