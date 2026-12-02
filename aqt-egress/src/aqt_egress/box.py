@@ -114,21 +114,20 @@ def linux_seccomp(*, restrict_sockets: bool = False) -> Iterator[int]:
         # Kernels before 5.4 also accepted the untagged x32 ioctl number.
         ioctl_numbers = (ioctl, 514) if lib.seccomp_arch_native() == 0xc000003e else (ioctl,)  # SCMP_ARCH_X86_64
         # ioctl's request is an unsigned int, so match its low 32 bits (SCMP_CMP_MASKED_EQ).
-        rules = [(number, _SeccompArg(1, 7, 0xffffffff, request))
+        rules = [(number, _SeccompArg(1, 7, 0xffffffff, request), errno.EPERM)
                  for number in ioctl_numbers for request in (termios.TIOCSTI, termios.TIOCLINUX)]
+        # io_uring operations do not pass through the individual open or socket syscalls.
+        for name in (b"io_uring_setup", b"io_uring_enter", b"io_uring_register"):
+            number = lib.seccomp_syscall_resolve_name(name)
+            if number < 0:
+                raise BoxUnavailable("libseccomp does not know the native io_uring syscalls")
+            rules.append((number, None, errno.ENOSYS))
         if restrict_sockets:
-            # The network namespace does not isolate AF_VSOCK. io_uring can
-            # create and connect sockets without going through socket().
-            socket_rules = (
-                (b"socket", _SeccompArg(0, 4, getattr(socket, "AF_VSOCK", 40), 0)),  # SCMP_CMP_EQ
-                (b"io_uring_setup", None),
-            )
-            for name, arg in socket_rules:
-                if (number := lib.seccomp_syscall_resolve_name(name)) >= 0:
-                    rules.append((number, arg))
-        deny = 0x00050000 | errno.EPERM    # SCMP_ACT_ERRNO
-        for number, arg in rules:
-            if lib.seccomp_rule_add_array(ctx, deny, number, int(arg is not None),
+            # The network namespace does not isolate AF_VSOCK.
+            if (number := lib.seccomp_syscall_resolve_name(b"socket")) >= 0:
+                rules.append((number, _SeccompArg(0, 4, getattr(socket, "AF_VSOCK", 40), 0), errno.EPERM))
+        for number, arg, error in rules:
+            if lib.seccomp_rule_add_array(ctx, 0x00050000 | error, number, int(arg is not None),  # SCMP_ACT_ERRNO
                                           ctypes.byref(arg) if arg is not None else None) != 0:
                 raise BoxUnavailable("could not add a rule to the Linux seccomp filter")
         with tempfile.TemporaryFile() as filter_file:

@@ -37,13 +37,23 @@ def _aqt_hook(exe: str, argv: list[str]) -> bool:
 
 
 GATE_NAME = "aqt-activity-gate"
+GATE_SHELL = "/bin/bash"
 TRACE_CALLS = "execve,execveat,clone,clone3,fork,vfork,chdir,fchdir,set_robust_list"
+READ_TRACE_CALLS = "openat,?open,openat2,?creat,mount,move_mount,open_tree,fsmount,pivot_root,chroot,unshare,setns"
+_OPENS = {"open", "openat", "openat2", "creat"}
+_MOUNT_CHANGES = {"mount", "move_mount", "pivot_root", "chroot"}
+_FORKS = {"clone", "clone3", "fork", "vfork"}
 _LINE = re.compile(r"^(\d+)\s+(\d+\.\d+)\s+(.*)$")
 _RETURN = re.compile(r"\)\s+= (\d+)(?: /\* (\d+) in strace's PID NS \*/)?$")
 _STRING = r'"(?:\\.|[^"\\])*"'
 _ARGUMENT = re.compile(_STRING)
-_EXEC = re.compile(r"\b(execve|execveat)\((.*)")
+_FD_PATH = re.compile(r"<(/[^<>]*)>")
+_OPEN_TARGET = re.compile(rf"(?:(?:AT_FDCWD|-?\d+)(?:<(?P<base>/[^<>]*)>)?, )?(?P<name>{_STRING})")
+_OPEN_RESULT = re.compile(r"\)\s+= (?:(?P<fd>\d+)(?:<(?P<path>[^<>]*)>)?|-(?:1 (?P<errno>[A-Z0-9_]+) \(.*\)))$")
+_OPEN_FLAG = re.compile(r"\bO_[A-Z0-9_]+\b")
+_REFUSED = {"ENOENT", "ENOTDIR", "EACCES", "EPERM"}
 _GONE = re.compile(r"\+\+\+ (?:exited with (\d+)|killed by (SIG\w+)(?: \(core dumped\))?) \+\+\+")
+_EXEC_PID = re.compile(r" <pid changed to (\d+) \.\.\.>$")
 
 
 def stamp(seconds: float | None = None) -> str:
@@ -59,11 +69,16 @@ def _string(token: str) -> str:
         return token[1:-1]
 
 
-def _exec_arguments(call: str, args: str, cwd: str) -> tuple[str, list[str]] | None:
-    path = _ARGUMENT.search(args)
-    if not path:
+def _trace_path(value: str) -> str:
+    # strace quotes bytes inside both C strings and -y's <descriptor paths>.
+    return codecs.escape_decode(value.encode("ascii"))[0].decode("utf-8", "surrogateescape") if "\\" in value else value
+
+
+def _exec_arguments(call: str, args: str) -> tuple[str, list[str], str | None] | None:
+    target = _OPEN_TARGET.match(args) if call == "execveat" else _ARGUMENT.match(args)
+    if not target:
         return None
-    argv_start = args.find("[", path.end())
+    argv_start = args.find("[", target.end())
     if argv_start < 0:
         return None
     # Skip the strings before searching for the closing bracket (an arg can contain one).
@@ -75,14 +90,45 @@ def _exec_arguments(call: str, args: str, cwd: str) -> tuple[str, list[str]] | N
         if args[at:at + 2] != ", ":
             break
         at += 2
-    name = _string(path[0])
-    base = cwd
-    if call == "execveat":
-        # With -y, strace spells directory or executable descriptors as 3</path>.
-        fd = re.search(r"<(/[^>]*)>", args[:path.start()])
-        if fd:
-            base = fd[1]
-    return os.path.normpath(os.path.join(base, name)), argv
+    name = _string(target["name"] if call == "execveat" else target[0])
+    base = target["base"] if call == "execveat" else None
+    return name, argv, _trace_path(base) if base else None
+
+
+@dataclass(frozen=True)
+class Open:
+    path: str | None
+    directory: bool = False
+    refused: bool = False
+    resolved: bool = True
+
+
+def _open_arguments(name: str, args: str) -> Open | None:
+    target = _OPEN_TARGET.match(args)
+    result = _OPEN_RESULT.search(args, target.end() if target else 0)
+    if not result:
+        return None
+    if result["fd"] is not None:
+        flags = set(_OPEN_FLAG.findall(args, target.end() if target else 0, result.start()))
+        if name == "creat" or not flags.intersection(("O_RDONLY", "O_RDWR")) or "O_PATH" in flags:
+            return None
+        if (path := result["path"]) and path.startswith("/"):
+            return Open(_trace_path(path), directory="O_DIRECTORY" in flags)
+        # A readable descriptor without a decoded path cannot support an all-files claim.
+    elif result["errno"] not in _REFUSED:
+        return None
+    path = _trace_path(target["name"][1:-1]) if target else None
+    if path and target["base"]:
+        path = os.path.join(_trace_path(target["base"]), path)
+    return Open(path, refused=result["errno"] is not None, resolved=False)
+
+
+@dataclass(frozen=True)
+class ProgramRef:
+    seq: int
+    pid: int
+    exe: str
+    harness: bool
 
 
 @dataclass
@@ -92,6 +138,7 @@ class Process:
     cwd: list[str]                  # shared when the kernel shares CLONE_FS
     hook: bool = False
     chain: list[int] = field(default_factory=list)
+    program: ProgramRef | None = None
 
 
 class Programs:
@@ -102,9 +149,10 @@ class Programs:
     preceding it, other applications, and unsuccessful PATH lookups stay out.
     """
 
-    def __init__(self, project: str, emit, update, *, init_pid: int):
+    def __init__(self, project: str, emit, update, *, init_pid: int | None = None, reads=None):
         self.project, self.emit, self.update = project, emit, update
         self.init_pid = init_pid
+        self.reads = reads
         self.root_pid: int | None = None
         self.root_exit: int | None = None
         self.harness_pid: int | None = None
@@ -113,7 +161,7 @@ class Programs:
         self.kills: list[tuple[int, float]] = []
         self.inflight: dict[int, tuple[str, str]] = {}
         self.processes: dict[int, Process] = {}
-        self.pending: dict[int, list[tuple[str, str]]] = {}
+        self.pending: dict[int, list[tuple[str, str, object]]] = {}
         self.active: dict[int, int] = {}
         self.children: dict[int, set[int]] = {}
         self.exits: dict[int, float] = {}
@@ -127,7 +175,8 @@ class Programs:
         if self.root_pid is None:
             self.root_pid = pid
         if call.endswith("<unfinished ...>"):
-            self.inflight[pid] = (t, call.removesuffix("<unfinished ...>"))
+            if not call.startswith("set_robust_list(") and (self.began or call.startswith("execve(")):
+                self.inflight[pid] = (t, call.removesuffix("<unfinished ...>"))
             return
         if call.startswith("<... "):
             previous = self.inflight.pop(pid, None)
@@ -135,31 +184,56 @@ class Programs:
                 return
             t, prefix = previous
             call = prefix + call.split(" resumed>", 1)[1]
-        self._handle(pid, t, call)
-
-    def _handle(self, pid: int, t: str, call: str) -> None:
         exit_match = _GONE.fullmatch(call)
         if exit_match and pid == self.root_pid:
             self.root_exit = self._exit(exit_match)
         if not self.began:
-            if not call.startswith('execve("/bin/sh",') or not _RETURN.search(call):
+            if not call.startswith(f'execve("{GATE_SHELL}",') or not _RETURN.search(call):
                 return
-            execution = _exec_arguments("execve", call[len("execve("):], self.project)
+            execution = _exec_arguments("execve", call[len("execve("):])
             if execution is None or execution[1][3:4] != [GATE_NAME]:
                 return
             self.began = True
             self.harness_pid = pid
-            self.processes[pid] = Process(self.init_pid, pid, [self.project])
+            self.processes[pid] = Process(None, pid, [self.project])
             return
         if pid in (self.root_pid, self.init_pid):
             return
+        if exit_match:
+            self._handle(pid, t, "exit", self._exit(exit_match))
+            return
+        name, _, args = call.partition("(")
+        if name in _OPENS:
+            if self.reads is not None and (opening := _open_arguments(name, args)) is not None:
+                self._handle(pid, t, "open", opening)
+            return
+        if name in ("execve", "execveat") and (moved := _EXEC_PID.search(call)):
+            if execution := _exec_arguments(name, args):
+                self._handle(pid, t, "thread-exec", (int(moved[1]), execution))
+            return
+        if name == "set_robust_list" or not (result := _RETURN.search(call)):
+            return
+        if name in _FORKS:
+            child = int(result[2] or result[1])
+            if child:
+                self._handle(pid, t, "spawn", (child, "CLONE_THREAD" in args, "CLONE_PARENT" in args, "CLONE_FS" in args))
+        elif name == "chdir" and (dest := _ARGUMENT.match(args)):
+            self._handle(pid, t, "cwd", _string(dest[0]))
+        elif name == "fchdir" and (dest := _FD_PATH.search(args)):
+            self._handle(pid, t, "cwd", _trace_path(dest[1]))
+        elif name in ("execve", "execveat") and (execution := _exec_arguments(name, args)):
+            self._handle(pid, t, "exec", execution)
+        elif self.reads is not None and name in _MOUNT_CHANGES:
+            self._handle(pid, t, "mount", name)
+
+    def _handle(self, pid: int, t: str, event: str, value) -> None:
         proc = self.processes.get(pid)
         if proc is None:
             # vfork (and occasionally clone) returns after the first child line.
-            self.pending.setdefault(pid, []).append((t, call))
+            self.pending.setdefault(pid, []).append((t, event, value))
             return
-        if exit_match:
-            code = self._exit(exit_match)
+        if event == "exit":
+            code = value
             if pid == self.harness_pid:
                 self.harness_ended = float(t)
             if code == -signal.SIGKILL and pid in self.active:
@@ -172,39 +246,43 @@ class Programs:
             self.children.get(proc.parent, set()).discard(pid)
             self.processes.pop(pid, None)
             return
-        result = _RETURN.search(call)
-        if not result:
+        if event == "spawn":
+            child, thread, same_parent, shared_cwd = value
+            parent = proc.parent if thread or same_parent else proc.group
+            self.processes[child] = Process(parent, proc.group if thread else child,
+                                            proc.cwd if shared_cwd else proc.cwd.copy(), proc.hook, program=proc.program)
+            if parent is not None and not thread:
+                self.children.setdefault(parent, set()).add(child)
+            for item in self.pending.pop(child, ()):
+                self._handle(child, *item)
             return
-        if call.startswith(("clone(", "clone3(", "vfork(", "fork(")):
-            child = int(result[2] or result[1])
-            if child:
-                thread = "CLONE_THREAD" in call
-                parent = proc.parent if thread or "CLONE_PARENT" in call else proc.group
-                self.processes[child] = Process(parent, proc.group if thread else child,
-                                                proc.cwd if "CLONE_FS" in call else proc.cwd.copy(),
-                                                proc.hook)
-                if parent is not None and not thread:
-                    self.children.setdefault(parent, set()).add(child)
-                for child_t, child_call in self.pending.pop(child, ()):
-                    self._handle(child, child_t, child_call)
+        if event == "cwd":
+            proc.cwd[0] = os.path.normpath(os.path.join(proc.cwd[0], value))
             return
-        if call.startswith("chdir("):
-            dest = _ARGUMENT.search(call)
-            if dest:
-                proc.cwd[0] = os.path.normpath(os.path.join(proc.cwd[0], _string(dest[0])))
+        if event == "open":
+            if proc.program is not None:
+                self.reads.opened(t, proc.program, proc.cwd[0], value)
             return
-        if call.startswith("fchdir("):
-            dest = re.search(r"<(/[^>]*)>", call)
-            if dest:
-                proc.cwd[0] = dest[1]
+        if event == "mount":
+            if proc.program is not None:
+                self.reads.mounted(t, proc.program, value)
             return
-        match = _EXEC.match(call)
-        if match and (execution := _exec_arguments(match[1], match[2], proc.cwd[0])):
-            exe, argv = execution
+        if event == "thread-exec":
+            # A successful exec from a thread takes over the leader's PID.
+            leader, execution = value
+            self.processes.pop(pid)
+            self.inflight.pop(leader, None)
+            self.processes.setdefault(leader, proc).cwd = proc.cwd.copy()
+            self._handle(leader, t, "exec", execution)
+            return
+        if event == "exec":
+            name, argv, base = value
+            exe = os.path.normpath(os.path.join(base or proc.cwd[0], name))
             self._end(pid, t, None)
             tags = {}
             if pid == self.harness_pid and not self.harness_marked:
                 tags["harness"] = self.harness_marked = True
+                proc.parent = self.init_pid
             if proc.parent in self.exits and self.exits[proc.parent] <= float(t):
                 tags["background"] = True
             if not proc.hook and _aqt_hook(exe, argv):
@@ -217,6 +295,7 @@ class Programs:
             seq = self.emit("program", t=stamp(float(t)), pid=pid, ppid=proc.parent, exe=exe,
                             argv=argv, cwd=proc.cwd[0], exit=None, ended=None, **tags)
             self.active[pid] = seq
+            proc.program = ProgramRef(seq, proc.group, exe, bool(tags.get("harness")))
             if not proc.hook:
                 proc.chain.append(seq)
 
@@ -237,10 +316,11 @@ class Programs:
     def finish(self, ended: str, *, stopped_at: float | None = None) -> bool:
         # Salvage successful execs whose fork line did not make it out before the tracer died.
         complete = not self.pending and not self.inflight
-        for pid, pending in list(self.pending.items()):
+        while self.pending:
+            pid, pending = self.pending.popitem()
             self.processes[pid] = Process(None, pid, [self.project])
-            for t, call in pending:
-                self._handle(pid, t, call)
+            for item in pending:
+                self._handle(pid, *item)
         for seq, when in self.kills:
             if ((stopped_at is not None and when >= stopped_at)
                     or (self.harness_ended is not None and when >= self.harness_ended)):
