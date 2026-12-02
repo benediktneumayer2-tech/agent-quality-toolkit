@@ -8,6 +8,10 @@
   check) and `expected_report_sha256` (another report raises `RunChanged`, nothing is recorded), and refuses a run
   whose protocol is not the one locked for its subject now.
 
+## 0.3.1 — 2026-12-01
+
+- Version bump only, to match the other AQT packages.
+
 ## 0.3.0 — 2026-11-14
 
 - Packaging: released at 0.3.0, the version of every AQT package; the other AQT packages it needs are required at `>=0.3,<0.4`.

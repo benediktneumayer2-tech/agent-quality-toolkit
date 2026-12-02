@@ -11,6 +11,10 @@
   `expected_sha256` (the content the caller was shown; another content now raises `Changed`, nothing is recorded) and
   a `reason`, also as `action implement --reason`: the audit trail refuses a person's implementation without one.
 
+## 0.3.1 — 2026-12-01
+
+- Version bump only, to match the other AQT packages.
+
 ## 0.3.0 — 2026-11-14
 
 - Packaging: released at 0.3.0, the version of every AQT package; the other AQT packages it needs are required at `>=0.3,<0.4`.
