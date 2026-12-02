@@ -37,7 +37,7 @@ def _aqt_hook(exe: str, argv: list[str]) -> bool:
 
 
 GATE_NAME = "aqt-activity-gate"
-TRACE_CALLS = "execve,execveat,clone,clone3,fork,vfork,chdir,fchdir"
+TRACE_CALLS = "execve,execveat,clone,clone3,fork,vfork,chdir,fchdir,set_robust_list"
 _LINE = re.compile(r"^(\d+)\s+(\d+\.\d+)\s+(.*)$")
 _RETURN = re.compile(r"\)\s+= (\d+)(?: /\* (\d+) in strace's PID NS \*/)?$")
 _STRING = r'"(?:\\.|[^"\\])*"'
