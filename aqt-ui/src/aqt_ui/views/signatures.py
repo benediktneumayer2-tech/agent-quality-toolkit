@@ -10,13 +10,15 @@ import hashlib
 import os
 import stat
 from pathlib import Path
+from threading import Lock
 from typing import Callable
 
 from aqt_evidence import HumanCheckError, platform
 
-from . import NotFound, UsageProblem, coded_fields, message, require
+from . import NotFound, Stale, UsageProblem, coded_fields, message, require
 
 MAX_FILE_BYTES = 64 * 1024 * 1024
+REPLACE_LOCK = Lock()
 
 
 def bounded_file_hash(path: Path) -> str:
@@ -45,7 +47,8 @@ def bounded_file_hash(path: Path) -> str:
     return "sha256:" + digest.hexdigest()
 
 
-def open_signoff(*, passphrase: str | None = None, human_check: Callable | None = None):
+def open_signoff(*, passphrase: str | None = None, human_check: Callable | None = None,
+                 new_passphrase: str | None = None):
     """A ``Signoff`` for the UI: the passphrase (if any) as a one-shot ``StaticPassphrase``, the
     terminal check replaced by the per-request guard. Refusals are recorded by aqt-signoff itself."""
     require("aqt_signoff", "aqt-signoff")
@@ -66,7 +69,33 @@ def open_signoff(*, passphrase: str | None = None, human_check: Callable | None 
                 code = "agent_context" if error.context.is_agent else "no_tty"
                 raise self.refuse(attempted, who, code, message(error), error.context.markers) from None
 
-    return GuardedSignoff.open(authenticator=StaticPassphrase(passphrase or ""), require_tty=False)
+    auth = StaticPassphrase(passphrase or "", new=new_passphrase)
+    return GuardedSignoff.open(authenticator=auth, require_tty=False)
+
+
+def replace_key(passphrase: str, new_passphrase: str, human_check: Callable) -> dict:
+    """Rotate the desk signer's key using the same operation as ``aqt signoff init --add-key``."""
+    from .changes import guard_first, signoff_call
+
+    so = open_signoff(passphrase=passphrase, new_passphrase=new_passphrase, human_check=human_check)
+
+    def rotate():
+        guard_first(so, "init", None)
+        if not passphrase or not new_passphrase:
+            raise UsageProblem("Give the current and new passphrases.")
+        active = [row for row in signer_rows(so) if row["active_key"]]
+        if not active:
+            raise Stale("There is no active key to replace. Open Settings again.")
+        signer = next((row for row in active if row["id"] == so.settings.signer), active[0])
+        return so.init_signer(signer["id"], "", "", add_key=True, replace_only=True)
+
+    with REPLACE_LOCK:
+        stored, refusal = signoff_call(so, rotate, auth_failure_record=False)
+    if refusal:
+        return refusal
+    data = stored["data"]
+    return {"ok": True, "record_id": stored["id"], "record_type": stored["type"], "time": stored["time"],
+            "signer_id": data["signer"], "key_id": data["key_id"]}
 
 
 def signer_rows(so) -> list[dict]:

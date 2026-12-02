@@ -67,10 +67,10 @@ from aqt_evidence import HumanCheckError, Text, platform
 
 from . import __version__
 from .activity import ActivityProblem, Sessions, words as activity_words
-from .config import UiConfig, load_config
+from .config import CONFIG_LOCK, UiConfig, load_config, ui_config_path
 from .guard import Guard, Mode, parent_peer, startup_mode
 from .recorder import Recorder
-from .views import (NotInstalled, UsageProblem, ViewProblem, coded_fields, install_command, installed, message,
+from .views import (NotInstalled, Stale, UsageProblem, ViewProblem, coded_fields, install_command, installed, message,
                     refusal_text)
 from .views.trail import PAGE
 
@@ -144,6 +144,7 @@ class Request:
     human_check: Callable[[], Callable]         # makes the package's human check of a decision
     shown: dict
     secret: str | None = field(default=None, repr=False)
+    new_secret: str | None = field(default=None, repr=False)
 
     def read_body(self) -> dict:
         value = self.body() if callable(self.body) else self.body
@@ -171,7 +172,7 @@ class Core:
         self.recorder = Recorder()
         self.activity = Sessions(self.trail)
         self.trail_attention = TrailAttention(clock)
-        self.changes = ChangesView(config.projects)
+        self.changes = ChangesView(config.projects, config.change_checks)
         self.shown: dict = {}       # quarantine pages sent; the core has one session, the HTTP server one per browser
 
     def start_recorder(self) -> None:
@@ -192,12 +193,14 @@ class Core:
         return SignaturesView()
 
     def session_info(self) -> dict:
+        self.reload_config()
         views = ("aqt_quarantine", "aqt_signoff", "aqt_change", "aqt_capa", "aqt_validate")
         return {"mode": self.mode.as_dict(), "version": __version__,
                 "installed": {name: installed(name) for name in views},
                 "install": {name.replace("_", "-"): install_command(name.replace("_", "-"))
                             for name in views if not installed(name)},
                 "projects": [str(p) for p in self.config.projects],
+                "features": {"quality_module": self.config.quality_module},
                 "platform": platform.SYSTEM}          # the UI shows Codex and Observe every start on Linux only
 
     def handle(self, method: str, path: str, query: dict, body=None, *,
@@ -222,19 +225,28 @@ class Core:
                                **coded_fields("message", error))
         except Exception as error:  # noqa: BLE001 - never crash the core; never echo the request
             detail = traceback.format_exc()
-            if request.secret:
-                detail = detail.replace(request.secret, REMOVED)
+            for secret in (request.secret, request.new_secret):
+                if secret:
+                    detail = detail.replace(secret, REMOVED)
             self.log(f"aqt-ui internal error: {detail}")
             response = problem(500, f"internal error: {type(error).__name__}")
-        if request.secret and response.text is None and response.data is None:
-            response.body = scrub(response.body, request.secret)
-        request.secret = None
+        if response.text is None and response.data is None:
+            response.body = scrub(scrub(response.body, request.secret), request.new_secret)
+        request.secret = request.new_secret = None
         return response
 
     def _route(self, req: Request) -> Response:
         query = req.query
         parts = [part for part in req.path.split("/")[2:] if part]
         route = (req.method, *parts)
+        quality_route = (route[1:2] in (("capa",), ("qualifications",))
+                         or route[1:3] in (("trail", "review"), ("trail", "review-params")))
+        if quality_route or route[1:2] in (("change",), ("changes",)) or route == ("GET", "trail", "status"):
+            self.reload_config()
+        if quality_route and not self.config.quality_module:
+            if req.method == "POST":
+                self.log(f"aqt-ui {req.path}: refused (module_off)")
+            return problem(404, "The quality module is off.", reason_code="module_off")
         if route == ("GET", "session"):
             return Response(200, self.session_info())
         if route == ("GET", "overview"):
@@ -267,7 +279,8 @@ class Core:
             started = self.trail.verify_now()
             return Response(202, {"ok": True, "started": started})
         if route == ("GET", "trail", "status"):
-            return Response(200, {"status": self.trail.status(), "alcoa": self.trail.alcoa()})
+            return Response(200, {"status": self.trail.status(include_review=self.config.quality_module),
+                                  "alcoa": self.trail.alcoa()})
         if route == ("GET", "trail", "records"):
             before, offset, limit = query.get("before"), query.get("offset"), query.get("limit")
             return Response(200, self.trail.records(
@@ -277,10 +290,9 @@ class Core:
                 offset=int(offset) if offset and offset.isdigit() else 0,
                 limit=int(limit) if limit and limit.isdigit() else PAGE))
         if route == ("POST", "trail", "review", "run"):
-            body = req.read_body()
-            return Response(200, {"ok": True, **self.trail.review_run(since=str(body.get("since") or "") or None,
-                                                                      until=str(body.get("until") or "") or None),
-                                  "signers": signer_list()})
+            return self._setup_step(req, lambda body: {"ok": True, **self.trail.review_run(
+                since=str(body.get("since") or "") or None, until=str(body.get("until") or "") or None),
+                "signers": signer_list()})
         if len(route) == 5 and route[:3] == ("POST", "trail", "review") and route[4] == "sign":
             return self._decide(req, lambda body, check: self.trail.review_sign(
                 route[3], shown_head=str(body.get("head") or ""),
@@ -354,6 +366,9 @@ class Core:
                 passphrase=req.secret or "", signer_id=body.get("signer_id"), human_check=check))
         if route == ("GET", "signatures"):
             return Response(200, self.signatures().registry())
+        if route == ("POST", "signers", "replace-key"):
+            from .views.signatures import replace_key
+            return self._decide(req, lambda _body, check: replace_key(req.secret or "", req.new_secret or "", check))
         if route == ("GET", "signatures", "verify"):
             return Response(200, self.signatures().verify(file=query.get("file"), record=query.get("record"),
                                                           sha256=query.get("sha256")))
@@ -417,7 +432,7 @@ class Core:
 
     # -- first-run setup, Settings and Projects: aqt-cli's checks and steps (views/setup.py) ---------------
     def _setup_route(self, req: Request, route: tuple) -> Response:
-        from .views import setup
+        from .views import settings, setup
         query = req.query
         if route == ("GET", "setup"):
             return Response(200, setup.status())
@@ -478,16 +493,35 @@ class Core:
             return self._session_change(req, grant)
         if route == ("GET", "projects"):
             self.reload_config()
-            return Response(200, setup.projects(self.config.projects))
+            return Response(200, setup.projects(self.config))
         if route == ("GET", "projects", "preview"):
-            return Response(200, setup.project_preview(str(query.get("path") or "")))
+            return Response(200, setup.project_preview(str(query.get("path") or ""), self.config.path or ui_config_path()))
         if route == ("POST", "projects", "connect"):
             def connect(body):
                 items = body.get("items")
-                result = setup.project_connect(str(body.get("path") or ""), items if isinstance(items, list) else [])
+                on = settings.toggle({"on": body.get("change_checks", False)})
+                with CONFIG_LOCK:
+                    result = setup.project_connect(
+                        str(body.get("path") or ""), items if isinstance(items, list) else [],
+                        change_checks=on, config_path=self.config.path or ui_config_path())
                 self.reload_config()                 # ui.toml may list the project now
                 return result
             return self._setup_step(req, connect)
+        if route == ("POST", "projects", "change-checks"):
+            def change_checks(body):
+                result = setup.set_change_checks(body.get("project"), settings.toggle(body),
+                                                 config_path=self.config.path or ui_config_path(),
+                                                 reason=body.get("reason"), passphrase=req.secret or "")
+                self.reload_config()
+                return result
+            return self._setup_step(req, change_checks)
+        if route == ("POST", "projects", "remove"):
+            def remove(body):
+                result = setup.project_remove(body.get("project"), reason=body.get("reason"),
+                                              config_path=self.config.path or ui_config_path(), passphrase=req.secret or "")
+                self.reload_config()
+                return result
+            return self._setup_step(req, remove)
         if route == ("POST", "projects", "git-init"):
             def git_init(body):
                 self.reload_config()
@@ -497,13 +531,18 @@ class Core:
                 return result
             return self._setup_step(req, git_init)
         if route == ("POST", "projects", "disconnect"):
-            return self._setup_step(req, self._disconnect)
+            def disconnect(body):
+                with CONFIG_LOCK:
+                    return self._disconnect(body)
+            return self._setup_step(req, disconnect)
+        if route == ("POST", "settings", "quality-module"):
+            def quality_module(body):
+                result = settings.set_quality_module(self.config.path or ui_config_path(), settings.toggle(body))
+                self.reload_config()
+                return result
+            return self._setup_step(req, quality_module)
         if route == ("POST", "settings", "test-mode"):
-            def test_mode(body):
-                if body.get("on") is not False:
-                    raise UsageProblem(Text("ui.settings.test_mode_on", "Test mode can only be switched off here."))
-                return self.trail.end_test_mode()
-            return self._setup_step(req, test_mode)
+            return self._setup_step(req, lambda body: self.trail.set_test_mode(settings.toggle(body), req.secret or ""))
         if route == ("GET", "settings", "timestamp"):
             return Response(200, self.trail.timestamp())
         if route == ("POST", "settings", "timestamp"):
@@ -559,8 +598,8 @@ class Core:
             return
         if fresh.path is None:
             return
-        if fresh.projects != self.config.projects:
-            self.changes = ChangesView(fresh.projects)
+        if fresh.projects != self.config.projects or fresh.change_checks != self.config.change_checks:
+            self.changes = ChangesView(fresh.projects, fresh.change_checks)
         self.config = fresh
 
     def _session_change(self, req: Request, call) -> Response:
@@ -571,8 +610,8 @@ class Core:
     def _setup_step(self, req: Request, call, *, status: int = 200) -> Response:
         """A setup step that changes files or services (no signature): refused in read-only mode and checked by
         the same human check as a decision, before anything is done."""
-        body = req.read_body()
         if self.mode.explicit:
+            self.log(f"aqt-ui setup {req.path}: refused (read_only)")
             text = Text("ui.setup.read_only", "Open AQT with changes enabled to continue.")
             return problem(403, text, reason_code="read_only", **coded_fields("message", text))
         check = req.human_check()
@@ -586,9 +625,18 @@ class Core:
                 outcome = f"refused ({code})"
                 text = Text("ui.setup.open_yourself", "Open AQT yourself to make changes.")
                 return problem(403, text, reason_code=code, reason_text=str(text), **coded_fields("message", text))
+            body = req.read_body()
+            passphrase = body.get("passphrase")
+            req.secret = passphrase if isinstance(passphrase, str) else None
             result = call(body)
+            if result.get("reason_code") == "auth_failed":
+                outcome = "refused (auth_failed)"
+                return Response(403, result)
             outcome = "done" if result.get("ok", True) else "not done"
             return Response(status, result)
+        except Stale:
+            outcome = "refused (stale)"
+            raise
         finally:
             who = peer.describe() if peer is not None else "an unidentified process"
             self.log(f"aqt-ui setup {req.path} from {who}: {outcome}")
@@ -596,11 +644,14 @@ class Core:
     def _decide(self, req: Request, call) -> Response:
         """A human-only request. The package runs the guard first and records a refusal itself;
         the passphrase is used once to unlock the key and dropped with the request."""
+        if self.mode.explicit:
+            self.log(f"aqt-ui decision {req.path}: refused (read_only)")
+            return problem(403, f"refused: this {self.kind} was started with --read-only")
         body = req.read_body()
         passphrase = body.pop("passphrase", None)
         req.secret = passphrase if isinstance(passphrase, str) and passphrase else None
-        if self.mode.explicit:
-            return problem(403, f"refused: this {self.kind} was started with --read-only")
+        new_passphrase = body.pop("new_passphrase", None)
+        req.new_secret = new_passphrase if isinstance(new_passphrase, str) and new_passphrase else None
         check = req.human_check()
         peer = getattr(check, "peer", None)
         outcome = "failed"
@@ -708,6 +759,7 @@ class QueueWatch:
     def poll(self) -> dict | None:
         """The body of a ``queue`` event, or None while IDs and states stay the same."""
         from .views.overview import build
+        self.core.reload_config()
         current = {entry["id"]: {"id": entry["id"], "title": notice_title(entry, self.lang), "kind": entry["view"],
                                  "key": entry["key"], "args": entry["args"], "lane": entry["lane"],
                                  "state": entry["state"]}

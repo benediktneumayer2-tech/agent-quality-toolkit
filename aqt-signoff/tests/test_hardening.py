@@ -112,6 +112,7 @@ def test_altered_action_body_is_never_run(people, tmp_path):
 
 def test_preparer_comes_from_the_hashed_action(people):
     alice = people["human:alice"]
+    alice.settings.action_policy.distinct_from_author = True
     view = alice.actions.prepare("command", "mine", {"argv": ["true"]}, who=actor("human", "human:alice"))
     assert view["spec"]["preparer"] == "human:alice"
     alice.store.db.execute("UPDATE actions SET preparer=? WHERE id=?",

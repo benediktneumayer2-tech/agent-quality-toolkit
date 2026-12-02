@@ -89,7 +89,9 @@ def kind_of(record: dict) -> str | None:
     subject = st.get("subject") if isinstance(st.get("subject"), dict) else {}
     if subject.get("kind") == IMPORT_KIND or "imported" in _data(record):
         return "import"
-    if isinstance(st.get("enrolment"), dict) and block.get("key") != _data(record).get("key_id"):
+    enrolment = st.get("enrolment")
+    if isinstance(enrolment, dict) and (block.get("key") != _data(record).get("key_id")
+                                        or (enrolment.get("self_role_change") is True and st.get("meaning") == "approved")):
         return "approval"
     return "request"
 
@@ -363,11 +365,14 @@ class EnrolmentHistory:
             return
         role = wanted["role"]
         if approver_id == target.signer:
-            if self.role_at(target.signer, moment) != role:
+            role_change = self.role_at(target.signer, moment) != role
+            self_role_change = wanted.get("self_role_change") is True and role_change
+            if role_change and not self_role_change:
                 target.problems.append(f"approval {record.get('id')}: a signer cannot approve a role for themselves; "
                                        "another enrolled signer approves it")
                 return
-            if not self.revoked.get(str(approver_key)):
+            in_place = self_role_change and approver_key == key_id
+            if not in_place and not self.revoked.get(str(approver_key)):
                 target.problems.append(f"approved by the signer's own key {approver_key} (record {record.get('id')}): "
                                        f"that is a rotation, and it counts once {approver_key} is revoked")
                 return

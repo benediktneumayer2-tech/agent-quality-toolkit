@@ -5,9 +5,13 @@ port = 0                  # 0 picks a free port at each start
 open_browser = true
 review_due_days = 7       # "Needs you": no trail review for this many days
 qualification_warn_days = 30
+quality_module = false
 
 [changes]
 projects = ["~/code/my-project"]   # repository roots whose aqt-change ledgers to show
+
+[changes.change_checks]
+"~/code/my-project" = false       # listed folders without an entry keep change checks on
 ```
 
 Everything else comes from the other tools' own configuration and environment variables
@@ -18,15 +22,23 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from aqt_evidence import platform
 
+CONFIG_LOCK = threading.RLock()
+
 
 def config_home() -> Path:
     return platform.config_dir()
+
+
+def ui_config_path() -> Path:
+    value = os.environ.get("AQT_UI_CONFIG")
+    return Path(value).expanduser() if value else config_home() / "ui.toml"
 
 
 def replace_text(path: Path, text: str) -> None:
@@ -52,6 +64,24 @@ class UiConfig:
     review_due_days: int = 7
     qualification_warn_days: int = 30
     projects: list[Path] = field(default_factory=list)
+    quality_module: bool = False
+    change_checks: dict[Path, bool] = field(default_factory=dict)
+
+    def change_checks_on(self, project: Path) -> bool:
+        return self.change_checks.get(project.resolve(), True)
+
+
+def set_project_checks(doc, root: Path, on: bool) -> None:
+    """Set one listed folder's flag in a comment-preserving TOML document."""
+    import tomlkit
+    changes = doc["changes"]
+    checks = changes.get("change_checks")
+    if checks is None:
+        checks = changes["change_checks"] = tomlkit.table()
+    for key in list(checks):
+        if key != str(root) and Path(key).expanduser().resolve() == root:
+            del checks[key]
+    checks[str(root)] = on
 
 
 def remove_project(path: Path, folder) -> list[str]:
@@ -77,7 +107,11 @@ def remove_project(path: Path, folder) -> list[str]:
     if removed:
         for index in reversed([i for i, item in enumerate(projects) if same(item)]):
             del projects[index]
-        replace_text(path, doc.as_string())
+        checks = changes.get("change_checks", {})
+        for key in list(checks):
+            if same(key):
+                del checks[key]
+        replace_text(path.resolve(), doc.as_string())
     return removed
 
 
@@ -96,6 +130,10 @@ def load_config(path: str | os.PathLike | None = None) -> UiConfig:
             setattr(config, key, int(doc[key]))
     if "open_browser" in doc:
         config.open_browser = bool(doc["open_browser"])
-    projects = (doc.get("changes") or {}).get("projects") or []
+    config.quality_module = doc.get("quality_module") is True
+    changes = doc.get("changes") or {}
+    projects = changes.get("projects") or []
     config.projects = [Path(str(item)).expanduser() for item in projects]
+    config.change_checks = {Path(key).expanduser().resolve(): value
+                            for key, value in (changes.get("change_checks") or {}).items() if isinstance(value, bool)}
     return config

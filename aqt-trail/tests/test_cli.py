@@ -70,6 +70,8 @@ def test_end_to_end(running, fixtures, local_fixture, tmp_path, monkeypatch, cap
     assert "intact" in capsys.readouterr().out
 
     # review: run, then sign as an independent human (agent check and passphrase prompt faked)
+    config.source.parent.mkdir(parents=True, exist_ok=True)
+    config.source.write_text("[review]\nrequire_independent_reviewer = true\n")
     assert cli.main(["--json", "review", "run"]) == 0
     sheet = json.loads(capsys.readouterr().out)["worksheet"]
     key = tmp_path / "reviewer.key"

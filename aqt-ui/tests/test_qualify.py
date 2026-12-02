@@ -93,7 +93,7 @@ def needs(client):
 def test_a_waiting_run_is_approved_as_the_command_does_and_another_rejected(run, ui_factory, trail, monkeypatch):
     folder_a = run("guard-a", "web guard A")
     run("guard-b", "web guard B")
-    client = ui_factory(config=UiConfig(qualification_warn_days=7))         # 30 days of validity are not "expiring"
+    client = ui_factory(config=UiConfig(quality_module=True, qualification_warn_days=7))         # 30 days of validity are not "expiring"
     client.login()
     data = listing(client)
     a, b = waiting_for(data, "web guard A"), waiting_for(data, "web guard B")
@@ -137,7 +137,7 @@ def test_a_waiting_run_is_approved_as_the_command_does_and_another_rejected(run,
 
 def test_a_changed_run_a_newer_run_a_run_that_does_not_meet_and_another_locked_protocol(run, ui_factory, trail):
     folder = run("guard-a", "web guard A")
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     shown = waiting_for(listing(client), "web guard A")
     report = folder / "report.md"
@@ -171,14 +171,14 @@ def test_a_changed_run_a_newer_run_a_run_that_does_not_meet_and_another_locked_p
 
 def test_a_wrong_passphrase_read_only_and_an_agent_record_no_decision(run, ui_factory, trail):
     run("guard-a", "web guard A")
-    client = ui_factory()
+    client = ui_factory(quality_module=True)
     client.login()
     shown = waiting_for(listing(client), "web guard A")
     status, result, raw = decide(client, shown, passphrase="wrong-pass-123")
     assert status == 403 and result["reason_code"] == "auth_failed" and b"wrong-pass-123" not in raw
     assert decide(client, shown, reason=" ")[0] == 400
-    for refusing in (ui_factory(mode=Mode(False, "started with --read-only", explicit=True)),
-                     ui_factory(peer=["curl", "bash", "claude", "systemd"])):
+    for refusing in (ui_factory(quality_module=True, mode=Mode(False, "started with --read-only", explicit=True)),
+                     ui_factory(quality_module=True, peer=["curl", "bash", "claude", "systemd"])):
         refusing.login()
         assert decide(refusing, shown)[0] == 403
     refused = [r for r in trail_records(trail) if r["type"] == "validate.refused"]

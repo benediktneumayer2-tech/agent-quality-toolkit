@@ -133,11 +133,12 @@ def test_second_enrolment_record_for_a_key_is_a_conflict_not_a_role(people, make
 
 def test_a_signer_cannot_approve_their_own_role_change(people, make, isolated, clock):
     bob = make("human:bob")
+    bob.settings.require_independent_role_change = True
     with pytest.raises(UsageError) as error:
         bob.approve_enrolment("human:bob", key_id_of(make, "human:bob"), role="quality-manager")
     assert error.value.code == "self_approval"
     with pytest.raises(UsageError) as error:                      # a rotation keeps the role
-        make("human:bob").init_signer("human:bob", "", "quality-manager", add_key=True)
+        bob.init_signer("human:bob", "", "quality-manager", add_key=True)
     assert error.value.code == "role_change"
     # an approval record Bob makes with his own key for his own (new, pending) key: not a role change either
     second = forge(make, isolated, "human:bob", "developer", add_to="human:bob")
@@ -149,6 +150,27 @@ def test_a_signer_cannot_approve_their_own_role_change(people, make, isolated, c
                                 "quality-manager", "promote myself"), key_of(make, "human:bob"))
     row = keys(make())[("human:bob", second.key_id)]
     assert not row["counts"] and any("cannot approve a role for themselves" in p for p in row["problems"])
+
+
+def test_one_signer_can_change_roles_and_rotate(make, isolated, clock):
+    who = "human:alice"
+    so = make(who)
+    so.init_signer(who, "Alice Example", "developer")
+    target = isolated / "decision.md"
+    target.write_text("ship it\n")
+    so.sign(so.file_subject(target), "approved", "as developer")
+    clock.advance(seconds=1)
+    so.approve_enrolment(who, key_id_of(make, who), role="reviewer")
+    clock.advance(seconds=1)
+    assert make(who).trust().get(who).role == "reviewer"
+    request = make(who).init_signer(who, "", "maintainer", add_key=True)
+    clock.advance(seconds=1)
+    so = make(who)
+    assert so.trust().get(who).role == "maintainer"
+    assert so.trust().key_evidence(request["data"]["key_id"], who).counts
+    so.sign(so.file_subject(target), "approved", "as maintainer")
+    report = so.verify_file(target)
+    assert report.ok and {s.authorized_role for s in report.signatures} == {"developer", "maintainer"}
 
 
 def test_role_change_is_an_approval_by_another_signer_and_old_signatures_keep_their_role(people, make, isolated,

@@ -130,7 +130,7 @@ def test_an_edited_worksheet_is_refused(worked, keys, edit):
 def test_independence_holds_against_the_trail_not_the_worksheet(worked, keys):
     sheet = run_review(read_records(worked.trail_path), profile(), log_id="trail_test")
     with pytest.raises(ReviewRefused) as caught:
-        sign(worked, sheet, keys["alice"], "human:alice")
+        sign(worked, sheet, keys["alice"], "human:alice", require_independent_reviewer=True)
     assert caught.value.code == "not_independent"
     record = sign(worked, sheet, keys["dora"], "human:dora")
     assert record["data"]["actors_reviewed"] == sheet["actors_reviewed"]

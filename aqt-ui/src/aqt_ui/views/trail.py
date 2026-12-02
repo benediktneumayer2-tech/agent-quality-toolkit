@@ -395,7 +395,7 @@ class TrailView:
             return snapshot["changed"]
 
     # -- status band -----------------------------------------------------------------------------------
-    def status(self) -> dict:
+    def status(self, *, include_review: bool = True) -> dict:
         self.fresh_config()
         check = self.check
         changed = self.changed_since_check(check) if self.config.trail_path.exists() else None
@@ -425,9 +425,9 @@ class TrailView:
             "check": {k: v for k, v in (check or {}).items() if k != "alcoa" and not k.startswith("_")} or None,
             "changed": changed, **coded_fields("changed", changed), "verifying": self.running,
             "appended_since_check": unverified,
-            "last_anchor": self.index.last_anchor, "last_review": self.last_review(),
+            "last_anchor": self.index.last_anchor, "last_review": self.last_review() if include_review else None,
             "writer": self.writer(), "unreadable": self.index.unreadable,
-            "test_mode": self.test_mode(), "review_profile": self.review_profile(),
+            "test_mode": self.test_mode(), "review_profile": self.review_profile() if include_review else None,
             "time_stamps": bool(self.config.section("anchor").get("tsa_url")), "trail_toml": str(self._toml_path()),
         }
 
@@ -570,35 +570,51 @@ class TrailView:
     def _settings_record(self, kind: str, action: str, person: dict, *, reason: str, before: dict, after: dict,
                          data: dict) -> dict:
         """A changed trail.toml setting on record, under the person at this desk (as ``ui.review_params.kept``)."""
-        from aqt_evidence import content_hash, new_record, open_sink, subject
-        record = new_record(kind, person, action, subject=subject("file", str(self._toml_path()), sha256=content_hash(after)),
-                            reason=reason, before=before, after=after, data=data)
-        sink = open_sink()
-        stored = sink.append(record)
-        return {"record_id": stored.get("id"), "time": stored.get("time"),
-                "spooled": bool(getattr(sink, "last_spooled", False))}
+        from .settings import record_change
+        return record_change(kind, action, person, self._toml_path(), reason=reason, before=before, after=after, data=data)
 
     def _toml_failed(self, error: Exception) -> dict:
         explanation = Text("ui.settings.save_failed", "AQT could not change the setting. Open Details.")
         return {"ok": False, "message": explanation, **coded_fields("message", explanation), "details": type(error).__name__}
 
-    def end_test_mode(self) -> dict:
-        """Switch test mode off from the page: remove ``test_tsa`` from ``[anchor]`` of trail.toml, on record
-        (``ui.test_mode.off``). Switching it on stays a deliberate edit of trail.toml."""
+    def set_test_mode(self, on: bool, passphrase: str | None = None) -> dict:
+        """Set the external time-stamp test mode, with the desk signer's passphrase to enable it."""
+        import tomlkit
         from tomlkit.exceptions import TOMLKitError
-        if not self.test_mode():
-            return {"ok": True, "changed": False}
-        person = self._desk_person()
+        from .settings import authenticate
+
         with TIMESTAMP_LOCK:
+            self.fresh_config()
+            was_on = self.test_mode()
+            if on:
+                auth = authenticate("turn on test mode", passphrase)
+                if not auth["ok"]:
+                    return auth
+                person = auth["actor"]
+            elif was_on:
+                person = self._desk_person()
+            if was_on == on:
+                return {"ok": True, "changed": False}
             try:
-                self._edit_toml("anchor", ["test_tsa"])
+                if on:
+                    path = self._toml_path().resolve()
+                    doc = tomlkit.parse(path.read_text(encoding="utf-8")) if path.exists() else tomlkit.document()
+                    if "anchor" not in doc:
+                        doc["anchor"] = tomlkit.table()
+                    doc["anchor"]["test_tsa"] = True
+                    replace_text(path, doc.as_string())
+                else:
+                    self._edit_toml("anchor", ["test_tsa"])
             except (OSError, ValueError, TOMLKitError) as error:
                 return self._toml_failed(error)
-        self.fresh_config()
-        self.index.invalidate()                  # TEST ONLY anchors no longer count: read the anchors again
-        stored = self._settings_record("ui.test_mode.off", "off", person, reason="switched test mode off in AQT",
-                                       before={"test_tsa": True}, after={"test_tsa": None}, data={"section": "anchor"})
-        return {"ok": True, "changed": True, **stored}
+            self.fresh_config()
+            self.index.invalidate()               # re-read the anchors under the new test mode
+            action = "on" if on else "off"
+            stored = self._settings_record(f"ui.test_mode.{action}", action, person,
+                                           reason=f"switched test mode {action} in AQT",
+                                           before={"test_tsa": was_on}, after={"test_tsa": True if on else None},
+                                           data={"section": "anchor"})
+            return {"ok": True, "changed": True, **stored}
 
     def reset_review_params(self, shown: dict) -> dict:
         """Use the built-in review parameters: remove the values of ``[review]`` in trail.toml that differ from them
@@ -747,6 +763,7 @@ class TrailView:
         """``aqt-trail review run``: risk queries over the period, saved as a worksheet. Writes no evidence."""
         from aqt_trail.review import load_profile, run_review, save_worksheet, worksheet_digest, worksheet_markdown
         from aqt_trail.state import read_records
+        self.fresh_config()
         config = self.config
         if not config.trail_path.exists():
             raise UsageProblem("there is no trail to review yet")
@@ -789,7 +806,7 @@ class TrailView:
                     conclusion: str, passphrase: str, signer_id: str, human_check: Callable,
                     shown_sha256: str = "") -> dict:
         """``aqt-trail review sign``: same checks and the same records as the CLI. A refusal is
-        recorded as ``trail.refused``; the reviewer must not be an actor of the reviewed period.
+        recorded as ``trail.refused``; a team can require a reviewer independent of the reviewed period.
         Signed is the worksheet this server prepared and showed (``shown_sha256`` is its digest),
         never a worksheet read back from disk; aqt-trail recomputes it from the trail, checks that
         digest again (``expected_sha256``) and, with the service keys, that the trail verifies."""
@@ -797,6 +814,7 @@ class TrailView:
         from aqt_trail.review import ReviewRefused, build_review
         from aqt_trail.signers import key_file, load_registry
         from aqt_trail.state import service_keys
+        self.fresh_config()
         config = self.config
         reviewer = str(signer_id or "")
         try:
@@ -826,7 +844,8 @@ class TrailView:
                                   reason=reason, conclusion=conclusion or "audit trail reviewed; dispositions as listed",
                                   registry=load_registry(), tz=config.section("review")["timezone"],
                                   log_id=config.meta()["log_id"] if config.meta_path.exists() else None,
-                                  keys=service_keys(config), expected_sha256=digest)
+                                  keys=service_keys(config), expected_sha256=digest,
+                                  require_independent_reviewer=config.require_independent_reviewer)
         except ReviewRefused as refused:
             return self._refuse_review(reviewer, refused.code, refused.message)
         except ValueError as error:

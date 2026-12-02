@@ -68,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("signer", help="the signer whose enrolment you approve, e.g. human:bob")
     approve.add_argument("--key", required=True, dest="key_id", help="the key id shown by 'signers check'")
     approve.add_argument("--role", default="", help="the role you approve (default: the role requested); "
-                                                    "a different role is a role change")
+                                                    "a different role changes the role if allowed by policy")
     approve.add_argument("--signer", dest="approver", help="you, the approver (default [signoff] signer)")
     approve.add_argument("--reason", default="", help="reason recorded with the approval")
     imp = signers_sub.add_parser("import", parents=common,

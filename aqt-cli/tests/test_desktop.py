@@ -97,7 +97,7 @@ def test_aqt_toolkit_stands_in_when_another_programs_aqt_comes_first(tmp_path, r
     result = check_command(Context())
     assert result.result == "ok" and "as aqt-toolkit" in result.explanation and str(other) in result.explanation
     monkeypatch.setattr(sys, "frozen", True, raising=False)             # the app's runtime: the git hook too
-    assert cli.main(["project", "init", str(repo_root), "--yes"]) == 0
+    assert cli.main(["project", "init", str(repo_root), "--yes", "--change-checks"]) == 0
     data = json.loads((repo_root / ".claude/settings.json").read_text())
     commands = {h["command"] for groups in data["hooks"].values() for g in groups for h in g["hooks"]}
     assert commands == {"aqt-toolkit trail hook claude-code", "aqt-toolkit quarantine hook claude-code",

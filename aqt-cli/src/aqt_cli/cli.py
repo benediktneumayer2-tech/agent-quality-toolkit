@@ -4,9 +4,14 @@
   aqt setup [--yes] [--id ID --name NAME --role ROLE]
                                      first-time setup, step by step; safe to rerun
   aqt project status [DIR] [--json]  what AQT needs in this repository, and the fix for each gap
-  aqt project init [DIR] [--yes] [--local]
-                                     set this repository up (hooks, deny rules, agent instructions,
-                                     aqt-change settings); safe to rerun, never commits
+  aqt project init [DIR] [--yes] [--local] [--change-checks]
+                                     set this repository up, with change checks optional; never commits
+  aqt project change-checks {on,off} [DIR] [--reason TEXT]
+                                     switch change checks for a connected folder
+  aqt project remove [DIR] --reason TEXT
+                                     remove AQT's project integrations and keep the evidence
+  aqt settings {quality-module,test-mode} {on,off}
+                                     switch a recorded setting
   aqt core --stdio [--read-only]     the core of the AQT desktop app: aqt-ui's API as JSON lines on
                                      stdin and stdout, no network (the same as aqt ui core --stdio)
   aqt open CASE-OR-LINK              show a case in the AQT desktop app: a case id such as
@@ -128,10 +133,31 @@ def _project_context(args, **kw) -> project.ProjectContext:
 
 
 def cmd_project(args) -> int:
+    from aqt_ui.config import CONFIG_LOCK, load_config
+
+    if args.project_command in ("change-checks", "remove"):
+        from aqt_ui.views import setup
+
+        def mutate():
+            ctx = _project_context(args)
+            path = project.ui_config_path()
+            if args.project_command == "remove":
+                return setup.project_remove(str(ctx.root), config_path=path, reason=args.reason)
+            return setup.set_change_checks(str(ctx.root), args.state == "on", config_path=path, reason=args.reason)
+
+        return _settings_command(mutate)
     try:
-        if args.project_command == "init":
-            return project_init(_project_context(args, yes=args.yes, local=args.local))
         ctx = _project_context(args)
+        path = project.ui_config_path()
+        if args.project_command == "init":
+            with CONFIG_LOCK:
+                config = load_config(path) if path.exists() else None
+                listed = config is not None and any(p.resolve() == ctx.root for p in config.projects)
+                ctx.change_checks = config.change_checks_on(ctx.root) if listed else args.change_checks
+                ctx.yes, ctx.local = args.yes, args.local
+                return project_init(ctx)
+        if path.exists():
+            ctx.change_checks = load_config(path).change_checks_on(ctx.root)
     except (OSError, ValueError) as error:
         print(f"aqt project: {error}", file=sys.stderr)
         return 2
@@ -142,6 +168,35 @@ def cmd_project(args) -> int:
     else:
         print_status(results, title="aqt project status")
     return _exit(results)
+
+
+def _settings_command(call) -> int:
+    """Run a human-only settings change, prompting at the terminal only where required."""
+    from aqt_evidence import HumanCheckError, SinkError, require_human
+    from aqt_ui.views import ViewProblem
+
+    try:
+        require_human()
+        result = call()
+    except (HumanCheckError, ViewProblem, SinkError, OSError, ValueError) as error:
+        print(f"aqt: {error}", file=sys.stderr)
+        return 2
+    if not result["ok"]:
+        print(f"aqt: {result['message']}", file=sys.stderr)
+        return 2
+    if result.get("record_id"):
+        print(f"Recorded as {result['record_id']}.")
+    return 0
+
+
+def cmd_settings(args) -> int:
+    from aqt_ui.views.settings import set_quality_module
+    from aqt_ui.views.trail import TrailView
+
+    on = args.state == "on"
+    if args.setting == "quality-module":
+        return _settings_command(lambda: set_quality_module(project.ui_config_path(), on))
+    return _settings_command(lambda: TrailView().set_test_mode(on))
 
 
 # what the desktop app opens: a case page or a change page; anything else is refused before it is handed on
@@ -186,7 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version",
                         version=f"agent-quality-toolkit {__version__} (commands aqt and aqt-toolkit)")
-    sub = parser.add_subparsers(dest="command", metavar="{status,setup,project,core,open,<tool>}")
+    sub = parser.add_subparsers(dest="command", metavar="{status,setup,project,settings,core,open,<tool>}")
     p = sub.add_parser("status", help="one verdict for the whole setup, with the fix for each problem")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.add_argument("--verify", action="store_true", help="verify the whole trail (slower on large trails)")
@@ -198,8 +253,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", help="your printed name")
     p.add_argument("--role", help="your role, e.g. quality-manager or developer")
     p.set_defaults(func=cmd_setup)
-    p = sub.add_parser("project", help="what AQT needs in one repository: status, or init to set it up")
-    project_sub = p.add_subparsers(dest="project_command", required=True, metavar="{status,init}")
+    p = sub.add_parser("project", help="show, set up, or remove AQT's integrations for a folder")
+    project_sub = p.add_subparsers(dest="project_command", required=True, metavar="{status,init,change-checks,remove}")
     p = project_sub.add_parser("status", help="what is in place in this repository, and the fix for each gap")
     p.add_argument("dir", nargs="?", help="the repository (default: the current directory)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
@@ -209,7 +264,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="apply every step without asking")
     p.add_argument("--local", action="store_true",
                    help="write the Claude Code hooks and deny rules into .claude/settings.local.json")
+    p.add_argument("--change-checks", action="store_true", help="turn on change checks for a newly connected folder")
     p.set_defaults(func=cmd_project)
+    p = project_sub.add_parser("change-checks", help="turn a connected folder's change checks on or off")
+    p.add_argument("state", choices=("on", "off"))
+    p.add_argument("dir", nargs="?", help="the folder (default: the current directory)")
+    p.add_argument("--reason", help="required when switching change checks off")
+    p.set_defaults(func=cmd_project)
+    p = project_sub.add_parser("remove", help="remove AQT from a connected folder and keep its evidence")
+    p.add_argument("dir", nargs="?", help="the folder (default: the current directory)")
+    p.add_argument("--reason", required=True, help="why you are removing the integrations")
+    p.set_defaults(func=cmd_project)
+    p = sub.add_parser("settings", help="switch a recorded setting")
+    p.add_argument("setting", choices=("quality-module", "test-mode"))
+    p.add_argument("state", choices=("on", "off"))
+    p.set_defaults(func=cmd_settings)
     p = sub.add_parser("open", help="show a case in the AQT desktop app (it only opens the view)")
     p.add_argument("target", help="a case id such as quarantine:Q7SEGGW, or an aqt:// link")
     p.set_defaults(func=cmd_open)

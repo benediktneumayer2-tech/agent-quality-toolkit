@@ -9,7 +9,8 @@ from pathlib import Path
 
 from .activity_events import shell_command, stamp
 
-FILE_TOOLS = {"edit", "write", "multiedit", "notebookedit"}
+WRITE_TOOLS = {"edit", "write", "multiedit", "notebookedit"}
+FILE_TOOLS = WRITE_TOOLS | {"read"}
 
 
 def _text(value, limit: int) -> str:
@@ -33,7 +34,7 @@ class ToolReports:
         self.calls: dict[str, ToolCall] = {}
         self.sealed = False
 
-    def hook(self, event: dict) -> None:
+    def hook(self, event: dict, *, received_at: str | None = None) -> None:
         from aqt_trail.importers import excerpt
 
         if self.sealed:
@@ -50,10 +51,11 @@ class ToolReports:
         args = event.get("tool_input")
         if not isinstance(args, dict):
             args = {}
-        now = stamp()
-        command = _text(args.get("command"), 16_384) if tool.casefold() == "bash" else None
+        now = received_at or stamp()
+        kind = tool.casefold()
+        command = _text(args.get("command"), 16_384) if kind == "bash" else None
         path = None
-        if tool.casefold() in FILE_TOOLS:
+        if kind in FILE_TOOLS:
             file = _text(args.get("file_path") or args.get("notebook_path"), 4096)
             if file:
                 cwd = _text(event.get("cwd"), 4096)
@@ -61,20 +63,24 @@ class ToolReports:
         # A report need not repeat edit text, file content, or the tool result.
         description = excerpt(_text(args.get("description"), 200), 160)
         summary = description or (Path(path).name if path else excerpt(command, 160)) or ""
+        fields = {"tool": tool}
+        if path:
+            fields["path"] = path
+        if not start:
+            fields.update(ended=now, result=result)
+        write_path = path if kind in WRITE_TOOLS else None
         call = self.calls.get(call_id)
         if call is None:
-            seq = self.log.emit("tool", t=now, tool=tool, call_id=call_id, summary=summary, result=result)
-            call = self.calls[call_id] = ToolCall(seq, now if start else None, command=command, path=path)
+            fields.setdefault("result", None)
+            seq = self.log.emit("tool", t=now, call_id=call_id, summary=summary, **fields)
+            call = self.calls[call_id] = ToolCall(seq, now if start else None, command=command, path=write_path)
         else:
-            fields = {"tool": tool}
             if summary:
                 fields["summary"] = summary
-            if result is not None:
-                fields["result"] = result
             self.log.update(call.seq, **fields)
             call.command = command or call.command
-            call.path = path or call.path
-        if result is not None:
+            call.path = write_path or call.path
+        if not start:
             call.end = now
 
     def link(self) -> None:
