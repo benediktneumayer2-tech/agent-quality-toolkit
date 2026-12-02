@@ -255,7 +255,8 @@ def test_a_part_of_the_quality_process_says_it_is_switched_off_and_offers_the_sw
         assert not [url for url in page["requested"] if url.startswith(("/api/capa", "/api/qualifications"))]
         assert not [word for word in page["words"] if COMMAND.search(word)]
     # the switch is a plain setting: no pad, no passphrase; once on, the page shows what it switched on
-    page = render(app_module, "/log/deviations", overview=DESK, steps=[{"press": "quality-module"}])
+    page = render(app_module, "/log/deviations", overview=DESK,
+                  steps=[{"press": "quality-module", "waitForRequest": "/api/capa"}])
     assert page["posted"] == ["/api/settings/quality-module"] and page["bodies"] == [{"on": True}] and page["dialogs"] == 0
     assert "/api/capa" in page["requested"] and "This part is switched off." not in page["words"]
 

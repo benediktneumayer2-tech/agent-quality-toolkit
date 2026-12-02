@@ -7,7 +7,8 @@
 // the button with these words, {press: id prefix} clicks the first button inside that element (a switch), {poll: true} runs
 // the periodic look at the queue, {route: true} draws the page again, {go: path} moves to another page; {read: id prefix}
 // reads a field's value into "reads", {options: id prefix} the values a list offers, {checked: id prefix} whether a box is
-// ticked as drawn. Fields and keys of an open pad (a dialog) are found like those of the page. skip: ids of elements whose
+// ticked as drawn. Add waitForRequest to a step to wait for that request before inspecting the page.
+// Fields and keys of an open pad (a dialog) are found like those of the page. skip: ids of elements whose
 // words are left out of "words" (a setting that names what it switches on).
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -156,6 +157,12 @@ for (const step of steps || []) {
   else if (step.options) reads.push({ options: byId(step.options).children.map((option) => option.attrs.value) });
   else if (step.checked) reads.push({ checked: Object.hasOwn(byId(step.checked).attrs, "checked") });
   else if (step.read) { const field = byId(step.read); reads.push(field ? { value: field.value ?? "", hidden: !!field.parentNode && hiddenAbove(field) } : null); }
+  if (step.waitForRequest) {
+    const deadline = performance.now() + 2000;
+    while (!requested.includes(step.waitForRequest) && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 function hiddenAbove(node) { for (let at = node; at; at = at.parentNode) if (at.hidden) return true; return false; }
