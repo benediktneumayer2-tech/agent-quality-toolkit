@@ -193,12 +193,22 @@ has the owner's steps.
 
 ## Icons
 
-One object everywhere: a key cap with an engraved tick and one LED in its corner. The SVG masters are in
-`icons-src/`: `app-icon.svg` (32-unit grid) and `tray/<state>.svg` (16 px grid), one per tray state: `quiet`,
-`needs-you`, `later`, `paused`, `fault`, `unreachable` and `read-only`. Each state has its own shape, so none
-depends on colour. `npm run icons` (after `npm ci`) renders them with the Tauri CLI into `src-tauri/icons/`: the
-app set, and in `tray/` each state in colour at 16 and 32 px (Linux, Windows) and as a black macOS template at
-18 and 36 px. `src-tauri/src/tray_icons.rs` builds the tray pictures into the app.
+One mark everywhere, the Kerbholz: a rounded square split along a seam into a dark half and AQT's orange half,
+joined by a tenon. Both halves always show together, never one alone. The SVG masters are in `icons-src/`:
+
+- `app-icon.svg` (Windows and Linux, full bleed) with `app-icon-16.svg`, `-24.svg` and `-32.svg`, drawn on their own
+  pixel grids for the sizes below 48 px; `app-icon-macos.svg` (Apple's icon grid) with `app-icon-macos-16.svg` and
+  `-32.svg`.
+- `tray/<state>.svg` (16 px grid), one per tray state: `quiet`, `needs-you`, `later`, `paused`, `fault`, `unreachable`
+  and `read-only`. Each state has its own shape, so none depends on colour: a mark in the corner of AQT's half
+  (orange signal, ring, pause bars), or AQT's half slipped out of line (`fault`), standing apart (`unreachable`) or
+  only an outline (`read-only`). The colour pictures have light halves on a dark keyline, so they read on light and
+  dark panels alike.
+
+`npm run icons` (after `npm ci`) renders them with the Tauri CLI into `src-tauri/icons/`: the PNGs, `icon.ico` and
+`icon.icns` (the script packs these two itself, each size from its own drawing), and in `tray/` each state in colour
+at 16 and 32 px (Linux, Windows) and as a black macOS template at 18 and 36 px. `src-tauri/src/tray_icons.rs` builds
+the tray pictures into the app.
 
 ## Build (Linux)
 

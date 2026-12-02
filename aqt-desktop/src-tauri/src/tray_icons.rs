@@ -8,19 +8,19 @@ use tauri::image::Image;
 /// The tray's state, highest priority first: the first that applies is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayState {
-    /// Recording paused over 90 s, or the log does not verify: the key shows `!` instead of the tick.
+    /// Recording paused over 90 s, or the log does not verify: AQT's half slips out of line (red in colour).
     Fault,
-    /// Cases wait in lane Now: the lit LED breaks out of the corner (the count goes in the tray title).
+    /// Cases wait in lane Now: the orange signal lights in the corner (the count goes in the tray title).
     NeedsYou,
-    /// Notifications are paused: pause bars in the LED's corner.
+    /// Notifications are paused: pause bars in the corner.
     Paused,
-    /// Unseen items in lane Later: a hollow LED.
+    /// Unseen items in lane Later: a ring in the corner.
     Later,
-    /// Recording runs and nothing is open: the LED unlit.
+    /// Recording runs and nothing is open: the two halves fit, no mark.
     Quiet,
-    /// The selected machine cannot be reached: the empty key, slashed.
+    /// The selected machine cannot be reached: AQT's half stands apart, out of the fit (grey in colour).
     Unreachable,
-    /// AQT runs read-only: the sign-off tick struck through.
+    /// AQT runs read-only: AQT's half is only an outline.
     ReadOnly,
 }
 

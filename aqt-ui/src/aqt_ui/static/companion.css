@@ -69,14 +69,12 @@ kbd { font: 500 var(--fs-mono)/1 var(--font-mono); padding: 2px 6px; border-radi
 .hdr .spacer { flex: 1 1 auto; min-width: 0; }
 .hdr .mark { display: flex; align-items: center; gap: 7px; height: var(--hit); padding-right: 2px; color: var(--text-1); text-decoration: none; border-radius: var(--radius-s); }
 .hdr .mark[hidden], .hdr .back[hidden] { display: none; }
-.mark-cap { width: 24px; height: 24px; display: block; overflow: visible; }
-.mark-cap .cap-skirt { fill: var(--key-skirt); }
-.mark-cap .cap-face { fill: var(--surface-2); stroke: var(--key-edge); stroke-width: 1; }
-/* the engraved tick: a dark groove whose lower wall catches the light (the app and tray icon's mark) */
-.mark-cap .cap-tick, .mark-cap .cap-tick-hi { fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-.mark-cap .cap-tick { stroke: var(--text-1); }
-.mark-cap .cap-tick-hi { stroke: var(--hilite); }
-.mark-cap .cap-led { fill: var(--signal); stroke: var(--screen-rim); stroke-width: .7; }
+/* the AQT mark (the app icon's symbol): its two halves always show together; the ink half follows the text colour,
+   the signal half stays the brand orange, lifted a little on the dark theme */
+.mark-sym { width: 20px; height: 20px; display: block; }
+.mark-sym .sym-ink { fill: var(--text-1); }
+.mark-sym .sym-signal { fill: #ff5a1f; }
+[data-theme="night-shift"] .mark-sym .sym-signal { fill: #ff6b2c; }
 .mark-word { font-weight: 600; font-size: var(--fs-legend); letter-spacing: 1.6px; }
 .readout {
   display: inline-flex; align-items: center; gap: 8px;

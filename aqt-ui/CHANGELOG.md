@@ -7,6 +7,7 @@
 - In the optional quality process, a deviation's page records its investigation and corrective action. A qualification run can be approved or rejected against the exact report shown.
 - A change with change checks enabled shows its Plan → Checks → Review → Gate → Release timeline. You can confirm a manual check and sign a finished change when its gate is GO.
 - For app integrations, `GET /api/session` reports `features.quality_module`. The stdio `queue` event's `count` is the number of cases in lane `now`, while `items` holds the full queue.
+- New app and tray icons: the Kerbholz mark, a rounded square split into a dark half and AQT's orange half, is the app icon on every platform, the page's favicon and the mark in its header; the seven tray states keep their meanings in the same style.
 
 ## 0.3.1 — 2026-12-01
 

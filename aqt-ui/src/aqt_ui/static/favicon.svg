@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="3" y="3" width="26" height="27" rx="6" fill="#a29c91" stroke="#7c766b"/><rect x="5" y="4" width="22" height="22" rx="4.5" fill="#efede8"/><path d="M9.5 15.6l4 4 7-7.5" fill="none" stroke="#24231f" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="22.75" cy="8.75" r="2.4" fill="#ff5a1f" stroke="#a8360b" stroke-width=".6"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><title>AQT</title>
+<!-- The AQT mark at 16 px, drawn on the pixel grid (2 px seam). Both halves always show together: in a dark browser scheme
+     the dark half turns light; the attributes keep the light colours where the style does not apply. -->
+<style>@media (prefers-color-scheme:dark){.k{fill:#ede9df}.s{fill:#ff6b2c}}</style>
+<path class="k" fill="#1e1e1c" d="M4 1H6V6H9V10H6V15H4A3 3 0 0 1 1 12V4A3 3 0 0 1 4 1Z"/>
+<path class="s" fill="#ff5a1f" d="M8 1H12A3 3 0 0 1 15 4V12A3 3 0 0 1 12 15H8V12H11V4H8Z"/>
+</svg>

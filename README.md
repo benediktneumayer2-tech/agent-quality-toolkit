@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/aqt-lockup-horizontal-dark.svg">
+  <img alt="AQT, Agent Quality Toolkit" src="docs/brand/aqt-lockup-horizontal.svg" width="340">
+</picture>
+
 # AQT
 See what your coding agent really does. Stay in control. Keep the proof.
 
