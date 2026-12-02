@@ -746,7 +746,7 @@ def test_activity_linux_reads(env, monkeypatch, trail):
     set_observe({"on": True})
     run = subprocess.run([str(wrapper_dir() / "claude"), str(granted_file)], cwd=project, stdin=subprocess.DEVNULL,
                          capture_output=True, text=True, timeout=180)
-    assert run.returncode == 0, (run.stdout, run.stderr)
+    assert run.returncode == 0, run.stderr or run.stdout
     assert "read probe finished" in run.stdout
     [directory] = (path for path in folder().iterdir() if (path / "session.json").exists())
     log = SessionLog(directory)

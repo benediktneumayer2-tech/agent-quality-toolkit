@@ -1,21 +1,30 @@
 #!/usr/bin/python3
 """A stand-in harness with repeatable file opens and no provider account."""
 
-import ctypes
-import errno
-import mmap
 import os
-import subprocess
 import sys
-import threading
-from pathlib import Path
 
 if sys.argv[1:] == ["--version"]:
     print("Claude Code 1.0.0")
     sys.exit(0)
 
-# The listing drops its own directory FD before checking the results.
-assert not [fd for fd in os.listdir("/proc/self/fd") if int(fd) > 2 and os.path.exists(f"/proc/self/fd/{fd}")]
+# Check at entry, before imports can open new descriptors. Python 3.14's
+# ctypes import can open the interpreter executable.
+inherited = {}
+for fd in os.listdir("/proc/self/fd"):
+    if int(fd) > 2:
+        try:
+            inherited[fd] = os.readlink(f"/proc/self/fd/{fd}")
+        except FileNotFoundError:
+            pass  # listdir's own descriptor has already closed
+assert not inherited, inherited
+
+import ctypes
+import errno
+import mmap
+import subprocess
+import threading
+from pathlib import Path
 
 os.chdir("files")
 Path("sub/a.txt").read_bytes()                      # relative to cwd
