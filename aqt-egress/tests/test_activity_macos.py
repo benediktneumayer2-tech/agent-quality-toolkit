@@ -199,8 +199,8 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
         environ["GTK_THEME"] = "mock-bundle-theme"
         if (project / "fallback").exists():
             force_self_test_failure = (
-                "import runpy, sys; from aqt_ui.activity_macos_process import Members; "
-                "Members.self_test = lambda *_: False; sys.argv = sys.argv[1:]; "
+                "import runpy, sys; from aqt_ui import activity_macos_process as mac; "
+                "mac.Members.self_test = lambda *_: False; mac._pid_marker = lambda: 41234; sys.argv = sys.argv[1:]; "
                 "runpy.run_module(sys.argv[0], run_name='__main__')"
             )
             command = [command[0], "-c", force_self_test_failure, *command[2:]]
@@ -276,6 +276,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             sample = running["programs_sample"]
             assert running["membership"] == "sandbox"
             assert sample["looks"] >= 2 and sample["max_gap_s"] > 0
+            assert sample["counter"] == "pid" and "total" not in sample
             duration = f'{sample["max_gap_s"] + 0.2:.6f}'
             duration_path = project / "duration.txt"
             duration_path.with_suffix(".tmp").write_text(duration)
@@ -316,10 +317,12 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             final_sample = session["programs_sample"]
             assert final_sample["looks"] > sample["looks"]
             assert final_sample["max_gap_s"] >= sample["max_gap_s"]
+            assert final_sample["counter"] == "pid" and final_sample["total"] >= 250
             print(f"macOS sample: {final_sample}, 50/50 at {duration}s, {shorts}/200 short programs")
             [harness_grant] = [row for row in session["grants"] if row["path"] == str(home / ".claude")]
             assert harness_grant["code"] == "harness_state_mac" and harness_grant["mode"] == "write"
             rows = programs(route)
+            assert final_sample["seen"] == len({row["pid"] for row in rows}) <= final_sample["total"]
             assert any(row["harness"] and row["exit_known"] and row["exit"] == 7 for row in rows)
             assert all(not row["exit_known"] and row["exit"] is None for row in rows if not row["harness"])
             [job] = [row for row in rows if row["seq"] == job["seq"]]
@@ -374,7 +377,11 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
                 crashed_sid = api("POST", "sessions", body=body)["id"]
                 route = "sessions/" + crashed_sid
                 info = until(ready, launcher=children[-1])
-                assert api("GET", route)["membership"] == membership
+                running = api("GET", route)
+                assert running["membership"] == membership
+                if membership == "tree":
+                    sample = running["programs_sample"]
+                    assert sample["counter"] == "pid" and sample["total"] is None
                 members = own_processes(route, info)
                 expected_pids = {info["pid"], int((project / "detached.pid").read_text())}
                 if membership == "tree":
@@ -394,6 +401,8 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
                 journal, _ = crashed_log.read()
                 finish = journal[max(journal)]
                 assert finish["membership"] == membership and finish["programs_sample"]["looks"] >= 2
+                if membership == "tree":
+                    assert finish["programs_sample"]["total"] is None
         finally:
             for child in children:
                 if child.poll() is None:

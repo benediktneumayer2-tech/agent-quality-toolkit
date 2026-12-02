@@ -591,14 +591,14 @@ for i in $(seq 200); do /bin/true; done
         try:
             children_path = Path(f"/proc/{pid}/task/{pid}/children")
             children = [int(child) for child in children_path.read_text().split()]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):   # the process ended meanwhile
             return []
         return children + [descendant for child in children for descendant in descendants(child)]
 
     def proc_text(pid, name):
         try:
             return Path(f"/proc/{pid}/{name}").read_text()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):   # the process ended meanwhile
             return ""
 
     monkeypatch.setattr(activity, "launch_terminal", headless)

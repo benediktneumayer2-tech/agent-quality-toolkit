@@ -278,6 +278,29 @@ def test_mac_details_say_how_often_aqt_looked():
     assert not any(isinstance(x, list) for x in no_count)
 
 
+@pytest.mark.parametrize("lang,counted,unavailable", [
+    ("en", "While the session ran, this Mac started at most 310 programs in total, here and everywhere else. "
+     "AQT saw 58 of them in this session.", "The count of program starts on this Mac was not available."),
+    ("de", "Während die Sitzung lief, hat dieser Mac insgesamt höchstens 310 Programme gestartet, hier und überall sonst. "
+     "AQT hat 58 davon in dieser Sitzung gesehen.", "Die Anzahl der Programmstarts auf diesem Mac war nicht verfügbar."),
+])
+def test_mac_pid_count_appears_only_in_details(app_module, lang, counted, unavailable):
+    sessions, events = fixture()
+    mac = sessions["s-mac-kl56"]
+    sid = mac["id"]
+    path = f"/activity/{sid}"
+    baseline = render(app_module, path, lang, "macos", session_responses(mac, events[sid]), [mac])
+    for fields, expected in (({"total": 310}, counted), ({"total": None}, unavailable), ({"total": 12}, None), ({}, None)):
+        sample = {**mac["programs_sample"], "counter": "pid", "seen": 58, **fields}
+        session = {**mac, "programs_sample": sample}
+        page = render(app_module, path, lang, "macos", session_responses(session, events[sid]), [session])
+        how = baseline["activityHow"].copy()
+        if expected is not None:
+            how.insert(2, expected)
+        assert page["activityHow"] == how
+        assert page["words"] == baseline["words"]
+
+
 def test_a_mac_command_without_a_seen_program_is_not_a_finding():
     sessions, _ = fixture()
     mac, linux = sessions["s-mac-kl56"], sessions["s-partial-gh78"]

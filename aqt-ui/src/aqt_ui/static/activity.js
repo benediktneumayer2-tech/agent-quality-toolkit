@@ -114,7 +114,8 @@ export function observedWords(session) {
   const limits = told && told.usual ? [] : lamps.filter((x) => x.coverage !== "all").map((x) => (told && told.limit[x.id]) || W[`${x.id}_${x.coverage}`]);
   if (told && told.mismatch && coverage.programs === "all") limits.unshift(told.limit.programs);
   const how = lamps.filter((x) => x.coverage !== "off").map((x) => W[`how_${x.id}_${platform}`] || W[`how_${x.id}`]);
-  if (told && told.looks && coverage.programs !== "off") how.splice(1, 0, told.looks);   // macOS: after the programs line
+  const programDetails = [coverage.programs !== "off" && told?.looks, told?.programCount].filter(Boolean);
+  if (programDetails.length) how.splice(coverage.programs === "off" ? 0 : 1, 0, ...programDetails);
   return {
     level, lamps, limits, how, notShown: W.notShown, platform,
     notShownMore: told ? told.notShown : null, boxTitle: told ? told.boxTitle : W.boxAllowed, contained: !told || told.contained,
@@ -765,6 +766,8 @@ Object.assign(WORDS, {
   macWhatBox: "The session ran in a closed box. Shown: every connection that left the box, and every file that differs from the start in the folders the agent could write to.",
   macPrograms: "Programs are sampled: every program that ran longer than {gap} s is shown. A shorter one is shown only if AQT happened to look while it ran, so most quick commands are missing. What a missed program changed or connected to is still shown.",
   macLooks: "AQT looked {n} times. The longest time between two looks was {gap} s.",
+  macCount: "While the session ran, this Mac started at most {total} programs in total, here and everywhere else. AQT saw {seen} of them in this session.",
+  macCountUnavailable: "The count of program starts on this Mac was not available.",
   macTree: "AQT found the session's programs by their parent process this time, so a program that detached itself can be missed and left running.",
   macNoProgram: "no program seen; most quick commands are missed on this Mac",
   macNotShown: "Also not shown: exit codes of programs, and what macOS system services did at its request.",
@@ -820,7 +823,15 @@ export function programsSample(session) {
   return { looks: Number.isFinite(given.looks) && given.looks >= 0 ? given.looks : null, gap };
 }
 
-// What the platform observes: { usual, what, vars, programs, looks, tree, limit, notShown, boxTitle, contained, watched,
+function macProgramCount(sample) {
+  if (sample?.counter !== "pid") return null;
+  const { total, seen } = sample;
+  if (total === null) return W.macCountUnavailable;
+  return Number.isSafeInteger(total) && Number.isSafeInteger(seen) && total >= seen && seen >= 0
+    ? [W.macCount, { total, seen }] : null;
+}
+
+// What the platform observes: { usual, what, vars, programs, looks, programCount, tree, limit, notShown, boxTitle, contained, watched,
 // services }, or null on Linux (and for a session AQT did not observe). usual: every source is as the platform promises.
 function platformWords(session, level, coverage) {
   const platform = platformOf(session);
@@ -834,6 +845,7 @@ function platformWords(session, level, coverage) {
     const programs = sample ? [W.macPrograms, { gap: sample.gap }] : null;
     return { usual, what: sample ? W.macWhatBox : W.macWhat, vars: {}, programs, limit: programs && coverage.programs === "sampled" ? { programs } : {},
       looks: sample && sample.looks !== null ? [W.macLooks, { n: sample.looks, gap: sample.gap }] : null,
+      programCount: macProgramCount(session.programs_sample),
       tree: session.membership === "tree", notShown: W.macNotShown, boxTitle: W.boxAllowed, contained: true, watched: [], services };
   }
   const counts = session.counts || {};

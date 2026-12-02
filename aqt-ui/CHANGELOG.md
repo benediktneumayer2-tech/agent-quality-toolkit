@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- A person **approves or rejects a qualification run in the app**. The run's case (or a new *Qualification run waiting*
+  case for a subject that has none) shows AQT's records of the run (when, started by whom), the protocol and whether
+  it is the one locked for the subject now, the conclusion with each criterion's limit beside the measured value, the
+  thresholds and whether they are the ones in use, the triggers and the previous approval, and the report under
+  *Read the report* (the run's own text, hidden characters shown). *Approve this run* and *Reject this run* record
+  what `aqt-validate qualify` records (`POST /api/qualifications/decide`), bound to the report's hash; a run that does
+  not meet its protocol is only rejected, and one that cannot be decided shows aqt-validate's reason with *Copy for
+  the agent*, whose request aqt-ui builds for a detector or an AI reviewer. Records › Qualifications shows "run
+  waiting" and opens the case.
+- A deviation's approval by another person reads "Waits for another person" when a person implemented the action; the
+  only registered person who implemented it is shown the way out; a planned action has *Check again*.
+- A deviation's **corrective action in the app**, one next step per state: *Plan a corrective action* (kind from
+  aqt-capa's list, target file, typed or chosen in the desktop app's file dialog, what changes, the effectiveness
+  window; the pad says *You record: the plan of a corrective action for DEV-…*); for a planned action *Copy for the
+  agent*, *I did it myself: record* (the file's content hash as aqt-capa computes it now, bound to it: 409 when the
+  file changed; "You are recorded as the one who implemented it. Another person must approve it.") and *Cancel this
+  action* (with a reason); approval as before, never by the implementer; a status while the effect is checked; close
+  on an effective action; *Plan a further action* when it was not effective; recording the implementation again when
+  the file changed after it. `POST /api/capa/<dev>/actions`, `/api/capa/actions/<id>/implement` and `.../cancel` write
+  aqt-capa's own `capa.action` records. Every decision about a deviation is bound to its version, which now also moves
+  with an approval's signature; approving stays bound to the action's state and implementation record (409).
+- A person **records a deviation's investigation in the app**: Records › Deviations › one deviation is a page with
+  the five steps as a meter (Investigation · Action · Approval · Effect · Closed; a step a deviation skips reads "not
+  needed"), AQT's own records of the event (rule, source record, session, time) and one next-step block. *Record the
+  investigation* opens a form whose fields are `aqt-capa investigate`'s flags, all empty at first (why chain one per
+  line, root cause, its category and the factors from aqt-capa's lists, impact, evidence records); Enter adds a line in
+  the why box and does nothing in a one-line field; typed text is kept per deviation in the page's memory until it is
+  recorded or discarded. The pad says *You record: the investigation of DEV-…* with an optional reason, as the command
+  has. `POST /api/capa/<dev>/investigate` writes the command's record under the signer whose key the passphrase
+  unlocked, bound to the deviation's version (409 when stale); an input outside aqt-capa's rules comes back with its
+  `field`. The *Investigation overdue* case offers the same form for each overdue deviation in turn, and *Copy for the
+  agent* asks for a draft in plain text and for no `aqt capa` command. A deviation's page also holds closing without
+  a corrective action, approving an implemented one and closing on an effective one; the Records sheet links to it.
 - A person **confirms a manual check in the app**: the gate case with MANUAL_VERIFY_REQUIRED and the Checks step of
   the change page show one item at a time (what the plan says, where it stands and what the agent wrote, shown as
   data) with *I checked it: confirm* and *It does not hold: ask for changes*. Confirming writes the record of

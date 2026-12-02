@@ -98,6 +98,7 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--match-source", metavar="TYPE", help="record type pattern, e.g. 'change.*'")
     ai = act.add_parser("implement", parents=common)
     ai.add_argument("action")
+    ai.add_argument("--reason", help="what you changed and why (a person's implementation needs one in an audit trail)")
     aa = act.add_parser("approve", parents=common)
     aa.add_argument("action")
     aa.add_argument("--reason", required=True)
@@ -228,7 +229,7 @@ def run(args) -> int:
         _emit(args, rec, f"planned {d['action_id']} on {d['target']['path']} (before {d['target']['before_sha256']}); "
                          f"criterion {json.dumps(d['effectiveness_criterion'], sort_keys=True)}")
     elif cmd == "action" and sub == "implement":
-        rec = capa.implement(args.action)
+        rec = capa.implement(args.action, reason=args.reason)
         _emit(args, rec, f"implemented {args.action}: {rec['data']['target']['after_sha256']}\n"
                          f"approve with: aqt-capa action approve {args.action} --reason …  or  "
                          f"aqt-signoff sign --record {rec['id']} --meaning approved")

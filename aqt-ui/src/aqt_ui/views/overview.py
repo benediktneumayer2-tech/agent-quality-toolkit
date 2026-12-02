@@ -293,6 +293,16 @@ def build(app) -> dict:
                               days=row.get("days_left"), triggers=", ".join(row["triggers"]),
                               kind=row["kind"], until=row["valid_until"]))
             counts["qualifications"] += 1
+    cased = {n["args"].get("subject") for n in needs if str(n.get("key", "")).startswith("qualification_")}
+    for run in quals.get("waiting", []):
+        if run["subject_id"] in cased:
+            continue                      # its expired, expiring or triggered case shows the run
+        needs.append(item("medium", "qualifications", f"A run of {run['subject_id']} waits for your decision",
+                          f"{run['kind']}, conclusion {run.get('conclusion') or '-'}", ref=run["subject_id"],
+                          code="qualification_waiting", key="qualification_waiting", page=f"qualification:{run['subject_id']}",
+                          since=run.get("report_time"), lane="later", state=f"waiting:{run['run_id']}",
+                          subject=run["subject_id"], kind=run["kind"]))
+        counts["qualifications"] += 1
 
     # A lost observation needs attention. The Activity page shows the end of its coverage.
     activity = getattr(app, "activity", None)

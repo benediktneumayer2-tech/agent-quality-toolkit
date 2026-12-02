@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import select
 import shutil
@@ -20,6 +21,63 @@ from aqt_evidence import platform
 from .activity_events import _aqt_hook, stamp
 
 POLL_SECONDS = 0.10
+PID_READ_SECONDS = 2
+_PID_MAX_GAP = 5
+_PID_LIMIT = 99_999
+_PID_RESTART = 100
+_PID_SELF_TEST_MAX = 5
+
+
+def _pid_marker() -> int:
+    command = "/usr/bin/true"
+    pid = os.posix_spawn(command, [command], {})
+    _, status = os.waitpid(pid, 0)
+    if status != 0 or not 1 <= pid < _PID_LIMIT:
+        raise OSError("Could not read the macOS PID counter")
+    return pid
+
+
+def _pid_steps(previous: int, current: int) -> int:
+    # XNU restarts at 100 when its next candidate reaches 99999.
+    if _PID_RESTART <= current < previous:
+        return current - previous + _PID_LIMIT - _PID_RESTART
+    return current - previous
+
+
+class PidCounter:
+    """Bound Mac-wide process starts by the allocator's advance between marker PIDs."""
+
+    def __init__(self) -> None:
+        self.total: int | None = None
+        try:
+            before = _pid_marker()
+            test = _pid_marker()
+            at = time.monotonic()
+            after = _pid_marker()
+        except OSError:
+            return
+        first, second = _pid_steps(before, test), _pid_steps(test, after)
+        if first > 0 and second > 0 and first + second - 1 <= _PID_SELF_TEST_MAX:
+            # Start the session interval at the trailing self-test marker.
+            self._pid, self._at = after, at
+            self.total = 0
+
+    def read(self) -> None:
+        if self.total is None:
+            return
+        at = time.monotonic()
+        try:
+            pid = _pid_marker()
+        except OSError:
+            self.total = None
+            return
+        steps = _pid_steps(self._pid, pid)
+        if steps <= 0 or time.monotonic() - self._at > _PID_MAX_GAP:
+            self.total = None
+            return
+        # Skipped, occupied PIDs only inflate the bound. Exclude this read's own start.
+        self.total += steps - 1
+        self._pid, self._at = pid, at
 
 
 class ProcessMembership:
@@ -125,11 +183,13 @@ class Program:
 
 
 class Programs:
-    def __init__(self, log, members: ProcessMembership, root: platform.ProcessInfo, gate: str):
+    def __init__(self, log, members: ProcessMembership, root: platform.ProcessInfo, gate: str, counter: PidCounter):
         self.log, self.members, self.root, self.gate = log, members, root.pid, gate
+        self.counter = counter
         self.queue = select.kqueue()
         self.watched: dict[int, int | None] = {}
         self.active: dict[int, Program] = {}
+        self.seen: set[tuple[int, int]] = set()
         self.harness = None
         self.terminal_session = root.session
         self.last_look: tuple[float, float] | None = None
@@ -187,6 +247,8 @@ class Programs:
                                 ended=None, detached=detached, background=background,
                                 **({"aqt_hook": True} if _aqt_hook(exe, argv) else {}))
             self.active[pid] = Program(info.start_time, seq, exe, argv, background)
+            if info.start_time is not None:
+                self.seen.add((pid, info.start_time))
             if harness:
                 self.harness = seq
         # Include reading the executable and arguments in the look. Membership
@@ -197,10 +259,17 @@ class Programs:
         self.last_look = start, end
         self.looks += 1
 
-    def measurement(self) -> dict:
-        return {"looks": self.looks, "max_gap_s": self.max_gap_s}
+    def measurement(self, *, final: bool = False) -> dict:
+        sample = {"looks": self.looks, "max_gap_s": self.max_gap_s, "counter": "pid", "seen": len(self.seen)}
+        # A partial interval is never a total, even if a crashed launcher leaves this header behind.
+        if final or self.counter.total is None:
+            sample["total"] = self.counter.total
+        return sample
 
     def finish(self, ended: str, result: int | None) -> None:
+        total, seen = self.counter.total, len(self.seen)
+        if total is not None and total < seen:
+            logging.getLogger(__name__).warning("macOS PID counter measured %d starts but AQT saw %d processes", total, seen)
         for pid, program in self.active.items():
             if pid != self.root:
                 self.log.update(program.seq, ended=ended, ended_by="box")

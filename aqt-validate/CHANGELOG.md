@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `waiting_runs(records, state_dir)` lists the test runs that wait for a decision, from the evidence (the newest issued
+  test report per subject and kind that no qualification decided), with their folders in AQT's runs folder;
+  `run_problems` says why a run cannot be decided (with message codes). `qualify` takes `guard` (an app's own human
+  check) and `expected_report_sha256` (another report raises `RunChanged`, nothing is recorded), and refuses a run
+  whose protocol is not the one locked for its subject now.
+
 ## 0.3.0 — 2026-11-14
 
 - Packaging: released at 0.3.0, the version of every AQT package; the other AQT packages it needs are required at `>=0.3,<0.4`.
