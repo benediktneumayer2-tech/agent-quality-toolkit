@@ -1155,7 +1155,7 @@ Key terms:
 
    `--accept-deviation` approves a result that is not `meets`; the reason must justify it.
 
-   In the app, a test run waits on the subject's case (and under Records › Qualifications) when its folder is in AQT's runs folder, which is where `detector run` and `reviewer run` write it without `--out`. The case shows the run, the protocol and whether it is the one locked for the subject now, the conclusion with each criterion's limit beside the measured value, the thresholds, and the report under "Read the report". *Approve this run* and *Reject this run* record what `qualify` records; the decision is bound to the report shown. A run that is not `meets` can only be rejected there, and a run whose protocol is not the one locked for its subject now is not decided at all (`qualify` refuses it too).
+   In the app (with the quality process switched on under Settings › Optional parts), a test run waits on the subject's case (and under Log › Qualifications) when its folder is in AQT's runs folder, which is where `detector run` and `reviewer run` write it without `--out`. The case shows the run, the protocol and whether it is the one locked for the subject now, the conclusion with each criterion's limit beside the measured value, the thresholds, and the report under "Read the report". *Approve this run* and *Reject this run* record what `qualify` records; the decision is bound to the report shown. A run that is not `meets` can only be rejected there, and a run whose protocol is not the one locked for its subject now is not decided at all (`qualify` refuses it too).
 
 7. Wire the thresholds into aqt-quarantine. Copy the file to a stable place and name it in `~/.config/aqt/quarantine.toml`:
 
@@ -1268,7 +1268,7 @@ Without `[identity]`, decisions are recorded as `human:local`. The records to sc
        --root-cause "Agent instructions do not forbid deciding quarantine cases" --root-category instructions
    ```
 
-   An agent may prepare a draft with `--draft`; the recorded investigation is yours. In the app the same investigation is recorded under Records › Deviations › the deviation (or from the "Investigation overdue" case): the fields are these flags, empty at first, and the pad unlocks your key as for the other CAPA decisions. "Copy for the agent" asks the agent for the texts in plain text, not for a command.
+   An agent may prepare a draft with `--draft`; the recorded investigation is yours. In the app (with the quality process switched on) the same investigation is recorded under Log › Deviations › the deviation (or from the "Investigation overdue" case): the fields are these flags, empty at first, and the pad unlocks your key as for the other CAPA decisions. "Copy for the agent" asks the agent for the texts in plain text, not for a command.
 
 4. **[agent or you]** Plan one action on one control file, with the effectiveness window (how many later agent sessions and/or days without recurrence count as effective):
 
