@@ -364,3 +364,14 @@ def test_without_a_sandbox_the_box_is_not_available_and_says_why(monkeypatch):
     assert not ok and why == "the egress box is not available on macOS: /usr/bin/sandbox-exec is missing"
     with pytest.raises(box.BoxUnavailable, match="not available on macOS"):
         box.bwrap_argv(["true"], project=Path("/"), public={}, info_fd=0, seccomp_fd=0, block_fd=0)
+
+
+def test_the_egress_box_closes_codexs_background_server(monkeypatch):
+    """Codex's background server listens in /tmp/codex-daemon-<uid>/ and runs commands outside any box."""
+    from aqt_egress import box
+    uid = os.getuid()
+    made = []
+    monkeypatch.setattr(Path, "mkdir", lambda self, *a, **k: made.append(self))
+    assert Path(f"/tmp/codex-daemon-{uid}") in box.shared_tmp_sockets() and made
+    folders, _ = box.closed_sockets()
+    assert any(folder.endswith(f"/tmp/codex-daemon-{uid}") for folder in folders)

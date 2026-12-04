@@ -288,6 +288,19 @@ def _under_tmp(path: Path) -> bool:
     return path.resolve().is_relative_to("/tmp") and path.resolve() != Path("/tmp")
 
 
+def shared_tmp_sockets() -> tuple[Path, ...]:
+    """Socket folders in the shared ``/tmp`` that the Linux box covers with an empty folder: the X server, tmux and
+    Codex's background server, whose socket runs commands outside any box. Codex's folder is made (0700) when it
+    is missing, so it is covered even when Codex starts its server later."""
+    uid = os.getuid()
+    codex = Path(f"/tmp/codex-daemon-{uid}")
+    try:
+        codex.mkdir(mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+    return Path("/tmp/.X11-unix"), Path(f"/tmp/tmux-{uid}"), codex
+
+
 def bwrap_argv(command: list[str], *, project: Path, public: dict[str, Path], info_fd: int, seccomp_fd: int,
                block_fd: int, token: str = "go", private_tmp: bool = False) -> tuple[list[str], dict]:
     """The bwrap command line and the facts about it (for the session record)."""
@@ -329,7 +342,7 @@ def bwrap_argv(command: list[str], *, project: Path, public: dict[str, Path], in
         spool.mkdir(parents=True, exist_ok=True)
         os.chmod(spool, 0o700)
         argv += ["--bind", str(spool), str(spool)]
-    sockets = () if private_tmp else (Path("/tmp/.X11-unix"), Path(f"/tmp/tmux-{os.getuid()}"))
+    sockets = () if private_tmp else shared_tmp_sockets()
     for folder in (egress_state(), _quarantine_state(), *sockets):
         if folder.is_dir():
             argv += ["--tmpfs", str(folder)]
@@ -349,10 +362,12 @@ def bwrap_argv(command: list[str], *, project: Path, public: dict[str, Path], in
 
 def closed_sockets() -> tuple[list[str], list[str]]:
     """(folders, regexes) of Unix sockets the macOS box may not connect to: the system's services, launchd's
-    per-user sockets (ssh-agent, the X server), tmux, Docker and the user's socket folder. The trail writer's
+    per-user sockets (ssh-agent, the X server), tmux, Codex's background server, Docker and the user's socket
+    folder. The trail writer's
     folder there stays open (see ``open_sockets``)."""
     uid = os.getuid()
-    folders = ["/private/var/run", f"/private/tmp/tmux-{uid}", str(Path.home() / ".docker")]
+    folders = ["/private/var/run", f"/private/tmp/tmux-{uid}", f"/private/tmp/codex-daemon-{uid}",
+               str(Path.home() / ".docker")]
     if os.environ.get("TMUX_TMPDIR"):
         folders.append(os.environ["TMUX_TMPDIR"])
     runtime = aqt_platform.runtime_base()

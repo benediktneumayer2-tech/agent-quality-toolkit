@@ -4,6 +4,7 @@
 
 - The Linux box refuses `io_uring` and terminal input injection through `TIOCSTI` and `TIOCLINUX`. The observed-session recorder traces file opens on Linux.
 - The recorder and sandbox support the Companion's macOS Seatbelt sessions and the recorder supports Windows Job Object sessions.
+- The egress box closes Codex's background server: on Linux its socket folder in `/tmp` is covered with an empty folder, and on macOS the box may not connect there. Through that socket a program in the box could have had Codex run commands outside the box.
 
 ## 0.3.1 — 2026-12-01
 
