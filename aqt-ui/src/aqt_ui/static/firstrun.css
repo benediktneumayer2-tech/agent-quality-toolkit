@@ -99,6 +99,8 @@
 .fr-grant .ic { width: 16px; height: 16px; color: var(--text-2); align-self: start; margin-top: 2px; }
 .fr-grant dt { font-family: var(--font-legend); font-variant-caps: all-small-caps; letter-spacing: var(--legend-tracking); font-weight: 600; font-size: var(--fs-legend-sub); color: var(--text-2); }
 .fr-grant dd { margin: 0; font: var(--type-body-s); color: var(--text-1); overflow-wrap: anywhere; }
+/* what AQT covers now (the last screen): the same rows; a label that wraps ("Not recorded") keeps its lines together */
+.fr-covers .fr-grant dt { line-height: 1.25; }
 .fr .rev { margin: 0; }
 .fr-alt .conseq { margin-top: 6px; }
 
