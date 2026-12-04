@@ -32,7 +32,8 @@ ACTOR = actor("service", "service:aqt-activity")
 
 MESSAGES = {
     "activity_linux": ("Observed sessions need Linux.", "Beobachtete Sitzungen erfordern Linux."),
-    "activity_codex_linux": ("Observed Codex sessions need Linux.", "Beobachtete Codex-Sitzungen erfordern Linux."),
+    "activity_codex_linux": ("Start observed Codex sessions on Linux or macOS.",
+                             "Starte beobachtete Codex-Sitzungen unter Linux oder macOS."),
     "activity_egress": ("AQT’s network recorder is unavailable.", "Die Netzwerkaufzeichnung von AQT ist nicht verfügbar."),
     "activity_strace": ("Program tracing needs strace with --kill-on-exit.",
                         "Die Programmaufzeichnung benötigt strace mit --kill-on-exit."),
@@ -60,7 +61,7 @@ MESSAGES = {
     "activity_socket_scan": ("AQT could not check a folder for local sockets.",
                              "AQT konnte einen Ordner nicht auf lokale Sockets prüfen."),
     "activity_harness_choice": ("Choose Claude Code or Codex.", "Wähle Claude Code oder Codex."),
-    "activity_harness_macos": ("Choose Claude Code on macOS.", "Wähle Claude Code unter macOS."),
+    "activity_harness_macos": ("Choose Start Codex, observed on macOS.", "Wähle Codex beobachtet starten unter macOS."),
     "activity_read_only": ("Observed sessions cannot be changed in read-only mode.",
                            "Im schreibgeschützten Modus können beobachtete Sitzungen nicht geändert werden."),
     "activity_events_query": ("Check the event cursor, page size, and source filter.",
@@ -656,7 +657,7 @@ class Sessions:
             raise ActivityProblem("activity_linux", 501)
         if harness not in ("claude", "codex"):
             raise ActivityProblem("activity_harness_choice", 400)
-        if platform.IS_MACOS and harness != "claude":
+        if platform.IS_MACOS and harness == "codex" and not observe:
             raise ActivityProblem("activity_harness_macos", 501)
         from .activity_grants import connected_project
         selected = connected_project(project, connected)

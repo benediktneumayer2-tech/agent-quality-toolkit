@@ -899,9 +899,7 @@ function platformWords(session, level, coverage) {
     limit, notShown: W.winNotShown, boxTitle: W.boxWatched, contained: false, watched: watchedFolders(session), services: [] };
 }
 
-// Start keys and Settings per platform (the core says which one it runs on): Codex and Observe every start stay
-// Linux only for now.
-export function harnessesOn(platform) { return platform === "macos" || platform === "windows" ? ["claude"] : Object.keys(HARNESSES); }
+export function harnessesOn(platform) { return platform === "windows" ? ["claude"] : Object.keys(HARNESSES); }
 export function observesEveryStart(platform) { return !platform || platform === "linux"; }
 Object.assign(WORDS, {
   startLinux: "Opens a terminal with the agent in {project}. It runs in a closed box; AQT records from outside what it starts, which connections it opens and which files change.",

@@ -1,7 +1,7 @@
 """The Activity view on macOS and Windows (s6 contract): the header says what each platform observes and never more,
 "Fully observed" needs all three sources complete (so never without a box), "limited" has its lamp and words, Mac
 program rows without an exit code say so instead of "all exit 0", Windows direct connections are rows of their own,
-and Codex and Observe every start stay on Linux. After CP-E (s6 contract addendum): the Mac programs line names the
+and Observe every start stays on Linux. After CP-E (s6 contract addendum): the Mac programs line names the
 longest gap between two of the watcher's looks (Details: how often it looked), a Mac command with no program seen is not
 a finding, the Mac box lists Claude Code's settings and history and hides the keychain (no claim where the login is),
 and a session whose programs were found by the process tree says so. The page parts are rendered by the real router in Node, in English
@@ -148,9 +148,9 @@ def test_windows_direct_connections_are_rows_of_their_own():
     assert burst["count"] == 200 and act("m.burstOutcome(input)", burst)["word"] == "all exit 0"
 
 
-def test_codex_and_observe_every_start_stay_on_linux():
+def test_codex_starts_on_linux_and_macos_and_observe_every_start_stays_on_linux():
     got = act("['linux', 'macos', 'windows', null].map((p) => [m.harnessesOn(p), m.observesEveryStart(p), m.startWords(p).slice(0, 60)])")
-    assert [g[0] for g in got] == [["claude", "codex"], ["claude"], ["claude"], ["claude", "codex"]]
+    assert [g[0] for g in got] == [["claude", "codex"], ["claude", "codex"], ["claude"], ["claude", "codex"]]
     assert [g[1] for g in got] == [True, False, False, True]
     assert "does not run in a closed box" in act("m.startWords('windows')")
     lines = act("['linux', 'macos', 'windows'].map((p) => m.defaultGrants(p).map(([id, label, glyph, items]) => [id, items]))")
@@ -226,7 +226,7 @@ def test_the_session_page_says_what_the_platform_observed_in_both_languages(app_
 
 
 @pytest.mark.parametrize("platform", ["linux", "macos", "windows"])
-def test_observe_every_start_and_codex_show_on_linux_only(app_module, platform):
+def test_start_keys_and_observe_every_start_match_the_platform(app_module, platform):
     responses = {"/api/settings/observe-every-start": {"on": False, "folder": "/x", "changed": []},
                  "/api/settings/timestamp": {"url": None}, "/api/signatures": {"signers": []},
                  "/api/projects": {"projects": [], "config": "x"}}
@@ -239,7 +239,29 @@ def test_observe_every_start_and_codex_show_on_linux_only(app_module, platform):
         assert "What AQT watches" in words and "On Windows an observed session does not run in a closed box." in words
     activity = " ".join(render(app_module, "/activity", "en", platform, responses, [])["words"])
     assert "Start Claude Code, observed" in activity
-    assert ("Start Codex, observed" in activity) == (platform == "linux")
+    assert ("Start Codex, observed" in activity) == (platform != "windows")
+
+
+@pytest.mark.parametrize("lang, heading, key", [
+    ("en", "AQT's box hides the Keychain.", "Start Codex, observed"),
+    ("de", "Die Box von AQT verbirgt den Schlüsselbund.", "Codex beobachtet starten"),
+])
+def test_macos_shows_the_file_login_hint_before_starting_codex(app_module, lang, heading, key):
+    command = "codex -c cli_auth_credentials_store=file login"
+    for missing in (True, False):
+        response = {"/api/sessions": {"sessions": [], "codex_file_login_missing": missing}}
+        words = " ".join(render(app_module, "/sessions", lang, "macos", response, [])["words"])
+        if missing:
+            assert words.index(heading) < words.index(command) < words.index(key)
+        else:
+            assert key in words and command not in words
+
+
+def test_macos_codex_grants_include_its_file_login():
+    session = {"platform": "macos", "harness": "codex",
+               "grants": [{"mode": "write", "code": "harness_state", "path": "/home/user/.codex"}]}
+    item = act("m.grantLines(input).find((line) => line.id === 'write').items[0]", session)
+    assert item["words"].replace("{agent}", item["vars"]["agent"]) == "Codex's own settings, login and history"
 
 
 # -- after CP-E: the Mac programs line, Details, tool calls without a program, the keychain, the process tree -------------

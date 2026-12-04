@@ -201,7 +201,7 @@ class Core:
                             for name in views if not installed(name)},
                 "projects": [str(p) for p in self.config.projects],
                 "features": {"quality_module": self.config.quality_module},
-                "platform": platform.SYSTEM}          # the UI shows Codex and Observe every start on Linux only
+                "platform": platform.SYSTEM}
 
     def handle(self, method: str, path: str, query: dict, body=None, *,
                human_check: Callable[[], Callable] | None = None, shown: dict | None = None) -> Response:
@@ -257,7 +257,10 @@ class Core:
         if route == ("GET", "sessions"):
             if not (platform.IS_LINUX or platform.IS_WINDOWS or platform.IS_MACOS):
                 raise ActivityProblem("activity_linux", 501)
-            return Response(200, {"sessions": self.activity.list()})
+            state = {"sessions": self.activity.list()}
+            if platform.IS_MACOS:
+                state["codex_file_login_missing"] = not (Path.home() / ".codex" / "auth.json").is_file()
+            return Response(200, state)
         if req.method == "GET" and len(parts) in (2, 3) and parts[0] == "sessions":
             if len(parts) == 2:
                 return Response(200, self.activity.view(parts[1]))

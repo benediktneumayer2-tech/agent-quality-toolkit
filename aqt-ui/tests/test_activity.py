@@ -198,6 +198,7 @@ def test_harness_cache_temp_and_secret_contents_never_enter_the_journal(tmp_path
         config: '{"emailAddress":"example@example.invalid","accountUuid":"ACCOUNT_MARKER"}',
         claude / ".credentials.json": '{"accessToken":"CLAUDE_TOKEN_MARKER"}',
         codex / "auth.json": '{"tokens":"CODEX_TOKEN_MARKER"}',
+        codex / "config.toml": 'notify = ["CODEX_CONFIG_MARKER"]\n',
         cache / "download.txt": "CACHE_MARKER",
         temp / "temp.txt": "TEMP_MARKER",
         project / ".env.local": "ENV_MARKER",
@@ -236,6 +237,7 @@ def test_harness_cache_temp_and_secret_contents_never_enter_the_journal(tmp_path
     assert pinned["project"]["diff"] == "project hook"
     assert "diff" not in pinned["harness"] and pinned["harness"]["content_stored"] is False
     assert "content_stored" not in pinned["project"]
+    assert next(row for row in rows if row["path"] == "config.toml")["runs_later"]
     for path, content in samples.items():
         row = next(row for row in rows if Path(row["path"]).name == path.name)
         assert row["size"] == len(content.encode())
