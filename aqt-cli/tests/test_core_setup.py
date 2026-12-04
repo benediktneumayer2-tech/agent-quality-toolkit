@@ -5,6 +5,7 @@ HOME and XDG folders and a fake ``systemctl --user`` (conftest.env)."""
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -224,7 +225,7 @@ def test_project_preview_writes_nothing_and_connect_applies_only_the_chosen_item
     status, preview = get(core, "/api/projects/preview", path=str(repo))
     assert status == 200 and preview["root"] == str(repo.resolve()) and preview["git"] is True
     items = {item["id"]: item for item in preview["items"]}
-    assert set(items) == {"claude.hooks", "claude.deny", "codex.hooks", "instructions", "change.settings",
+    assert set(items) == {"claude.hooks", "claude.deny", "codex.hooks", "pi.extension", "instructions", "change.settings",
                           "ui.project", "git.hook"}
     assert items["claude.hooks"]["can_apply"] and "SessionStart: aqt trail hook claude-code" in items["claude.hooks"]["preview"]
     assert items["instructions"]["backup"] is True and "<!-- aqt:begin -->" in items["instructions"]["preview"]
@@ -389,6 +390,89 @@ def test_codex_reporting_cross_checks_only_sessions_started_after_hook_install(
         open_sink().append(records[0])
         expected = {"state": "waiting", **({"unreported_at": remaining} if remaining else {})}
         assert reporting() == [expected, {"state": "not_recorded"}]
+
+
+def test_connect_and_remove_pi_extension_for_two_folders(tmp_path, start_writer, monkeypatch):
+    from aqt_trail.hooks import PI_EXTENSION
+
+    profile = tmp_path / "pi profile"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(profile))
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *args, **kw: name if Path(name).name == "pi" else which(name, *args, **kw))
+    init_state(load_config())
+    start_writer()
+    core = core_for()
+    assert post(core, "/api/setup/enrol", enrol_body())[1]["ok"]
+    roots = [(tmp_path / name).resolve() for name in ("pi-first", "pi-second")]
+    extension = profile / "extensions" / "aqt" / "index.js"
+    registration = extension.with_name("projects.json")
+    sibling = extension.parent / "notes.txt"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("keep this")
+
+    for root in roots:
+        root.mkdir()
+        _, preview = get(core, "/api/projects/preview", path=str(root))
+        item = next(item for item in preview["items"] if item["id"] == "pi.extension")
+        assert item["can_apply"] and item["file"].endswith("index.js")
+        chosen = {"path": str(root), "items": ["pi.extension", "ui.project"]}
+        status, done = post(core, "/api/projects/connect", chosen)
+        assert status == 200 and done["ok"] and "pi.extension" in done["done"], done
+        assert extension.read_text(encoding="utf-8") == PI_EXTENSION.read_text(encoding="utf-8")
+        assert not (root / ".pi").exists()
+        assert post(core, "/api/projects/connect", chosen)[1]["backups"] == 0
+    assert set(json.loads(registration.read_text())["projects"]) == set(map(str, roots))
+
+    def remove(root):
+        status, done = post(core, "/api/projects/remove",
+                            {"project": str(root), "reason": "Finished", "passphrase": PASSPHRASE})
+        assert status == 200 and done["ok"] and done["unlisted"], done
+
+    remove(roots[0])
+    assert extension.is_file()
+    assert set(json.loads(registration.read_text())["projects"]) == {str(roots[1])}
+    remove(roots[1])
+    assert not extension.exists() and not registration.exists()
+    assert sibling.read_text() == "keep this"
+
+
+def test_installed_pi_extension_reports_only_in_its_connected_folder(tmp_path, monkeypatch):
+    from aqt_trail.client import locked_spool
+    from aqt_ui.config import remove_project
+
+    node = shutil.which("node")
+    if node is None or int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"], text=True)) < 22:
+        pytest.skip("pi extension test needs Node.js 22 or later")
+    profile = tmp_path / "pi"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(profile))
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *args, **kw: name if Path(name).name == "pi" else which(name, *args, **kw))
+    root = tmp_path / "connected"
+    nested = root / "subdirectory"
+    nested.mkdir(parents=True)
+    unconnected = tmp_path / "unconnected"
+    unconnected.mkdir()
+    core = core_for()
+    assert post(core, "/api/projects/connect", {"path": str(root), "items": ["pi.extension", "ui.project"]})[1]["ok"]
+    extension = profile / "extensions" / "aqt" / "index.js"
+    script = """
+import { pathToFileURL } from "node:url";
+const { default: register } = await import(pathToFileURL(process.argv[1]));
+const handlers = new Map();
+register({ on(name, run) { handlers.set(name, run); } });
+await handlers.get("user_bash")({ command: "echo hello", cwd: process.cwd() },
+    { cwd: process.cwd(), sessionManager: { getSessionId: () => "pi-session" } });
+"""
+    for folder in (nested, unconnected):
+        subprocess.run([node, "--input-type=module", "-e", script, str(extension)],
+                       cwd=folder, capture_output=True, check=True, timeout=12)
+    remove_project(project.ui_config_path(), root)
+    subprocess.run([node, "--input-type=module", "-e", script, str(extension)],
+                   cwd=nested, capture_output=True, check=True, timeout=12)
+    with locked_spool() as (records, _):
+        [record] = records
+    assert record["data"]["cwd"] == str(nested.resolve())
+    assert record["data"]["source"]["format"] == "pi-hook" and record["data"]["tool"]["origin"] == "user"
 
 
 def test_guided_setup_resumes_each_step_with_no_service_manager(tmp_path):

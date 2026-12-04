@@ -176,8 +176,8 @@ def cmd_event(args, config):
 
 
 def cmd_hook(args, config):
-    """Report a hook. Only a recorded Codex policy decision returns a denial."""
-    from .hooks import codex_deny, hook_records
+    """Report a hook or answer pi's pre-execution policy query."""
+    from .hooks import codex_deny, hook_records, pi_hook_output
 
     harness = getattr(args, "harness", "claude-code")
     try:
@@ -190,17 +190,26 @@ def cmd_hook(args, config):
             return 0
         raw = sys.stdin.buffer.read()
         payload = importers.hook_payload(raw, harness)
+        if harness == "pi" and (path := args.pi_projects_config):
+            from aqt_ui.config import load_config as ui_config
+
+            cwd = Path(payload["cwd"]).resolve()
+            if not any(cwd.is_relative_to(project.resolve()) for project in ui_config(Path(path)).projects):
+                return 1
         records, refusal = hook_records(payload, raw, excerpt_chars=int(config.section("import")["excerpt_chars"]),
                                         activity_session=os.environ.get("AQT_UNOBSERVED_SESSION"))
         _, _, refused = _send(config, records, timeout=2.0)
         for line in refused:
             print(f"aqt-trail hook: refused {line}", file=sys.stderr)
-        if harness == "codex" and refused:
+        if harness in ("codex", "pi") and refused:
             return 1
+        if harness == "pi":
+            print(json.dumps({"exit": 0, "stdout": pi_hook_output(payload, refusal)}))
+            return 0
         if refusal:
             print(codex_deny())
     except Exception as error:  # noqa: BLE001 - a hook must not fail the agent
-        if harness == "codex":
+        if harness in ("codex", "pi"):
             print("aqt-trail hook: could not record the report", file=sys.stderr)
             return 1
         print(f"aqt-trail hook: {error}", file=sys.stderr)
@@ -573,8 +582,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--subject", help="KIND:REF")
     p.add_argument("--data", help="JSON object")
     p.add_argument("--actor", help="actor id (default $AQT_ACTOR, else detected)")
-    add("hook", cmd_hook, "record a Claude Code or Codex hook event from stdin").add_argument(
-        "harness", choices=["claude-code", "codex"])
+    p = add("hook", cmd_hook, "record a Claude Code, Codex or pi hook event from stdin")
+    p.add_argument("harness", choices=["claude-code", "codex", "pi"])
+    p.add_argument("--pi-projects-config", help=argparse.SUPPRESS)
     p = add("import", cmd_import, "import agent session files")
     p.add_argument("kind", choices=sorted(importers.READERS))
     p.add_argument("paths", nargs="+")

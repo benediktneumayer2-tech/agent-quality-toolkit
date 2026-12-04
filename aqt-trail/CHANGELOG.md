@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+- The bundled pi extension records tool attempts and outcomes, keeps parent call IDs, and marks commands entered by the person. Calls that name AQT's protected paths are refused and recorded.
+
 ## 0.4.0 — 2026-12-04
 
 - `[review].require_independent_reviewer` defaults to `false`. A person can sign a review of a period in which they acted. Set it to `true` if your review needs a different person.

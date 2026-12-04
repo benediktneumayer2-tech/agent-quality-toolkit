@@ -60,7 +60,8 @@ export const WORDS = {
 };
 const W = WORDS;
 
-export const HARNESSES = { claude: "Claude Code", codex: "Codex" };
+export const HARNESSES = { claude: "Claude Code", codex: "Codex", pi: "pi" };
+export const START_KEYS = { claude: "Start Claude Code, observed", codex: "Start Codex, observed", pi: "Start pi, observed" };
 export const SOURCES = ["program", "connection", "file", "reads", "session"];
 const LAMPS = ["programs", "connections", "files"];
 const COVERAGE = ["all", "limited", "sampled", "off"];
@@ -899,7 +900,7 @@ function platformWords(session, level, coverage) {
     limit, notShown: W.winNotShown, boxTitle: W.boxWatched, contained: false, watched: watchedFolders(session), services: [] };
 }
 
-export function harnessesOn(platform) { return platform === "windows" ? ["claude"] : Object.keys(HARNESSES); }
+export function harnessesOn(platform) { return platform === "windows" ? ["claude", "pi"] : Object.keys(HARNESSES); }
 export function observesEveryStart(platform) { return !platform || platform === "linux"; }
 Object.assign(WORDS, {
   startLinux: "Opens a terminal with the agent in {project}. It runs in a closed box; AQT records from outside what it starts, which connections it opens and which files change.",

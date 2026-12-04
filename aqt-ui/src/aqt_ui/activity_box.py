@@ -32,7 +32,7 @@ from .activity_events import (GATE_NAME, GATE_SHELL, READ_TRACE_CALLS, TRACE_CAL
                               interim_baseline, manifest, stamp)
 from .activity_grants import (CACHE_PATHS, DEV_TOOLS, SYSTEM_FOLDERS, SYSTEM_LINKS, Mounts, host_sockets,
                               project_grants, safe_grant)
-from .activity_hooks import HOOK_BIN, bind_commands, codex_hook_args, serve_hooks
+from .activity_hooks import BOX_DIR, HOOK_BIN, PORT_FILE, bind_commands, bind_port, codex_hook_args, serve_hooks
 from .activity_reads import Reads
 from .activity_reports import ToolReports
 from .activity_wrappers import HARNESSES, observe_status, terminal_path, without_wrappers
@@ -62,12 +62,19 @@ def check_tools() -> tuple[str, str]:
 
 def harness_path(harness: str, *, path: str | None = None) -> Path:
     home = Path.home()
-    preferred = home / (".local/bin/claude" if harness == "claude" else ".codex/packages/standalone/current/codex")
-    if preferred.is_file() and os.access(preferred, os.X_OK):
+    preferred = {"claude": home / ".local/bin/claude", "codex": home / ".codex/packages/standalone/current/codex"}.get(harness)
+    if preferred and preferred.is_file() and os.access(preferred, os.X_OK):
         return preferred
     if path is None:
         path = os.environ.get("PATH", os.defpath)
-    if binary := shutil.which(harness, path=without_wrappers(path)):
+    path = without_wrappers(path)
+    if harness == "pi":
+        from aqt_trail.hooks import pi_executable
+
+        binary = pi_executable(path)
+    else:
+        binary = shutil.which(harness, path=path)
+    if binary:
         return Path(binary).absolute()
     raise ActivityProblem("activity_harness")
 
@@ -133,10 +140,17 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
         safe_grant(project, home)
     binary = harness_path(harness)
     real = binary.resolve()
-    secret_state = home / (".claude" if harness == "claude" else ".codex")
+    if harness == "pi":
+        from .activity_pi import pi_agent_dir
+
+        secret_state = pi_agent_dir(cwd or project)
+        state_name = ".pi"
+    else:
+        state_name = ".claude" if harness == "claude" else ".codex"
+        secret_state = home / state_name
     source = secret_state.resolve()
-    safe_grant(source, home, harness=secret_state.name)
-    secret_state.mkdir(mode=0o700, exist_ok=True)
+    safe_grant(source, home, harness=state_name)
+    secret_state.mkdir(mode=0o700, parents=harness == "pi", exist_ok=True)
 
     args = ["--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
             "--unshare-cgroup-try", "--disable-userns", "--die-with-parent", "--clearenv"]
@@ -188,6 +202,7 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
 
     hook_port = bind_commands(mounts, log.directory)
     command = [str(real)]
+    version = None
     if harness == "claude":
         installation = home / ".local/share/claude"
         if installation.is_dir():
@@ -207,21 +222,32 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
         mounts.add(local_config, home / ".claude.json", "write_temp", "harness_state")
         readonly = CLAUDE_RO
         command += ["--strict-mcp-config", "--settings", '{"sandbox":{"enabled":false}}']
-    else:
+    elif harness == "codex":
         readonly = ("config.toml", "hooks.json", "packages")
         command += _codex_start_args(secret_state, with_hooks=hook_port is not None)
+    else:
+        from .activity_pi import PI_EXTENSION, READ_ONLY, boxed_command
+
+        readonly = READ_ONLY
+        hook_port = hook_port or bind_port(mounts, log.directory)
+        extension = BOX_DIR / PI_EXTENSION.name
+        mounts.add(PI_EXTENSION.resolve(), extension, "read", "aqt_parts")
+        command, version = boxed_command(binary, os.environ.get("PATH", os.defpath), mounts, extension)
+        if (settings := project / ".pi").is_dir() and settings.resolve().is_relative_to(project):
+            mounts.add(settings.resolve(), settings, "read", "project")
     for name in readonly:
         path = secret_state / name
         if path.exists() and path.resolve().is_relative_to(source):
             mounts.add(path.resolve(), path, "read", "harness_state")
-    if real.is_relative_to(source):
-        command[0] = str(secret_state / real.relative_to(source))
-    else:
-        mounts.add(real, real, "read", "harness_program")
-        # Point the harness' normal PATH entry to the chosen executable even
-        # when the symlink itself sits outside the granted developer roots.
-        if binary != real and not binary.is_relative_to(home / ".local/bin"):
-            mounts.add(real, binary, "read", "harness_program")
+    if harness != "pi":
+        if real.is_relative_to(source):
+            command[0] = str(secret_state / real.relative_to(source))
+        else:
+            mounts.add(real, real, "read", "harness_program")
+            # Point the harness' normal PATH entry to the chosen executable even
+            # when the symlink itself sits outside the granted developer roots.
+            if binary != real and not binary.is_relative_to(home / ".local/bin"):
+                mounts.add(real, binary, "read", "harness_program")
 
     resolver = log.directory / "resolv.conf"
     _write_private(resolver, b"nameserver 127.0.0.1\noptions edns0\n")
@@ -263,6 +289,10 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
                GIT_SSH_COMMAND="ssh -F /dev/null -oBatchMode=yes -oIdentityAgent=none -oIdentitiesOnly=yes -oConnectTimeout=5")
     if harness == "codex":
         env["CODEX_HOME"] = str(secret_state)
+    elif harness == "pi":
+        ca = "/etc/ssl/certs/ca-certificates.crt"
+        env.update(PI_CODING_AGENT_DIR=str(secret_state), AQT_PI_EXPLICIT="1", AQT_PI_HOOK_PORT_FILE=str(PORT_FILE),
+                   NODE_EXTRA_CA_CERTS=ca, SSL_CERT_FILE=ca, PI_SKIP_VERSION_CHECK="1")
     env["PATH"] = (f"{HOOK_BIN}:" if hook_port else "") + _paths(mounts)
     ss = system_tool("ss")
     mounts.mask_sockets(host_sockets(ss) if ss else None)
@@ -275,7 +305,8 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
     settings += ["--remount-ro", "/", "--remount-ro", "/dev", "--chdir", str(cwd or project)]
     if _legacy_tiocsti():
         settings.append("--new-session")
-    version = _harness_version(real, command, bwrap, [*args, *mounts.arguments(readonly=True), *settings])
+    if harness != "pi":
+        version = _harness_version(real, command, bwrap, [*args, *mounts.arguments(readonly=True), *settings])
     return [*args, *mounts.arguments(), *settings], command + list(extra), mounts, version, hook_port
 
 
@@ -833,6 +864,11 @@ def launch_unobserved(log: SessionLog, project: Path, harness: str, sock: socket
         command = [str(harness_path(harness)), *(["--no-daemon"] if harness == "codex" else [])]
         try:
             env = dict(system_env(), AQT_UNOBSERVED_SESSION=log.directory.name)
+            if harness == "pi":
+                from .activity_pi import PI_EXTENSION, unobserved_env
+
+                command += ["-e", str(PI_EXTENSION)]
+                env.update(unobserved_env())
             with subprocess.Popen(command, cwd=project, env=env) as agent:
                 control.process = agent
                 try:
@@ -905,7 +941,7 @@ def main() -> int:
         if len(args) < 3:
             return 2
         session, project, harness, *options = args
-        if not SESSION_ID.fullmatch(session) or harness not in HARNESSES:
+        if not SESSION_ID.fullmatch(session) or harness not in (*HARNESSES, "pi"):
             return 2
         if platform.IS_MACOS and harness == "codex" and options:
             return 2

@@ -150,7 +150,7 @@ def test_windows_direct_connections_are_rows_of_their_own():
 
 def test_codex_starts_on_linux_and_macos_and_observe_every_start_stays_on_linux():
     got = act("['linux', 'macos', 'windows', null].map((p) => [m.harnessesOn(p), m.observesEveryStart(p), m.startWords(p).slice(0, 60)])")
-    assert [g[0] for g in got] == [["claude", "codex"], ["claude", "codex"], ["claude"], ["claude", "codex"]]
+    assert [g[0] for g in got] == [["claude", "codex", "pi"], ["claude", "codex", "pi"], ["claude", "pi"], ["claude", "codex", "pi"]]
     assert [g[1] for g in got] == [True, False, False, True]
     assert "does not run in a closed box" in act("m.startWords('windows')")
     lines = act("['linux', 'macos', 'windows'].map((p) => m.defaultGrants(p).map(([id, label, glyph, items]) => [id, items]))")
@@ -239,6 +239,7 @@ def test_start_keys_and_observe_every_start_match_the_platform(app_module, platf
         assert "What AQT watches" in words and "On Windows an observed session does not run in a closed box." in words
     activity = " ".join(render(app_module, "/activity", "en", platform, responses, [])["words"])
     assert "Start Claude Code, observed" in activity
+    assert "Start pi, observed" in activity
     assert ("Start Codex, observed" in activity) == (platform != "windows")
 
 

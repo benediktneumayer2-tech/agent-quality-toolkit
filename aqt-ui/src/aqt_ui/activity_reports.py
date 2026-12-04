@@ -59,8 +59,11 @@ class ToolReports:
         path = None
         write_paths = ()
         if kind in FILE_TOOLS:
-            file = _text(args.get("file_path") or args.get("notebook_path"), 4096)
+            pi = event.get("harness") == "pi"
+            file = _text(args.get("path") if pi else args.get("file_path") or args.get("notebook_path"), 4096)
             if file:
+                if pi:
+                    file = os.path.expanduser(file.removeprefix("@"))
                 path = os.path.normpath(os.path.join(cwd, file))
                 if kind in WRITE_TOOLS:
                     write_paths = (path,)
@@ -71,6 +74,10 @@ class ToolReports:
         description = excerpt(_text(args.get("description"), 200), 160)
         summary = description or (Path(path).name if path else excerpt(command, 160)) or ""
         fields = {"tool": tool}
+        if parent := _text(event.get("parent_tool_call_id"), 200):
+            fields["parent_call_id"] = parent
+        if event.get("tool_origin") == "user":
+            fields["tool_origin"] = "user"
         if path:
             fields["path"] = path
         if not start or refusal:
@@ -86,8 +93,8 @@ class ToolReports:
             if summary:
                 fields["summary"] = summary
             self.log.update(call.seq, **fields)
-            call.command = command or call.command
-            call.paths = write_paths or call.paths
+            call.command = None if refusal else command or call.command
+            call.paths = () if refusal else write_paths or call.paths
         if not start or refusal:
             call.end = now
 
@@ -165,14 +172,19 @@ def hook_report(record: dict) -> dict | None:
         return None
     data = record.get("data") or {}
     source = data.get("source")
-    source_format = source.get("format") if isinstance(source, dict) else None
-    if source_format not in ("claude-code-hook", "codex-hook"):
+    if not isinstance(source, dict):
+        return None
+    harnesses = {"claude-code-hook": "claude", "codex-hook": "codex", "pi-hook": "pi"}
+    harness = harnesses.get(_text(source.get("format"), 32))
+    if harness is None:
         return None
     tool = data.get("tool")
     if not isinstance(tool, dict):
         tool = {}
     agent = (record.get("actor") or {}).get("agent") or {}
     return {"native_id": source.get("session"), "aqt_session": data.get("activity_session"), "cwd": _text(data.get("cwd"), 4096),
-            "harness": "codex" if source_format == "codex-hook" else "claude", "observed": bool(data.get("reported_from")),
+            "harness": harness, "observed": bool(data.get("reported_from")),
+            "tool_origin": tool.get("origin"), "parent_call_id": tool.get("parent_call_id"),
+            "summary": _text(tool.get("input_excerpt"), 160) if tool.get("origin") == "user" else "",
             "tool": _text(tool.get("name"), 100), "call_id": _text(tool.get("use_id"), 200),
             "version": agent.get("version"), "error": tool.get("is_error") is True}

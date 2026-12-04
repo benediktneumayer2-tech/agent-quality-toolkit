@@ -452,7 +452,15 @@ class Core:
             return self._setup_step(req, lambda _body: self.quarantine().practice())
         if route in (("GET", "setup", "box"), ("POST", "setup", "box", "fix")):
             from .box_setup import box_status, fix_box
-            return Response(200, box_status()) if req.method == "GET" else self._setup_step(req, fix_box)
+            if req.method != "GET":
+                return self._setup_step(req, fix_box)
+            status = box_status()
+            if platform.IS_WINDOWS:
+                from .activity import system_env
+                from .activity_pi import git_bash
+
+                status["pi_git_bash_missing"] = not git_bash(system_env(), Path.home())
+            return Response(200, status)
         if route == ("GET", "setup", "signer-id"):
             return Response(200, setup.signer_id(str(query.get("name") or ""), str(query.get("id") or "")))
         if route == ("POST", "setup", "apply"):

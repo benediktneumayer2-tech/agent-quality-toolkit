@@ -69,7 +69,9 @@ def user_backups(root):
 
 
 # -- the whole run -----------------------------------------------------------------------------
-def test_fresh_repo_init_then_rerun_changes_nothing(repo):
+def test_fresh_repo_init_then_rerun_changes_nothing(repo, monkeypatch):
+    which = project.shutil.which
+    monkeypatch.setattr(project.shutil, "which", lambda name, *args, **kw: None if Path(name).name == "pi" else which(name, *args, **kw))
     said = []
     assert init(repo, say=said.append) == 0
     assert said[0] == "aqt project init: 6 step(s) to do"
@@ -102,7 +104,7 @@ def test_fresh_repo_init_then_rerun_changes_nothing(repo):
     assert {key: r.result for key, r in results.items()} == {
         "project": "ok", "claude.hooks": "ok", "claude.deny": "ok", "codex.hooks": "ok",
         "instructions": "ok", "change.settings": "warn",
-        "ui.project": "ok", "git.hook": "ok", "committed": "warn"}
+        "ui.project": "ok", "pi.extension": "skip", "git.hook": "ok", "committed": "warn"}
     assert results["committed"].fix.endswith(
         f'git add .claude/settings.json {project.CODEX_HOOKS} CLAUDE.md .aqt/change.toml && git commit -m "AQT project setup"')
     assert backups(repo) == []                                    # only new files: nothing to back up
