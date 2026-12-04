@@ -530,8 +530,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
             assert any(row["path"] == "codex-edit.txt" and row["change"] == "added" for row in files)
             [tool] = api("GET", codex_route + "/events", query={"source": "tool"})["events"]
             assert tool["call_id"] == "codex-tool" and tool["result"] == "ok"
-            programs = api("GET", codex_route + "/events", query={"source": "program"})["events"]
-            assert any(row.get("tool_call") == "codex-tool" for row in programs)
+            assert any(row.get("tool_call") == "codex-tool" for row in programs(codex_route))
 
             (project / "crash").touch()
             for membership in ("sandbox", "tree"):

@@ -333,6 +333,9 @@ def test_codex_relay_links_the_capture_and_records_refusals(trail, env, monkeypa
 
     fixture = Path(__file__).parents[2] / "aqt-trail/tests/fixtures/codex-0.174.0-hooks.jsonl"
     payloads = [json.loads(line) for line in fixture.read_bytes().splitlines()]
+    cwd = str(env.resolve())
+    for payload in payloads:
+        payload["cwd"] = cwd  # The observed root is a native absolute path, including the drive on Windows.
     directory = env / "codex-relay"
     directory.mkdir()
     log = SessionLog(directory)
@@ -373,7 +376,7 @@ def test_codex_relay_links_the_capture_and_records_refusals(trail, env, monkeypa
         bash = payloads[1]["tool_input"]["command"]
         shell = log.emit("program", t=time, pid=10, ppid=7, argv=["bash", "-c", bash], exe="/bin/bash")
         printf = log.emit("program", t=time, pid=10, ppid=7, argv=bash.split(), exe="/usr/bin/printf")
-        file = log.emit("file", t=time, root=payloads[3]["cwd"], path="note.txt")
+        file = log.emit("file", t=time, root=cwd, path="note.txt")
         reports.link()
     rows, _ = log.read()
     assert rows[shell]["tool_call"] == rows[printf]["tool_call"] == payloads[1]["tool_use_id"]

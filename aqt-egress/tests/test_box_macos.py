@@ -4,6 +4,7 @@ The real runs start ``aqt-egress run`` as a subprocess against the local upstrea
 ``test_box.py`` does on Linux; records go through a real aqt-trail writer and the trail must verify.
 """
 
+import errno
 import json
 import os
 import socket
@@ -90,24 +91,32 @@ def test_activity_box_cannot_reach_the_codex_daemon(env):
             path = temp / "probe.sock"
             server.bind(str(path))
             server.listen()
-            with socket.socket(socket.AF_UNIX) as outside:
-                outside.settimeout(2)
-                outside.connect(str(path))
-                server.accept()[0].close()
+
+            connect = [sys.executable, "-I", "-S", "-c",
+                       "import socket, sys\n"
+                       "with socket.socket(socket.AF_UNIX) as client:\n"
+                       "    print(client.connect_ex(sys.argv[1]))\n",
+                       str(path)]
+            options = dict(stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+                           env={"HOME": os.environ["HOME"], "LC_ALL": "C"})
+            outside = subprocess.run(connect, **options)
+            assert outside.returncode == 0 and outside.stdout.strip() == "0", outside
+            server.settimeout(2)
+            server.accept()[0].close()
 
             marker = temp / "probe.txt"
             marker.write_text("outside the box")
-            access = box.SeatbeltAccess([Path("/usr"), Path("/bin"), Path("/System/Library")],
-                                        [temp], [], [], temp, path)
+            readable = [Path("/usr"), Path("/bin"), Path("/System/Library"), Path(sys.prefix), Path(sys.base_prefix)]
+            access = box.SeatbeltAccess(readable, [temp], [], [], temp, path)
             profile = box.seatbelt_profile(port=40123, hidden=[], read_only=[], writable=[], readable=[],
                                            closed=([], []), opened=[], access=access)
             profile_path = box.seatbelt.write_profile(env / "activity.sb", profile)
-            for command in (["/usr/bin/nc", "-U", str(path)], ["/bin/cat", str(marker)]):
-                result = subprocess.run([box.seatbelt.SANDBOX_EXEC, "-f", str(profile_path), *command],
-                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
-                                        env={"HOME": os.environ["HOME"], "LC_ALL": "C"})
-                assert result.returncode != 0 and result.stderr.startswith(Path(command[0]).name + ":"), result
-                assert "Operation not permitted" in result.stderr or "Permission denied" in result.stderr, result
+            sandbox = [box.seatbelt.SANDBOX_EXEC, "-f", str(profile_path)]
+            blocked = subprocess.run([*sandbox, *connect], **options)
+            assert blocked.returncode == 0 and blocked.stdout.strip() in {str(errno.EPERM), str(errno.EACCES)}, blocked
+            read = subprocess.run([*sandbox, "/bin/cat", str(marker)], **options)
+            assert read.returncode != 0 and read.stderr.startswith("cat:"), read
+            assert "Operation not permitted" in read.stderr or "Permission denied" in read.stderr, read
     finally:
         if made_dir:
             with suppress(OSError):
