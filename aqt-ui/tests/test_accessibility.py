@@ -1,5 +1,5 @@
-"""The cheap parts of the accessibility pass (s6, checked against WCAG 2.1 AA), kept in CI: the colour tokens of Studio
-grey and Night shift give text 4.5:1 and control edges, focus rings and lamps 3:1; the text size setting (100, 150,
+"""The cheap parts of the accessibility pass (s6, checked against WCAG 2.1 AA), kept in CI: the colour tokens of Mist,
+Studio grey and Night shift give text 4.5:1 and control edges, focus rings and lamps 3:1; the text size setting (100, 150,
 200 %) is applied before the page is drawn and remembered; Enter never signs; a new case is announced politely.
 The full pass (axe-core on every page, the keyboard walk, 200 % text at 420 px) runs in a browser outside CI."""
 
@@ -13,7 +13,7 @@ import pytest
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "aqt_ui" / "static"
 NODE = shutil.which("node")
-THEMES = {"studio-grey": ':root,\n[data-theme="studio-grey"]', "night-shift": '[data-theme="night-shift"]'}
+THEMES = {"mist": ':root,\n[data-theme="mist"]', "studio-grey": '[data-theme="studio-grey"]', "night-shift": '[data-theme="night-shift"]'}
 
 
 def tokens(theme: str) -> dict:
@@ -106,6 +106,32 @@ console.log(JSON.stringify([first, big, root.dataset.text ?? null, store["aqt-ui
     assert run("999")[0] is None                                       # an unknown size is normal size
     css = (STATIC / "companion.css").read_text(encoding="utf-8")
     assert ':root[data-text="200"] { --text-scale: 2; }' in css and "--density: calc(0.85 * var(--text-scale))" in css
+
+
+@pytest.mark.skipif(not NODE, reason="node is not installed")
+def test_auto_is_mist_by_day_and_night_shift_by_night_and_a_chosen_colouring_is_kept():
+    script = (STATIC / "theme.js").read_text(encoding="utf-8")
+    harness = """
+const [kept, dark] = [process.argv[1], process.argv[2] === "dark"];
+const store = kept ? { "aqt-ui-theme": kept } : {};
+const root = { dataset: {}, classList: { add() {} } };
+globalThis.document = { documentElement: root };
+globalThis.navigator = { userAgent: "test" };
+globalThis.matchMedia = () => ({ matches: dark, addEventListener() {} });
+globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+globalThis.window = globalThis;
+""" + script + """
+console.log(JSON.stringify([window.aqtTheme.get(), root.dataset.theme]));
+"""
+    def run(kept, scheme):
+        done = subprocess.run([NODE, "-e", harness, kept, scheme], capture_output=True, text=True, timeout=20)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)
+    assert run("", "light") == ["auto", "mist"]                         # a fresh install
+    assert run("auto", "dark") == ["auto", "night-shift"]
+    assert run("studio-grey", "light") == ["studio-grey", "studio-grey"]  # a colouring someone chose stays
+    assert run("mist", "dark") == ["mist", "mist"]
+    assert run("unknown", "light") == ["auto", "mist"]
 
 
 def test_enter_never_signs_and_new_cases_are_announced_politely():

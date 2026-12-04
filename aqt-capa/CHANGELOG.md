@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 — 2026-12-02
+## 0.4.0 — 2026-12-04
 
 - `[approval].allow_self_approval` defaults to `true`. One person can approve their own corrective action.
 - `investigation_choices()` and `Capa.check_investigation` expose and check the investigation fields. Empty whys and root causes are refused.

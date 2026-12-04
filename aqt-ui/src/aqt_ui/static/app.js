@@ -398,7 +398,7 @@ const MORE_PAGES = [
   ["/settings", "Settings", "adjustments-horizontal", "Change how AQT behaves on this computer."],
   ["/help", "Help", "help-circle", "What a word means; which keys work."],
 ];
-const THEME_NAMES = { auto: null, "studio-grey": "Studio grey", "night-shift": "Night shift", lagoon: "Lagoon", "cold-steel": "Cold steel" };
+const THEME_NAMES = { auto: null, mist: "Mist", "studio-grey": "Studio grey", "night-shift": "Night shift", lagoon: "Lagoon", "cold-steel": "Cold steel" };
 // The desktop app's window state (window_state): Slim or Wide, kept on top; null in a browser or when the
 // app does not offer it yet.
 const SHELL = { state: null };
@@ -4015,7 +4015,7 @@ function appearancePart() {
   const radios = segKeys(t("Language"), [["en", "English"], ["de", "Deutsch"]], LANG, (value) => setLang(value));
   return h("section", { class: "group", id: "appearance" }, h("h2", { class: "legend", text: t("Appearance and language") }), settingsPlate(t("Appearance and language"),
     settingRow({ label: t("Language"), effect: t("Labels change at once. Records and the tools' own messages keep the words they were written in."), more: radios }),
-    settingRow({ label: t("Colouring"), effect: t("Auto follows your system: Studio grey by day, Night shift by night."), more: themeKeys(() => route()) }),
+    settingRow({ label: t("Colouring"), effect: t("Auto follows your system: Mist by day, Night shift by night."), more: themeKeys(() => route()) }),
     settingRow({ label: t("Text size"), effect: t("Makes every text in this window larger. Kept in this window on this computer."),
       more: segKeys(t("Text size"), [["100", t("Normal")], ["150", "150 %"], ["200", "200 %"]], window.aqtText ? window.aqtText.get() : "100",
         (value) => { window.aqtText?.set(value); route(); }) })));
@@ -4026,7 +4026,7 @@ function themeKeys(after) {
   return h("div", { class: "theme-keys", role: "group", "aria-label": t("Appearance") }, Object.entries(THEME_NAMES).map(([id, name]) =>
     h("button", { class: "theme-key", type: "button", "aria-pressed": String(current === id), "data-theme-id": id,
       onclick: () => { window.aqtTheme?.set(id); after(id); } },
-    id === "auto" ? h("span", { class: "swatch auto" }, h("span", { "data-theme": "studio-grey" }), h("span", { "data-theme": "night-shift" }))
+    id === "auto" ? h("span", { class: "swatch auto" }, h("span", { "data-theme": "mist" }), h("span", { "data-theme": "night-shift" }))
       : h("span", { class: "swatch", "data-theme": id }, h("span", { class: "swatch-screen" }), h("span", { class: "swatch-signal" })),
     h("span", { class: "theme-name" }, h("span", { class: `led ${current === id ? "lit" : "off"}` }), name || t("Auto")))));
 }
@@ -4465,9 +4465,13 @@ function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnecte
     frDetailPart(t("For developers: the same in a terminal"), commandLine(`aqt project init ${sq(data.root)}`)));
   const toggle = h("button", { class: "tbtn", type: "button", "aria-expanded": "false", "aria-controls": "fr-preview-details" }, icon("chevron-down", "s"), h("span", { text: t("Details") }));
   toggle.addEventListener("click", () => { details.hidden = !details.hidden; toggle.setAttribute("aria-expanded", String(!details.hidden)); });
+  // which agents connecting covers: Claude Code however it is started; Codex only when AQT starts it (Linux)
+  const scope = h("p", { class: "rev fr-scope" }, icon("info-circle", "s"), h("span", {},
+    t("Works however you start Claude Code in this folder: Terminal, VS Code or another app."), " ",
+    harnessesOn(S.platform).includes("codex") ? t("Codex is recorded only when AQT starts it.") : t("Codex is not recorded.")));
   put(out, h("h2", { class: "legend", text: t("What AQT adds to {project}", { project: name }) }),
     data.git === false ? gitNotice(data.root, data.connected, again || (() => route())) : null,
-    h("ul", { class: "items module" }, items),
+    h("ul", { class: "items module" }, items), scope,
     setup ? null : h("p", { class: "small muted", text: t("AQT saves a backup copy of each file before it changes it. Nothing is committed.") }),
     h("div", { class: "fr-keys" }, connect), result,
     h("div", { class: "after" }, onLater ? h("button", { class: "tbtn", type: "button", text: laterLabel || t("Later"), onclick: onLater }) : null, toggle), details);
@@ -4700,8 +4704,8 @@ async function renderWelcome(main) {
     try: () => (W.sub === "wait" ? waitScreen() : practiceScreen()),
     tray: trayScreen,
     done: () => frScreen({ step: "cover", title: t("AQT is set up."),
-      lede: t("It records in the background and speaks up when an agent waits for you."), body: placesPart(),
-      key: frKey(t("Open the Overview"), () => go("/")),
+      lede: t("It records in the background and speaks up when an agent waits for you."), body: [coversPart(), placesPart()],
+      key: frKey(t("Open the Overview"), () => go("/")), details: coversDetails(),
       after: frQuiet(t("Send me a practice case"), async () => { W.marked.delete("try"); W.step = "try"; W.sub = ""; draw(); }) }),
   };
 
@@ -4713,6 +4717,37 @@ async function renderWelcome(main) {
       place("activity", t("Sessions"), t("What your agents did: the programs, files and connections AQT observed.")),
       place("hand-stop", t("Overview"), t("The decisions that wait for you: held pages and approvals.")),
       place("archive", t("Log"), t("The signed log of it all: check it, and export it for an auditor."))));
+  }
+
+  // What AQT covers now, on the last screen: observed (started from AQT), reported (Claude Code in a connected folder,
+  // however it is started) and not recorded (other folders, Codex outside AQT). The start key waits on the Overview and
+  // under Sessions, so it is named here, not repeated. Codex starts from AQT on Linux only; a box this computer cannot
+  // run (W.box, known while the setup page is open) makes sessions started from AQT reported only. Windows has no box
+  // at all and watches its sessions without one.
+  function coversPart() {
+    const codex = harnessesOn(S.platform).includes("codex");
+    const projects = connectedProjects();
+    const boxOff = S.platform !== "windows" && !!(W.box && !W.box.available);
+    const level = (glyph, label, who, words) => h("div", { class: "fr-grant" }, icon(glyph), h("dt", { text: label }),
+      h("dd", {}, h("strong", { text: who }), " ", words));
+    return [h("div", { class: "screen au-screen fr-grants fr-covers" }, h("p", { class: "legend", text: t("What AQT covers now") }),
+      h("dl", {},
+        level("eye", t("Observed"), codex ? t("Claude Code or Codex, started from AQT.") : t("Claude Code, started from AQT."),
+          boxOff ? t("This computer cannot observe yet: such sessions are only reported.")
+            : t("AQT watches from outside: programs, connections, file changes.")),
+        level("message-2", t("Reported"), projects.length === 1 ? t("Claude Code in {project}, however you start it.", { project: baseName(projects[0]) })
+          : projects.length ? t("Claude Code in your connected folders, however you start it.") : t("No folder is connected yet."),
+        projects.length ? t("It reports each step to AQT, and web pages it fetches are checked first. AQT does not see what the programs it starts do.")
+          : t("Connect one under More › Projects.")),
+        level("eye-off", t("Not recorded"), codex ? t("Other folders, and Codex started outside AQT.") : t("Other folders, and Codex."),
+          t("AQT neither sees nor controls them.")))),
+    boxOff ? null : h("p", { class: "rev" }, icon("player-play", "s"),
+      h("span", { text: t("To have a session observed, use “Start Claude Code, observed” on the Overview or under Sessions.") }))];
+  }
+  // The technical part of coversPart, for Details.
+  function coversDetails() {
+    return [h("p", { class: "small muted", text: t("Reported: AQT's hooks and deny rules sit in the folder's Claude Code settings (.claude/settings.json), whichever app starts Claude Code.") }),
+      h("p", { class: "small muted", text: t("Codex has no hooks, so nothing it does is recorded. It reads AQT's rules for agents in AGENTS.md, if the folder has one.") })];
   }
 
   // 1 Recording: create the log, start the recorder (hosted by the app where there is no service manager), file
@@ -5008,7 +5043,9 @@ async function renderWelcome(main) {
         draw(false);
       })) : null;
     const restart = h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Already running Claude Code in this folder? Close it: a new start loads AQT's hooks.") }));
-    const codex = h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Codex is observed too when AQT starts it. Held pages and change checks work for Claude Code only.") }));
+    // AQT starts Codex only where it offers the key (Linux): elsewhere this line would promise what is not there
+    const codex = harnessesOn(S.platform).includes("codex") ? h("p", { class: "rev" }, icon("info-circle", "s"),
+      h("span", { text: t("Codex is observed too when AQT starts it. Held pages and change checks work for Claude Code only.") })) : null;
     if (!observed) {
       return frScreen({ step: "project", title: t("AQT records what Claude Code reports."),
         lede: [W.box.declined ? t("AQT needs this setup step to observe sessions.")
@@ -5151,15 +5188,17 @@ async function renderWelcome(main) {
     if (!APP) {
       return frScreen({ step: "tray", title: t("You are set up."),
         lede: t("AQT records in the background. Open this page whenever you want to look."),
-        body: [placesPart(), switches, out], does: t("Nothing more. When an agent waits for you, the Overview shows it."), key: finish });
+        body: [coversPart(), placesPart(), switches, out], does: t("Nothing more. When an agent waits for you, the Overview shows it."), key: finish,
+        details: coversDetails() });
     }
     return frScreen({ step: "tray", title: tray ? t("AQT now waits in the tray.") : t("AQT now waits in the taskbar."),
       lede: tray ? t("Its small icon shows at a glance whether anything needs you. Each state has its own shape.")
         : t("This desktop shows no tray icons. AQT minimises instead and shows the count in its title."),
-      body: [placesPart(), legend, switches, out],
+      body: [coversPart(), placesPart(), legend, switches, out],
       does: t("Saves both settings and hides this window. Click the icon to open AQT again."),
       key: finish,
-      details: h("p", { class: "small muted", text: t("Start with your computer uses your desktop's login items (autostart) and starts AQT with --hidden. Notifications respect your system's Do Not Disturb.") }) });
+      details: [h("p", { class: "small muted", text: t("Start with your computer uses your desktop's login items (autostart) and starts AQT with --hidden. Notifications respect your system's Do Not Disturb.") }),
+        coversDetails()] });
   }
 
   draw();

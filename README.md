@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/aqt-lockup-horizontal-dark.svg">
+  <img alt="AQT, Agent Quality Toolkit" src="docs/brand/aqt-lockup-horizontal.svg" width="340">
+</picture>
+
 # AQT
 See what your coding agent really does. Stay in control. Keep the proof.
 
@@ -44,7 +49,7 @@ The macOS box blocks access to system services, which may affect real Claude Cod
 
 ## Optional controls and terminal tools
 
-Version 0.4.0 adds **Replace my key**, **Remove AQT from this folder** and a **Test mode** switch in the app. [What changed in 0.4.0](aqt-cli/CHANGELOG.md#040--2026-12-02).
+Version 0.4.0 adds **Replace my key**, **Remove AQT from this folder** and a **Test mode** switch in the app. [What changed in 0.4.0](aqt-cli/CHANGELOG.md#040--2026-12-04).
 
 One person can use the full workflow with the default signing policies. **More → Settings → Optional parts → Quality process** turns on deviations, corrective and preventive action (CAPA), qualification of detectors and reviewers, and periodic signed log reviews. It starts off. **Change checks** (plan approval, checks and release signing) are off for newly connected folders. Turn them on when connecting or on the project's page.
 

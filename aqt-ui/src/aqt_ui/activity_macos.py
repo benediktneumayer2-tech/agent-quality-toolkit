@@ -168,7 +168,9 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, read_only_ma
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         env[key] = env[key.lower()] = proxy
     path = _paths(mounts, system_env().get("PATH", os.defpath))
-    env.update(HOME=str(home), TMPDIR=str(temp), SHELL="/bin/bash", PATH=str(hook_bin) + os.pathsep + path,
+    # Claude Code puts its own temp folder in /tmp/claude-<uid> unless told otherwise; the box only lets it
+    # write its session temp folder, so point it there.
+    env.update(HOME=str(home), TMPDIR=str(temp), CLAUDE_CODE_TMPDIR=str(temp), SHELL="/bin/bash", PATH=str(hook_bin) + os.pathsep + path,
                XDG_CACHE_HOME=str(cache / "xdg"), npm_config_cache=str(cache / "npm"), UV_CACHE_DIR=str(cache / "uv"),
                CARGO_HOME=str(cache / "cargo"), UV_LINK_MODE="copy",
                AQT_ACTIVITY_HOOK_SOCKET=str(hook), AQT_AGENT_SESSION=log.directory.name,

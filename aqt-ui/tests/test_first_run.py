@@ -133,6 +133,7 @@ CHECK = r"""
     get("main").querySelector(".fr-choose .key").click();
     await until(() => document.querySelector(".preview .items"), "the preview");
     plain("project preview");
+    check((document.querySelector(".fr-scope") || {}).textContent?.includes("Works however you start Claude Code in this folder"), "Connecting says it covers Claude Code however it is started");
     check(!get("main").textContent.includes("git init"), "No git init as a command");
     [...document.querySelectorAll(".fr-git button")].find((b) => b.textContent === "Create a Git repository here").click();
     await until(() => FR.git && document.querySelector("#pi-change\\.settings:not(:disabled)"), "change control after the Git repository");
@@ -176,6 +177,11 @@ CHECK = r"""
     await resume(5, "AQT now waits in the tray.");
     plain("tray");
     check(document.querySelectorAll(".fr-tray img").length === 5, "Five tray states");
+    const covers = document.querySelector(".fr-covers");
+    check(covers && covers.querySelectorAll("dt").length === 3 && covers.textContent.includes("Claude Code in demo-shop, however you start it."),
+      "The last step says what AQT covers now, at three levels");
+    check(covers.textContent.includes("This computer cannot observe yet") && !get("main").textContent.includes("To have a session observed"),
+      "Without the box the summary promises no observed session");
     const latches = await until(() => document.querySelectorAll(".fr-switch .latch").length === 2 && document.querySelectorAll(".fr-switch .latch"), "two toggles");
     check([...latches].every((l) => l.getAttribute("aria-checked") === "true") && FR.desktop.autostart === false, "Both toggles pre-set, nothing applied yet");
     latches[1].click();

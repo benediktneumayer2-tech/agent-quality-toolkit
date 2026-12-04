@@ -1,12 +1,16 @@
 # Changelog
 
-## 0.4.0 — 2026-12-02
+## 0.4.0 — 2026-12-04
 
 - **Sessions** brings live and past sessions together, with a session log check for past sessions. **Log** groups trail verification and export, held pages, approvals and signature checks. **More** holds Projects, Settings and Help. Bookmarks for `/activity` and `/records/…` lead to the corresponding new pages.
 - Setup starts the recorder and asks for a name and passphrase. The signer's role appears under **Details**.
 - In the optional quality process, a deviation's page records its investigation and corrective action. A qualification run can be approved or rejected against the exact report shown.
 - A change with change checks enabled shows its Plan → Checks → Review → Gate → Release timeline. You can confirm a manual check and sign a finished change when its gate is GO.
 - For app integrations, `GET /api/session` reports `features.quality_module`. The stdio `queue` event's `count` is the number of cases in lane `now`, while `items` holds the full queue.
+- New app and tray icons: the Kerbholz mark, a rounded square split into a dark half and AQT's orange half, is the app icon on every platform, the page's favicon and the mark in its header; the seven tray states keep their meanings in the same style.
+- New default colouring **Mist**: a pale grey-green body, light e-paper screens and a slate signal. *Auto* now shows Mist in light mode and Night shift in dark mode. Studio grey, Night shift, Lagoon and Cold steel stay available in Settings, and a colouring you picked yourself stays as it was.
+- Setup now says which agent runs AQT covers. Connecting a folder notes that it covers Claude Code however you start it, and that Codex is recorded only when AQT starts it. The last screen shows three levels: *Observed* (started from AQT), *Reported* (Claude Code in a connected folder) and *Not recorded* (other folders, Codex outside AQT). On a Mac or Windows, the setup no longer mentions starting Codex from AQT.
+- On a Mac, Claude Code now starts in an observed session. Before, it stopped at once with "EPERM … mkdir '/tmp/claude-501'", because the box let it write only its own temp folder.
 
 ## 0.3.1 — 2026-12-01
 

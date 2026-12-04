@@ -33,6 +33,7 @@ test = json.loads(Path("fixture.json").read_text())
 tmp = Path(os.environ["TMPDIR"])
 assert Path.home() == Path(test["home"])
 assert tmp.is_dir() and tmp != Path(test["shared_tmp"])
+assert os.environ.get("CLAUDE_CODE_TMPDIR") == str(tmp)  # else Claude Code tries /tmp/claude-<uid>
 for name, value in os.environ.items():
     assert name not in ("PYTHONHOME", "PYTHONPATH", "GTK_THEME", "GI_TYPELIB_PATH"), name
     assert not name.startswith(("_PYI_", "DYLD_")), name
