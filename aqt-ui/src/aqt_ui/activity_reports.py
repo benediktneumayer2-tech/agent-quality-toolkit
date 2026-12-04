@@ -159,18 +159,20 @@ def _commands(row: dict) -> set[str]:
     return commands
 
 
-def outside_hook(record: dict) -> dict | None:
+def hook_report(record: dict) -> dict | None:
     """Small projection of the hook stream. Prompts, edits and tool outputs stay in the trail."""
     if record.get("type") != "trail.import":
         return None
     data = record.get("data") or {}
     source = data.get("source")
-    if not isinstance(source, dict) or source.get("format") != "claude-code-hook" or data.get("reported_from"):
+    source_format = source.get("format") if isinstance(source, dict) else None
+    if source_format not in ("claude-code-hook", "codex-hook"):
         return None
     tool = data.get("tool")
     if not isinstance(tool, dict):
         tool = {}
     agent = (record.get("actor") or {}).get("agent") or {}
     return {"native_id": source.get("session"), "aqt_session": data.get("activity_session"), "cwd": _text(data.get("cwd"), 4096),
+            "harness": "codex" if source_format == "codex-hook" else "claude", "observed": bool(data.get("reported_from")),
             "tool": _text(tool.get("name"), 100), "call_id": _text(tool.get("use_id"), 200),
             "version": agent.get("version"), "error": tool.get("is_error") is True}

@@ -496,7 +496,7 @@ class Core:
             return self._session_change(req, grant)
         if route == ("GET", "projects"):
             self.reload_config()
-            return Response(200, setup.projects(self.config))
+            return Response(200, setup.projects(self.config, self.trail.index))
         if route == ("GET", "projects", "preview"):
             return Response(200, setup.project_preview(str(query.get("path") or ""), self.config.path or ui_config_path()))
         if route == ("POST", "projects", "connect"):

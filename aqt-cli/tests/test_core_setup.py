@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -249,7 +250,6 @@ def test_project_preview_writes_nothing_and_connect_applies_only_the_chosen_item
     assert listed["can_disconnect"] is True                                      # Projects › Disconnect
 
 
-@pytest.mark.skipif(not platform.IS_LINUX, reason="Codex recording starts on Linux")
 def test_connect_and_remove_codex_hooks(tmp_path, start_writer, monkeypatch):
     init_state(load_config())
     start_writer()
@@ -289,6 +289,106 @@ def test_connect_and_remove_codex_hooks(tmp_path, start_writer, monkeypatch):
     assert status == 200 and removed["ok"] and removed["unlisted"], removed
     assert json.loads(path.read_bytes()) == original
     assert any(p.read_bytes() == merged for p in project.backup_dir(repo).glob("hooks.json.*"))
+
+
+def test_codex_reporting_waits_for_a_self_started_session(tmp_path, start_writer):
+    from aqt_evidence import open_sink
+    from aqt_trail.hooks import hook_records
+
+    init_state(load_config())
+    start_writer()
+    core = core_for()
+    repo = tmp_path / "project"
+    repo.mkdir()
+    selection = {"path": str(repo), "items": ["ui.project"]}
+
+    def reporting():
+        status, body = get(core, "/api/projects")
+        assert status == 200, body
+        return body["projects"][0]["codex_reporting"]
+
+    assert post(core, "/api/projects/connect", selection)[1]["ok"]
+    assert reporting() == {"state": "not_recorded"}
+    assert post(core, "/api/projects/connect", {**selection, "items": ["codex.hooks"]})[1]["ok"]
+    assert reporting() == {"state": "waiting"}
+
+    def report(session_id, event, *, observed=False):
+        payload = {"harness": "codex", "session_id": session_id, "cwd": str(repo), "hook_event_name": event}
+        records, _ = hook_records(payload, json.dumps(payload).encode(), excerpt_chars=0,
+                                  observed_session="act_test" if observed else None)
+        for record in records:
+            open_sink().append(record)
+
+    report("observed", "SessionStart", observed=True)
+    report("native", "PreToolUse")
+    assert reporting() == {"state": "waiting"}
+    report("native", "SessionStart")
+    assert reporting() == {"state": "reported"}
+    sessions = get(core, "/api/sessions")[1]["sessions"]
+    assert [(s["harness"], s["origin"]) for s in sessions] == [("codex", "outside")]
+
+
+@pytest.fixture
+def codex_rollout_file():
+    sessions = Path.home() / ".codex" / "sessions" / "2026" / "12" / "04"
+    sessions.mkdir(parents=True)
+
+    def make(session_id, folder, started):
+        file = sessions / f"rollout-{session_id}.jsonl"
+        timestamp = datetime.fromtimestamp(started, timezone.utc).isoformat()
+        header = {"type": "session_meta", "timestamp": timestamp, "payload": {"id": session_id, "cwd": str(folder)}}
+        file.write_bytes(json.dumps(header).encode() + b"\ntranscript body must not be parsed: \xff\n")
+        return timestamp
+    return make
+
+
+def test_codex_reporting_cross_checks_only_sessions_started_after_hook_install(
+        tmp_path, start_writer, codex_rollout_file, monkeypatch):
+    from aqt_evidence import open_sink
+    from aqt_trail.hooks import hook_records
+
+    init_state(load_config())
+    start_writer()
+    core = core_for()
+    repo = tmp_path / "project"
+    repo.mkdir()
+    for folder in (repo, tmp_path / "other"):
+        folder.mkdir(exist_ok=True)
+        items = ["ui.project", "codex.hooks"] if folder == repo else ["ui.project"]
+        assert post(core, "/api/projects/connect", {"path": str(folder), "items": items})[1]["ok"]
+    hooks = repo / project.CODEX_HOOKS
+    installed = hooks.stat().st_mtime
+    codex_rollout_file("old", repo, installed - 60)  # the file itself changed after installation
+    reported_at = codex_rollout_file("seen", repo, installed + 60)
+    missed_at = codex_rollout_file("missed", repo, installed + 120)
+    codex_rollout_file("other", tmp_path / "other", installed + 180)
+    codex_rollout_file("unconnected", tmp_path / "project-neighbor", installed + 180)
+    os.utime(hooks, (installed + 180, installed + 180))  # later edits must not move the installation date
+
+    auth = Path.home() / ".codex" / "auth.json"
+    auth.write_text('{"private": "fixture"}', encoding="utf-8")
+    safe_open = platform.open_nofollow
+
+    def guard_open(path, *args, **kwargs):
+        assert Path(path) != auth
+        return safe_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(platform, "open_nofollow", guard_open)
+
+    def reporting():
+        status, body = get(core, "/api/projects")
+        assert status == 200, body
+        assert "transcript body" not in json.dumps(body)
+        return [entry["codex_reporting"] for entry in body["projects"]]
+
+    assert reporting() == [{"state": "waiting", "unreported_at": missed_at}, {"state": "not_recorded"}]
+
+    for session_id, remaining in (("MISSED", reported_at), ("seen", None)):
+        payload = {"harness": "codex", "session_id": session_id, "cwd": str(repo), "hook_event_name": "PostToolUse"}
+        records, _ = hook_records(payload, json.dumps(payload).encode(), excerpt_chars=0, observed_session="act_test")
+        open_sink().append(records[0])
+        expected = {"state": "waiting", **({"unreported_at": remaining} if remaining else {})}
+        assert reporting() == [expected, {"state": "not_recorded"}]
 
 
 def test_guided_setup_resumes_each_step_with_no_service_manager(tmp_path):

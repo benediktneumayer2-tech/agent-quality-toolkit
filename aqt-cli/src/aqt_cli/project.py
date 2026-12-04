@@ -437,15 +437,23 @@ def _codex_state(ctx: ProjectContext) -> tuple[dict, list[str], str]:
     return data, missing, stable_command(CODEX_HOOK, agent_command())
 
 
+def _codex_install_marker(ctx: ProjectContext) -> Path:
+    return platform.state_dir() / "codex-hooks" / hashlib.sha256(os.fsencode(ctx.root)).hexdigest()
+
+
 def check_codex_hooks(ctx: ProjectContext) -> Result:
-    if not platform.IS_LINUX or not installed("aqt-trail"):
-        return Result(SKIP, "Codex step recording needs Linux and aqt-trail")
+    if not installed("aqt-trail"):
+        return Result(SKIP, "Codex step recording needs aqt-trail")
     try:
         _, missing, command = _codex_state(ctx)
     except SettingsError as error:
         return _settings_fail(error)
     if not missing:
-        return Result(OK, "Codex step hooks are set")
+        try:
+            installed_at = _codex_install_marker(ctx).stat().st_mtime
+        except FileNotFoundError:  # Existing installations predate the timestamp.
+            installed_at = (ctx.root / CODEX_HOOKS).stat().st_mtime
+        return Result(OK, "Codex step hooks are set", data={"installed_at": installed_at})
     return Result(FAIL, "Codex step hooks are missing", "aqt project init",
                   data={"missing": [{"event": event, "command": command} for event in missing]})
 
@@ -457,7 +465,14 @@ def step_codex_hooks(ctx: ProjectContext) -> None:
             data.setdefault("hooks", {}).setdefault(event, []).append({
                 "hooks": [{"type": "command", "command": command}],
             })
-        write_file(ctx, ctx.root / CODEX_HOOKS, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        path = ctx.root / CODEX_HOOKS
+        write_file(ctx, path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        # Keep the install date when the person edits other hooks in this file later.
+        marker = _codex_install_marker(ctx)
+        platform.ensure_private_dir(marker.parent)
+        marker.touch(mode=0o600)
+        stamp = path.stat().st_mtime_ns
+        os.utime(marker, ns=(stamp, stamp))
 
 
 # -- agent instructions ----------------------------------------------------------------------
@@ -882,6 +897,8 @@ def apply_project_edits(ctx: ProjectContext, edits: list[tuple[Path, str | None]
             path.unlink()
         else:
             write_file(ctx, path, text)
+        if path == ctx.root / CODEX_HOOKS:
+            _codex_install_marker(ctx).unlink(missing_ok=True)
 
 
 def enable_change_checks(ctx: ProjectContext) -> None:

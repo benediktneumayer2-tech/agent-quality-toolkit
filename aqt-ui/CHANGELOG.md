@@ -4,6 +4,8 @@
 
 - On Linux, **Sessions** matches tool calls reported by AQT-started Codex to observed programs and file changes. Calls that name AQT's protected files are refused and recorded.
 - On macOS, **Start Codex, observed** opens Codex in AQT's box with file-backed sign-in and the person's normal session history. Changes to `config.toml`, which Codex writes when you trust a folder, are pinned in Activity.
+- On macOS, **Sessions** matches Codex's reported tool calls to the programs and file changes AQT observed.
+- **Projects** and setup show when a connected folder is waiting for its first Codex hook report and flag sessions found in local Codex history without a report.
 
 ## 0.4.0 — 2026-12-04
 

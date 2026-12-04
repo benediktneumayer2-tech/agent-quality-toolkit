@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,7 @@ def test_prepare_codex_in_the_macos_box(env, monkeypatch, ui_src, npm, web_searc
     state = home / ".codex"
     project = env / "project"
     bin_dir = env / "bin"
-    temp = env / "session" / "tmp"
+    temp = env / "with spaces" / "tmp"
     for path in (state, project, bin_dir, temp):
         path.mkdir(parents=True)
     if web_search:
@@ -69,8 +70,23 @@ def test_prepare_codex_in_the_macos_box(env, monkeypatch, ui_src, npm, web_searc
     command, access, launch_env, mounts, _ = prepare(SessionLog(env / "log"), project, "codex", temp,
                                                     temp.parent / "hook.sock", marker, 40123)
     flags = ["--no-daemon", "-c", 'cli_auth_credentials_store="file"',
-             "--sandbox", "danger-full-access", "--ask-for-approval", "on-request"]
-    assert command == prefix + flags + ([] if web_search else ["-c", 'web_search="cached"'])
+             "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "--dangerously-bypass-hook-trust"]
+    expected = prefix + flags + ([] if web_search else ["-c", 'web_search="cached"'])
+    assert command[:len(expected)] == expected
+    overrides = command[len(expected):]
+    assert overrides[::2] == ["-c", "-c", "-c"]
+    hooks = {}
+    for override in overrides[1::2]:
+        hooks.update(tomllib.loads(override)["hooks"])
+    assert list(hooks) == ["SessionStart", "PreToolUse", "PostToolUse"]
+    hook_bin = temp.parent / "bin"
+    for [group] in hooks.values():
+        [handler] = group["hooks"]
+        assert handler["type"] == "command"
+        assert shlex.split(handler["command"]) == [str(hook_bin / "aqt-trail"), "hook", "codex", "--activity"]
+    assert (hook_bin / "aqt-trail").is_file() and hook_bin in access.read_only
+    assert launch_env["PATH"].split(os.pathsep)[0] == str(hook_bin)
+    assert launch_env["AQT_ACTIVITY_HOOK_SOCKET"] == str(temp.parent / "hook.sock")
     assert launch_env["CODEX_HOME"] == str(state)
     assert launch_env["TMPDIR"] == str(temp)
     assert launch_env["SSL_CERT_FILE"] == str(temp.parent / "ca-bundle.pem")
@@ -228,14 +244,35 @@ raise SystemExit(7)
 
 
 CODEX = """
+import json
 import os
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
-assert sys.argv[1:] == [
+flags = [
     "--no-daemon", "-c", 'cli_auth_credentials_store="file"',
-    "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "-c", 'web_search="cached"',
+    "--sandbox", "danger-full-access", "--ask-for-approval", "on-request",
+    "--dangerously-bypass-hook-trust", "-c", 'web_search="cached"',
 ]
+assert sys.argv[1:1 + len(flags)] == flags
+hooks = {}
+for override in sys.argv[len(flags) + 2::2]:
+    hooks.update(tomllib.loads(override)["hooks"])
+
+def report(event, **fields):
+    payload = {"hook_event_name": event, "session_id": "codex-stand-in", "cwd": os.getcwd(), **fields}
+    subprocess.run(["/bin/sh", "-c", hooks[event][0]["hooks"][0]["command"]],
+                   input=json.dumps(payload), text=True, check=True, timeout=10)
+
+report("SessionStart")
+command = "/bin/sleep 1; /usr/bin/true"
+tool = {"tool_name": "Bash", "tool_use_id": "codex-tool", "tool_input": {"command": command}}
+report("PreToolUse", **tool)
+subprocess.run(["/bin/sh", "-c", command], check=True)
+report("PostToolUse", **tool)
+
 state = Path(os.environ["CODEX_HOME"])
 assert state == Path.home() / ".codex"
 assert (state / "hooks.json").read_text() == "{}"
@@ -491,6 +528,10 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
             [config] = [row for row in files if row["place"] == "harness" and row["path"] == "config.toml"]
             assert config["runs_later"] and config["content_stored"] is False
             assert any(row["path"] == "codex-edit.txt" and row["change"] == "added" for row in files)
+            [tool] = api("GET", codex_route + "/events", query={"source": "tool"})["events"]
+            assert tool["call_id"] == "codex-tool" and tool["result"] == "ok"
+            programs = api("GET", codex_route + "/events", query={"source": "program"})["events"]
+            assert any(row.get("tool_call") == "codex-tool" for row in programs)
 
             (project / "crash").touch()
             for membership in ("sandbox", "tree"):

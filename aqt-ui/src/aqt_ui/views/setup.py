@@ -28,6 +28,8 @@ from aqt_evidence import Text, state_dir
 
 from ..config import CONFIG_LOCK, UiConfig, load_config, remove_project, replace_text, set_project_checks
 from . import Stale, UsageProblem, coded_fields, message, require
+from .codex_reporting import reporting
+from .trail import TrailIndex
 
 # The machine steps the page may apply (aqt setup's steps without the personal one, enrolling a signer).
 MACHINE_STEPS = ("command", "trail.init", "service", "writer", "spool", "signoff.config", "trail.config")
@@ -446,10 +448,11 @@ def project_connect(path: str, items, *, change_checks: bool, config_path: Path)
             "backup_dir": project.show(ctx, project.backup_dir(ctx.root))}
 
 
-def projects(config: UiConfig) -> dict:
+def projects(config: UiConfig, trail: TrailIndex) -> dict:
     """``aqt project status`` of every project listed in ui.toml."""
     checks, project = _cli()
     out = []
+    codex_installs = {}
     for index, path in enumerate(config.projects):
         on = config.change_checks_on(path)
         entry = {"index": index, "root": str(path), "change_checks": on}
@@ -463,8 +466,14 @@ def projects(config: UiConfig) -> dict:
             continue
         ctx.change_checks = on
         rows = [_project_row(checks, check, checks.run_check(ctx, check)) for check in project.PROJECT_CHECKS]
+        for row in rows:
+            if row["id"] == "codex.hooks" and row["result"] == checks.OK:
+                codex_installs[ctx.root] = row["data"]["installed_at"]
         out.append({**entry, "root": str(ctx.root), "git": ctx.git, "checks": rows,
                     "verdict": checks.verdict([checks.Result(row["result"], "") for row in rows])})
+    statuses = reporting(codex_installs, trail)
+    for entry in out:
+        entry["codex_reporting"] = statuses.get(Path(entry["root"]), {"state": "not_recorded"})
     return {"projects": out, "config": str(config.path or project.ui_config_path()), "can_disconnect": True}
 
 

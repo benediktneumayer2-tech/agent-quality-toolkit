@@ -32,6 +32,8 @@ One app, set up by clicking. Inspired by GMP record-keeping: who did what, when,
 
 ## What AQT observes on each platform
 
+In 0.5.0, Codex can also report from a terminal you open yourself. Connect the folder, open Codex there and trust AQT's hooks with `/hooks`. **More → Projects** shows whether AQT has received the first report. The hooks cover shell commands, file edits, MCP and other local tools.
+
 The developer uses the 0.4.0 preview on one Linux computer, automated tests cover all three platforms, and human use with a real agent is so far limited to Linux.
 
 | | Linux | macOS | Windows |

@@ -22,6 +22,17 @@ MAX_REQUEST = 16 * 1024 * 1024
 UNAVAILABLE = "AQT could not run the hook. AQT konnte den Hook nicht ausführen."
 
 
+def codex_hook_args(launcher: list[str]) -> list[str]:
+    from aqt_trail.importers import CODEX_HOOK_EVENTS
+
+    # Command-line hooks are present even when the project folder is untrusted.
+    command = json.dumps(shlex.join([*launcher, "hook", "codex", "--activity"]), ensure_ascii=False)
+    args = []
+    for event in CODEX_HOOK_EVENTS:
+        args += ["-c", f"hooks.{event}=[{{hooks=[{{type=\"command\", command={command}}}]}}]"]
+    return args
+
+
 def bind_commands(mounts, directory: Path) -> Path | None:
     try:
         from aqt_cli.checks import NAMES, bundled_hook_launcher

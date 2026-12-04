@@ -24,7 +24,7 @@ from aqt_evidence import platform, seatbelt, state_dir
 from .activity import ActivityProblem, SessionLog, control_address, control_listener, folder, system_env, words
 from .activity_events import file_changes, interim_baseline, manifest, stamp
 from .activity_grants import DEV_TOOLS, MACOS_PRIVATE_HOME, Mounts, project_grants, safe_grant
-from .activity_hooks import serve_hooks, write_shim
+from .activity_hooks import codex_hook_args, serve_hooks, write_shim
 from .activity_macos_process import PID_READ_SECONDS, POLL_SECONDS, PidCounter, Programs, session_members, watchdog
 from .activity_reports import ToolReports
 
@@ -115,7 +115,7 @@ def _codex_command(binary: Path, path: str, state: Path, mounts: Mounts) -> list
             mounts.add(root, root, "read", "harness_program")
         command.insert(0, str(node_path.resolve()))
     command += ["--no-daemon", "-c", 'cli_auth_credentials_store="file"',
-                "--sandbox", "danger-full-access", "--ask-for-approval", "on-request"]
+                "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "--dangerously-bypass-hook-trust"]
     try:
         with (state / "config.toml").open("rb") as handle:
             config = tomllib.load(handle)
@@ -187,6 +187,8 @@ def prepare(log: SessionLog, project: Path, harness: str, temp: Path, hook: Path
     mounts.add(temp, temp, "write_temp", "box_home_tmp")
     mounts.add(read_only_marker, read_only_marker, "read", "aqt_parts")
     hook_bin = _hook_commands(mounts, temp.parent)
+    if harness == "codex":
+        command += codex_hook_args([str(hook_bin / "aqt-trail")])
     # Use the recorder's public CA bundle for TLS passthrough. It works without
     # a keychain service and stays current when the recorder is updated.
     bundle = temp.parent / "ca-bundle.pem"

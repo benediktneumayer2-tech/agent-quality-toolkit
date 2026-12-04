@@ -4124,7 +4124,7 @@ const PROJECT_WORDS = { project: "Git repository", "claude.hooks": "Agent hooks"
   "git.hook": "Commit message check (optional)", committed: "Committed to git" };
 const PROJECT_DOES = {
   "claude.hooks": "Claude Code reports each step to the log. Web pages it fetches are checked first.",
-  "codex.hooks": "Record Codex tool calls and file edits on Linux.",
+  "codex.hooks": "Codex reports shell commands, file edits, MCP and other local tools after you trust AQT's hooks.",
   "claude.deny": "The agent may not sign decisions or change AQT's own files.",
   instructions: "A short note tells the agent how to work with AQT.",
   "change.settings": "A plan needs your signed approval before the work, and the finished change your signed release. Checks count only when the log confirms them.",
@@ -4166,6 +4166,16 @@ function changesWords(plans) {
   const waiting = plans.filter((p) => p.decision === "MANUAL_VERIFY_REQUIRED" || (p.approval && p.approval.state === "unsigned") || (p.decision === "GO" && p.finish)).length;
   return [tn(plans.length, "1 change", "{n} changes"), waiting ? tn(waiting, "1 waits for you", "{n} wait for you") : null].filter(Boolean).join(" · ");
 }
+function codexReportingWords(report) {
+  if (report?.state === "waiting") return t("Codex has not reported yet. Open Codex in this folder and trust AQT's hooks with /hooks.");
+  if (report?.state === "reported") return t("Codex has reported here.");
+  return t("No Codex reporting hooks.");
+}
+function codexMissedWords(report) {
+  if (!report?.unreported_at) return null;
+  const date = new Date(report.unreported_at).toLocaleDateString(LANG === "de" ? "de-DE" : "en-GB", { dateStyle: "medium" });
+  return t("Codex ran here without reporting on {date} (from its session file).", { date });
+}
 async function renderProjects(main) {
   const [data, changes] = await Promise.all([api("/api/projects"), api("/api/changes").catch(() => null)]);
   S.projects = data.projects.filter((x) => !x.missing);     // the Overview counts the connected folders
@@ -4184,8 +4194,12 @@ async function renderProjects(main) {
     put(col, pageGroup(t("Connected folders"), rowsPlate(t("Connected folders"), data.projects.map((p) => {
       const state = projectState(p);
       const { plans } = plansOf(changes, p.index, p.root);
+      const summary = [state.words, p.missing || !changeChecksOn(p) ? null : changesWords(plans)].filter(Boolean).join(" · ");
+      const missed = codexMissedWords(p.codex_reporting);
       return navRow({ mark: stateMark(PROJECT_MARK[state.tone]), title: baseName(p.root), id: `project:${p.index}`,
-        sub: [state.words, p.missing || !changeChecksOn(p) ? null : changesWords(plans)].filter(Boolean).join(" · "), onOpen: () => { S.lastRow = `project:${p.index}`; go(`/projects/${p.index}`); } });
+        sub: [summary, p.codex_reporting && !p.missing ? [h("br"), codexReportingWords(p.codex_reporting)] : null,
+          missed ? [h("br"), missed] : null],
+        onOpen: () => { S.lastRow = `project:${p.index}`; go(`/projects/${p.index}`); } });
     }))));
   }
   put(col, pageDetails(detailText(t("The list of connected folders: {file}", { file: data.config })),
@@ -4221,19 +4235,23 @@ async function renderProject(main) {
     again.scrollIntoView({ block: "nearest" });
   }) : null;
   const noGit = items.find((c) => c.id === "project" && (c.result === "warn" || c.result === "fail"));
+  const codex = project.codex_reporting;
+  const missed = codexMissedWords(codex);
   put(col, pageGroup(t("What the agents get here"),
     noGit && can ? gitNotice(project.root, true, () => route()) : null,
     rowsPlate(t("What the agents get here"), items.filter((c) => c.id !== "project" || !noGit).map((c) => {
       const developer = DEVELOPER_ITEMS.has(c.id);
       const ok = c.result === "ok";
       const [purpose] = PROJECT_PURPOSE[c.id] || [PROJECT_WORDS[c.id] || c.id];
-      return h("li", {}, h("div", { class: "row" }, stateMark(ok ? "finished" : developer ? "later" : "blocked"),
-        h("span", { class: "row-main" }, h("span", { class: "row-title", text: t(purpose) }), h("span", { class: "row-sub", text: t(PROJECT_DOES[c.id] || "") })),
-        h("span", { class: "row-end" }, h("span", { class: "age", text: ok ? t("in place") : developer ? t("for your developer") : t("missing") }))));
+      const codexRow = c.id === "codex.hooks" && codex;
+      const waiting = codexRow && codex?.state === "waiting";
+      return h("li", {}, h("div", { class: "row" }, stateMark(waiting ? "later" : ok ? "finished" : developer ? "later" : "blocked"),
+        h("span", { class: "row-main" }, h("span", { class: "row-title", text: t(purpose) }),
+          h("span", { class: "row-sub", text: codexRow ? codexReportingWords(codex) : t(PROJECT_DOES[c.id] || "") }),
+          codexRow && missed ? h("span", { class: "row-sub", text: missed }) : null),
+        h("span", { class: "row-end" }, h("span", { class: "age", text: waiting ? t("Waiting") : codexRow && codex.state === "reported" ? t("Reported")
+          : ok ? t("in place") : developer ? t("for your developer") : t("missing") }))));
     })),
-    h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: checksOn
-      ? t("Claude Code gets recording, held pages and change checks. Codex gets the rules and change checks; it is recorded when you start it from AQT.")
-      : t("Claude Code gets recording and held pages. Codex gets the rules; it is recorded when you start it from AQT.") })),
     add, again));
   // change checks: the option, and with it on the project's changes (each opens its change page with the meter)
   const { plans, error } = plansOf(changes, project.index, project.root);
@@ -4468,10 +4486,8 @@ function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnecte
     frDetailPart(t("For developers: the same in a terminal"), commandLine(`aqt project init ${sq(data.root)}`)));
   const toggle = h("button", { class: "tbtn", type: "button", "aria-expanded": "false", "aria-controls": "fr-preview-details" }, icon("chevron-down", "s"), h("span", { text: t("Details") }));
   toggle.addEventListener("click", () => { details.hidden = !details.hidden; toggle.setAttribute("aria-expanded", String(!details.hidden)); });
-  // Connecting covers Claude Code however it starts. On Linux and macOS AQT can also start Codex.
   const scope = h("p", { class: "rev fr-scope" }, icon("info-circle", "s"), h("span", {},
-    t("Works however you start Claude Code in this folder: Terminal, VS Code or another app."), " ",
-    harnessesOn(S.platform).includes("codex") ? t("Codex is recorded only when AQT starts it.") : t("Codex is not recorded.")));
+    t("Works however you start Claude Code in this folder: Terminal, VS Code or another app.")));
   put(out, h("h2", { class: "legend", text: t("What AQT adds to {project}", { project: name }) }),
     data.git === false ? gitNotice(data.root, data.connected, again || (() => route())) : null,
     h("ul", { class: "items module" }, items), scope,
@@ -4655,6 +4671,7 @@ async function renderWelcome(main) {
   }
   const step = setupStep();
   if (W.step !== step) { W.step = step; W.sub = ""; }
+  await loadCoverageProjects();
   const readOnly = !S.mode || !S.mode.decisions;
   const body = h("section", { class: "col fr", "aria-labelledby": "step-title" });
   put(clear(main), body);
@@ -4672,9 +4689,16 @@ async function renderWelcome(main) {
     W.step = setupStep();
     W.sub = "";
     W.problem = "";
+    await loadCoverageProjects();
     draw();
   };
   const machine = machineName();
+
+  async function loadCoverageProjects() {
+    if (!["tray", "done"].includes(W.step) || !connectedProjects().length) return;
+    const data = await api("/api/projects").catch(() => null);
+    if (data) S.projects = data.projects.filter((p) => !p.missing);
+  }
 
   function readOnlyScreen() {
     return frScreen({ step: "cover", title: t("AQT cannot be set up from this window."),
@@ -4722,13 +4746,11 @@ async function renderWelcome(main) {
       place("archive", t("Log"), t("The signed log of it all: check it, and export it for an auditor."))));
   }
 
-  // What AQT covers now, on the last screen: observed (started from AQT), reported (Claude Code in a connected folder,
-  // however it is started) and not recorded (other folders, Codex outside AQT). The start key waits on the Overview and
-  // under Sessions. AQT can start Codex on Linux and macOS. W.box tells setup whether the box is available.
-  // Windows observes its sessions without a box.
+  // The final screen shows observed starts and reporting from connected folders.
   function coversPart() {
     const codex = harnessesOn(S.platform).includes("codex");
     const projects = connectedProjects();
+    const codexProjects = (S.projects || []).filter((p) => ["waiting", "reported"].includes(p?.codex_reporting?.state));
     const boxOff = S.platform !== "windows" && !!(W.box && !W.box.available);
     const level = (glyph, label, who, words) => h("div", { class: "fr-grant" }, icon(glyph), h("dt", { text: label }),
       h("dd", {}, h("strong", { text: who }), " ", words));
@@ -4739,9 +4761,15 @@ async function renderWelcome(main) {
             : t("AQT watches from outside: programs, connections, file changes.")),
         level("message-2", t("Reported"), projects.length === 1 ? t("Claude Code in {project}, however you start it.", { project: baseName(projects[0]) })
           : projects.length ? t("Claude Code in your connected folders, however you start it.") : t("No folder is connected yet."),
-        projects.length ? t("It reports each step to AQT, and web pages it fetches are checked first. AQT does not see what the programs it starts do.")
-          : t("Connect one under More › Projects.")),
-        level("eye-off", t("Not recorded"), codex ? t("Other folders, and Codex started outside AQT.") : t("Other folders, and Codex."),
+        projects.length ? [t("It reports each step to AQT, and web pages it fetches are checked first. AQT does not see what the programs it starts do."),
+          codexProjects.map((p) => {
+            const report = p.codex_reporting;
+            const missed = codexMissedWords(report);
+            return [h("br"), h("strong", { text: t("Codex in {project}.", { project: baseName(p.root) }) }), " ",
+              report.state === "waiting" ? codexReportingWords(report) : t("Shell commands, file edits, MCP and other local tools."),
+              missed ? [h("br"), missed] : null];
+          })] : t("Connect one under More › Projects.")),
+        level("eye-off", t("Not recorded"), t("Other folders and Codex without AQT's hooks."),
           t("AQT neither sees nor controls them.")))),
     boxOff ? null : h("p", { class: "rev" }, icon("player-play", "s"),
       h("span", { text: codex ? t("Use “Start Claude Code, observed” or “Start Codex, observed” on the Overview or under Sessions.")
@@ -4750,7 +4778,8 @@ async function renderWelcome(main) {
   // The technical part of coversPart, for Details.
   function coversDetails() {
     return [h("p", { class: "small muted", text: t("Reported: AQT's hooks and deny rules sit in the folder's Claude Code settings (.claude/settings.json), whichever app starts Claude Code.") }),
-      h("p", { class: "small muted", text: t("Codex reads AQT's rules for agents in AGENTS.md, if the folder has one.") })];
+      h("p", { class: "small muted", text: t("Review AQT's hooks in /hooks again when they change. Reported tool calls that name AQT's protected files are refused and recorded.") }),
+      h("p", { class: "small muted", text: t("Codex's web search runs on OpenAI's servers. AQT records the connection to OpenAI in observed sessions.") })];
   }
 
   // 1 Recording: create the log, start the recorder (hosted by the app where there is no service manager), file

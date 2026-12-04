@@ -373,7 +373,7 @@ class OutsideSession:
 
     def __init__(self, sid: str, record: dict):
         hook = record["_hook"]
-        self.session = {"id": sid, "project": hook["cwd"], "harness": "claude", "harness_version": hook["version"],
+        self.session = {"id": sid, "project": hook["cwd"], "harness": hook["harness"], "harness_version": hook["version"],
                         "started": record["time"], "ended": None, "state": "ended", "observed": "none", "origin": "outside",
                         "coverage": dict.fromkeys(COVERAGE, "off"), "grants": [], "notes": [],
                         "log_hash": None, "end_reason": None}
@@ -384,11 +384,13 @@ class OutsideSession:
         if action == "session.end":
             self.session["ended"] = record["time"]
         call_id = hook["call_id"]
-        if not call_id or not hook["tool"] or action not in ("tool.call", "tool.result", "hook.posttoolusefailure"):
+        if not call_id or not hook["tool"] or action not in ("tool.call", "tool.result", "tool.refused", "hook.posttoolusefailure"):
             return
         row = self.tools.setdefault(call_id, {"seq": len(self.tools) + 1, "t": record["time"], "source": "tool",
                                               "tool": hook["tool"], "call_id": call_id, "summary": "", "result": None})
-        if action != "tool.call":
+        if action == "tool.refused":
+            row["result"] = "refused"
+        elif action != "tool.call":
             row["result"] = "error" if hook["error"] or action == "hook.posttoolusefailure" else "ok"
 
     def view(self) -> dict:

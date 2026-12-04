@@ -32,7 +32,7 @@ from .activity_events import (GATE_NAME, GATE_SHELL, READ_TRACE_CALLS, TRACE_CAL
                               interim_baseline, manifest, stamp)
 from .activity_grants import (CACHE_PATHS, DEV_TOOLS, SYSTEM_FOLDERS, SYSTEM_LINKS, Mounts, host_sockets,
                               project_grants, safe_grant)
-from .activity_hooks import HOOK_BIN, bind_commands, serve_hooks
+from .activity_hooks import HOOK_BIN, bind_commands, codex_hook_args, serve_hooks
 from .activity_reads import Reads
 from .activity_reports import ToolReports
 from .activity_wrappers import HARNESSES, observe_status, terminal_path, without_wrappers
@@ -113,8 +113,6 @@ def _harness_version(real: Path, command: list[str], bwrap: str, args: list[str]
 
 
 def _codex_start_args(state: Path, *, with_hooks: bool) -> list[str]:
-    from aqt_trail.importers import CODEX_HOOK_EVENTS
-
     args = ["--no-daemon", "-s", "danger-full-access", "--dangerously-bypass-hook-trust"]
     try:
         config = tomllib.loads((state / "config.toml").read_text(encoding="utf-8"))
@@ -123,10 +121,7 @@ def _codex_start_args(state: Path, *, with_hooks: bool) -> list[str]:
     if "web_search" not in config:
         args += ["-c", 'web_search="cached"']
     if with_hooks:
-        # A project can be untrusted even when hook trust is bypassed.
-        hook = json.dumps(f"{HOOK_BIN / 'aqt'} trail hook codex --activity")
-        for event in CODEX_HOOK_EVENTS:
-            args += ["-c", f"hooks.{event}=[{{hooks=[{{type=\"command\", command={hook}}}]}}]"]
+        args += codex_hook_args([str(HOOK_BIN / "aqt"), "trail"])
     return args
 
 
