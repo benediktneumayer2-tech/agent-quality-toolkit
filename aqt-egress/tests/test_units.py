@@ -366,6 +366,7 @@ def test_without_a_sandbox_the_box_is_not_available_and_says_why(monkeypatch):
         box.bwrap_argv(["true"], project=Path("/"), public={}, info_fd=0, seccomp_fd=0, block_fd=0)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the egress box and Codex's socket folder exist on Linux and macOS")
 def test_the_egress_box_closes_codexs_background_server(monkeypatch):
     """Codex's background server listens in /tmp/codex-daemon-<uid>/ and runs commands outside any box."""
     from aqt_egress import box
