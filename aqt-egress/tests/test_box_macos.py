@@ -6,9 +6,12 @@ The real runs start ``aqt-egress run`` as a subprocess against the local upstrea
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -48,6 +51,19 @@ def test_profile_reaches_only_the_proxy_port_and_protects_the_aqt_folders():
     assert "com.apple.SecurityServer" in text and "com.apple.trustd.agent" not in text   # trustd fetches URLs
 
 
+@pytest.mark.skipif(platform.IS_WINDOWS, reason="POSIX UID and paths")
+def test_activity_profile_closes_the_codex_daemon_after_the_grants():
+    daemon = Path(f"/private/tmp/codex-daemon-{os.getuid()}")
+    hook = daemon / "hook.sock"
+    access = box.SeatbeltAccess([], [daemon], [], [], daemon, hook)
+    lines = box._seatbelt_grants(access, 40123)
+    assert lines[-3:] == [
+        f'(allow network-outbound (remote unix-socket (path-literal "{hook}")))',
+        f'(deny file-read* file-write* (literal "{daemon}") (subpath "{daemon}"))',
+        f'(deny network-outbound (remote unix-socket (subpath "{daemon}")))',
+    ]
+
+
 def test_environment_names_the_proxy_port_and_the_ca_files_where_they_are(tmp_path):
     public = {"ca": tmp_path / "ca.pem", "bundle": tmp_path / "bundle.pem"}
     env = box.box_environment({"NO_PROXY": "internal.example", "PATH": "/usr/bin"}, "egs_1", port=40123, public=public)
@@ -58,6 +74,46 @@ def test_environment_names_the_proxy_port_and_the_ca_files_where_they_are(tmp_pa
 
 
 # -- real runs, macOS only -------------------------------------------------------------------------------------
+@MACOS
+def test_activity_box_cannot_reach_the_codex_daemon(env):
+    daemon = Path(f"/private/tmp/codex-daemon-{os.getuid()}")
+    made_dir = False
+    try:
+        daemon.mkdir(mode=0o700)
+        made_dir = True
+    except FileExistsError:
+        pass
+    try:
+        with tempfile.TemporaryDirectory(prefix="aqt-", dir=daemon) as folder, \
+                socket.socket(socket.AF_UNIX) as server:
+            temp = Path(folder)
+            path = temp / "probe.sock"
+            server.bind(str(path))
+            server.listen()
+            with socket.socket(socket.AF_UNIX) as outside:
+                outside.settimeout(2)
+                outside.connect(str(path))
+                server.accept()[0].close()
+
+            marker = temp / "probe.txt"
+            marker.write_text("outside the box")
+            access = box.SeatbeltAccess([Path("/usr"), Path("/bin"), Path("/System/Library")],
+                                        [temp], [], [], temp, path)
+            profile = box.seatbelt_profile(port=40123, hidden=[], read_only=[], writable=[], readable=[],
+                                           closed=([], []), opened=[], access=access)
+            profile_path = box.seatbelt.write_profile(env / "activity.sb", profile)
+            for command in (["/usr/bin/nc", "-U", str(path)], ["/bin/cat", str(marker)]):
+                result = subprocess.run([box.seatbelt.SANDBOX_EXEC, "-f", str(profile_path), *command],
+                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+                                        env={"HOME": os.environ["HOME"], "LC_ALL": "C"})
+                assert result.returncode != 0 and result.stderr.startswith(Path(command[0]).name + ":"), result
+                assert "Operation not permitted" in result.stderr or "Permission denied" in result.stderr, result
+    finally:
+        if made_dir:
+            with suppress(OSError):
+                daemon.rmdir()
+
+
 SCRIPT = r"""
 set -u
 say() { echo "$1=$2"; }

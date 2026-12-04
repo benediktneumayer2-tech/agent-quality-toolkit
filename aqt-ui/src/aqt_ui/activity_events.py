@@ -480,7 +480,7 @@ def _runs_later(path: str, place: str) -> bool:
     if not parts:
         return False
     top = parts[0]
-    if place == "harness" and (top in ("CLAUDE.md", "hooks", "commands", "agents")
+    if place == "harness" and (top in ("CLAUDE.md", "hooks", "commands", "agents", "config.toml")
                                or top.startswith("settings") and top.endswith(".json")):
         return True
     if place == "worktree_git" and (top in ("hooks", "config") or path.endswith("/config.worktree")):

@@ -59,12 +59,14 @@ def check_tools() -> tuple[str, str]:
     return bwrap, tracer
 
 
-def harness_path(harness: str) -> Path:
+def harness_path(harness: str, *, path: str | None = None) -> Path:
     home = Path.home()
     preferred = home / (".local/bin/claude" if harness == "claude" else ".codex/packages/standalone/current/codex")
     if preferred.is_file() and os.access(preferred, os.X_OK):
         return preferred
-    if binary := shutil.which(harness, path=without_wrappers(os.environ.get("PATH", os.defpath))):
+    if path is None:
+        path = os.environ.get("PATH", os.defpath)
+    if binary := shutil.which(harness, path=without_wrappers(path)):
         return Path(binary).absolute()
     raise ActivityProblem("activity_harness")
 
@@ -891,7 +893,7 @@ def main() -> int:
         session, project, harness, *options = args
         if not SESSION_ID.fullmatch(session) or harness not in HARNESSES:
             return 2
-        if platform.IS_MACOS and harness != "claude":
+        if platform.IS_MACOS and harness == "codex" and options:
             return 2
         wrapped = options[:1] == ["--in-place"] and len(options) >= 2
         if not wrapped and options not in ([], ["--unobserved"]):

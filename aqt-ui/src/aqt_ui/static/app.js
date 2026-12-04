@@ -4465,7 +4465,7 @@ function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnecte
     frDetailPart(t("For developers: the same in a terminal"), commandLine(`aqt project init ${sq(data.root)}`)));
   const toggle = h("button", { class: "tbtn", type: "button", "aria-expanded": "false", "aria-controls": "fr-preview-details" }, icon("chevron-down", "s"), h("span", { text: t("Details") }));
   toggle.addEventListener("click", () => { details.hidden = !details.hidden; toggle.setAttribute("aria-expanded", String(!details.hidden)); });
-  // which agents connecting covers: Claude Code however it is started; Codex only when AQT starts it (Linux)
+  // Connecting covers Claude Code however it starts. On Linux and macOS AQT can also start Codex.
   const scope = h("p", { class: "rev fr-scope" }, icon("info-circle", "s"), h("span", {},
     t("Works however you start Claude Code in this folder: Terminal, VS Code or another app."), " ",
     harnessesOn(S.platform).includes("codex") ? t("Codex is recorded only when AQT starts it.") : t("Codex is not recorded.")));
@@ -4721,9 +4721,8 @@ async function renderWelcome(main) {
 
   // What AQT covers now, on the last screen: observed (started from AQT), reported (Claude Code in a connected folder,
   // however it is started) and not recorded (other folders, Codex outside AQT). The start key waits on the Overview and
-  // under Sessions, so it is named here, not repeated. Codex starts from AQT on Linux only; a box this computer cannot
-  // run (W.box, known while the setup page is open) makes sessions started from AQT reported only. Windows has no box
-  // at all and watches its sessions without one.
+  // under Sessions. AQT can start Codex on Linux and macOS. W.box tells setup whether the box is available.
+  // Windows observes its sessions without a box.
   function coversPart() {
     const codex = harnessesOn(S.platform).includes("codex");
     const projects = connectedProjects();
@@ -4742,12 +4741,13 @@ async function renderWelcome(main) {
         level("eye-off", t("Not recorded"), codex ? t("Other folders, and Codex started outside AQT.") : t("Other folders, and Codex."),
           t("AQT neither sees nor controls them.")))),
     boxOff ? null : h("p", { class: "rev" }, icon("player-play", "s"),
-      h("span", { text: t("To have a session observed, use “Start Claude Code, observed” on the Overview or under Sessions.") }))];
+      h("span", { text: codex ? t("Use “Start Claude Code, observed” or “Start Codex, observed” on the Overview or under Sessions.")
+        : t("To have a session observed, use “Start Claude Code, observed” on the Overview or under Sessions.") }))];
   }
   // The technical part of coversPart, for Details.
   function coversDetails() {
     return [h("p", { class: "small muted", text: t("Reported: AQT's hooks and deny rules sit in the folder's Claude Code settings (.claude/settings.json), whichever app starts Claude Code.") }),
-      h("p", { class: "small muted", text: t("Codex has no hooks, so nothing it does is recorded. It reads AQT's rules for agents in AGENTS.md, if the folder has one.") })];
+      h("p", { class: "small muted", text: t("Codex reads AQT's rules for agents in AGENTS.md, if the folder has one.") })];
   }
 
   // 1 Recording: create the log, start the recorder (hosted by the app where there is no service manager), file
@@ -5043,7 +5043,6 @@ async function renderWelcome(main) {
         draw(false);
       })) : null;
     const restart = h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Already running Claude Code in this folder? Close it: a new start loads AQT's hooks.") }));
-    // AQT starts Codex only where it offers the key (Linux): elsewhere this line would promise what is not there
     const codex = harnessesOn(S.platform).includes("codex") ? h("p", { class: "rev" }, icon("info-circle", "s"),
       h("span", { text: t("Codex is observed too when AQT starts it. Held pages and change checks work for Claude Code only.") })) : null;
     if (!observed) {
@@ -5230,6 +5229,8 @@ async function loadSessions() {
   try {
     const data = await api("/api/sessions");
     S.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    S.codexFileLoginMissing = data.codex_file_login_missing === true;
+    for (const hint of document.querySelectorAll(".act-codex-login")) hint.hidden = !S.codexFileLoginMissing;
   } catch (error) {
     if (error.status === 404 || error.status === 501) S.sessions = null;     // unreachable: keep what was known
   }
@@ -5324,7 +5325,10 @@ function startModule({ project } = {}) {
     select.addEventListener("change", () => { chosen = select.value; say(); });
     pick = h("div", { class: "act-pick" }, h("label", { for: id, text: t("Project") }), select);
   }
-  return put(box, pick, h("div", { class: "act-start-keys" }, keys), conseq,
+  const codexLogin = S.platform === "macos" && can ? h("p", { class: "conseq act-codex-login", hidden: !S.codexFileLoginMissing,
+    text: t("AQT's box hides the Keychain. For a file-based Codex sign-in, run {command} in Terminal.",
+      { command: "codex -c cli_auth_credentials_store=file login" }) }) : null;
+  return put(box, pick, codexLogin, h("div", { class: "act-start-keys" }, keys), conseq,
     can ? null : h("p", { class: "rev" }, icon("lock"), h("span", {}, `${t("Read-only")}. `, t("Open AQT yourself to start a session."))),
     out);
 }

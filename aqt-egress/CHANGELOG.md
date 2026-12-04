@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+- The macOS Activity box blocks access to Codex's background server and keeps Codex's alternate profiles, hooks, rules, skills, plugins and instructions read-only.
+
 ## 0.4.0 — 2026-12-04
 
 - The Linux box refuses `io_uring` and terminal input injection through `TIOCSTI` and `TIOCLINUX`. The observed-session recorder traces file opens on Linux.

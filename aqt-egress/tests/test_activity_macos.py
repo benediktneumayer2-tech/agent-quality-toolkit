@@ -16,7 +16,77 @@ from aqt_evidence import platform, read_jsonl
 
 from test_box_macos import trail
 
-pytestmark = pytest.mark.skipif(not platform.IS_MACOS, reason="this acceptance runs the real macOS Seatbelt box")
+MACOS = pytest.mark.skipif(not platform.IS_MACOS, reason="this acceptance runs the real macOS Seatbelt box")
+
+
+@pytest.fixture
+def ui_src(monkeypatch):
+    source = Path(__file__).resolve().parents[2] / "aqt-ui" / "src"
+    monkeypatch.syspath_prepend(str(source))
+    return source
+
+
+@pytest.mark.skipif(platform.IS_WINDOWS, reason="POSIX launcher paths and permissions")
+@pytest.mark.parametrize("npm, web_search", [(False, None), (True, "disabled")])
+def test_prepare_codex_in_the_macos_box(env, monkeypatch, ui_src, npm, web_search):
+    from aqt_egress import box
+    from aqt_ui.activity import SessionLog
+    from aqt_ui.activity_macos import prepare
+
+    env = env.resolve()
+    home = Path.home().resolve()
+    state = home / ".codex"
+    project = env / "project"
+    bin_dir = env / "bin"
+    temp = env / "session" / "tmp"
+    for path in (state, project, bin_dir, temp):
+        path.mkdir(parents=True)
+    if web_search:
+        (state / "config.toml").write_text(f'web_search = "{web_search}"\n')
+    (state / "work.config.toml").touch()
+    (state / "skills").mkdir()
+    marker = temp / "read-only"
+    marker.touch()
+    launcher = bin_dir / "codex"
+    if npm:
+        package = env / "lib" / "node_modules" / "@openai" / "codex"
+        binary = package / "bin" / "codex.js"
+        binary.parent.mkdir(parents=True)
+        binary.touch(mode=0o700)
+        launcher.symlink_to(binary)
+        native_package = package.with_name("codex-darwin-arm64")
+        native_package.mkdir()
+        node = env / "lib" / "node"
+        node.touch(mode=0o700)
+        (bin_dir / "node").symlink_to(node)
+        prefix = [str(node), str(binary)]
+    else:
+        launcher.touch(mode=0o700)
+        prefix = [str(launcher)]
+    monkeypatch.setenv("PATH", os.pathsep.join((str(bin_dir), os.defpath)))
+    monkeypatch.setenv("CODEX_HOME", str(env / "ignored-codex-home"))
+
+    command, access, launch_env, mounts, _ = prepare(SessionLog(env / "log"), project, "codex", temp,
+                                                    temp.parent / "hook.sock", marker, 40123)
+    flags = ["--no-daemon", "-c", 'cli_auth_credentials_store="file"',
+             "--sandbox", "danger-full-access", "--ask-for-approval", "on-request"]
+    assert command == prefix + flags + ([] if web_search else ["-c", 'web_search="cached"'])
+    assert launch_env["CODEX_HOME"] == str(state)
+    assert launch_env["TMPDIR"] == str(temp)
+    assert launch_env["SSL_CERT_FILE"] == str(temp.parent / "ca-bundle.pem")
+    assert launch_env["HTTPS_PROXY"] == "http://127.0.0.1:40123"
+    assert "CLAUDE_CODE_TMPDIR" not in launch_env
+    assert state in access.writable and state / "config.toml" not in access.read_only
+    assert {state / "skills", state / "work.config.toml"} <= set(access.read_only)
+    assert access.services == () and home / "Library" / "Keychains" in access.hidden
+    assert {"mode": "write", "code": "harness_state", "path": str(state), "by_user": False} in mounts.grants()
+    profile = "\n".join(box._seatbelt_grants(access, 40123))
+    assert f'(subpath "{state / "hooks.json"}")' in profile and '[.]config[.]toml$' in profile
+    assert f'(subpath "{state / "config.toml"}")' not in profile
+    if npm:
+        for root in (node, package, native_package):
+            assert f'(subpath "{root}")' in profile
+        assert {package, native_package, bin_dir / "node"} <= set(access.read_only)
 
 HARNESS = r"""
 import errno
@@ -157,9 +227,40 @@ raise SystemExit(7)
 """
 
 
-def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
-    ui_src = Path(__file__).resolve().parents[2] / "aqt-ui" / "src"
-    monkeypatch.syspath_prepend(str(ui_src))
+CODEX = """
+import os
+import sys
+from pathlib import Path
+
+assert sys.argv[1:] == [
+    "--no-daemon", "-c", 'cli_auth_credentials_store="file"',
+    "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "-c", 'web_search="cached"',
+]
+state = Path(os.environ["CODEX_HOME"])
+assert state == Path.home() / ".codex"
+assert (state / "hooks.json").read_text() == "{}"
+for name in ("hooks.json", "new.config.toml", "skills/example.md", "rules", "plugins", "AGENTS.md"):
+    try:
+        (state / name).write_text("protected")
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError(f"{name} must be read-only")
+for name in ("sessions", "log"):
+    (state / name).mkdir()
+    (state / name / "example").touch()
+(state / "state.sqlite").touch()
+for name, text in (("auth.json", "{}"), ("config.toml", "# folder trusted")):
+    pending = state / "pending"
+    pending.write_text(text)
+    pending.replace(state / name)
+(Path(os.environ["TMPDIR"]) / "work").touch()
+Path("codex-edit.txt").write_text("observed Codex file")
+"""
+
+
+@MACOS
+def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src):
     from aqt_ui import activity
     from aqt_ui.activity_macos_process import Members
     from aqt_ui.box_setup import box_status
@@ -264,9 +365,9 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
         body = {"project": str(project), "harness": "claude"}
         try:
             assert box_status()["available"], box_status()
-            assert api("GET", "sessions") == {"sessions": []}
+            assert api("GET", "sessions") == {"sessions": [], "codex_file_login_missing": True}
             api("GET", "settings/observe-every-start", status=501)
-            api("POST", "sessions", body={**body, "harness": "codex"}, status=501)
+            api("POST", "sessions", body={**body, "harness": "codex", "observe": False}, status=501)
             sid = api("POST", "sessions", body=body)["id"]
             route = f"sessions/{sid}"
             info = until(ready, launcher=children[-1])
@@ -368,6 +469,28 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
                 for path, replacement in sorted(paths, key=lambda pair: -len(str(pair[0]))):
                     redacted = redacted.replace(str(path), replacement).replace(str(path.resolve()), replacement)
                 Path(out).write_text(redacted, encoding="utf-8")
+
+            codex = harness.with_name("codex")
+            (project / "codex.py").write_text(CODEX, encoding="utf-8")
+            codex.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, "-S", str(project / "codex.py")]) + ' "$@"\n')
+            codex.chmod(0o700)
+            monkeypatch.setenv("PATH", str(codex.parent) + os.pathsep + os.environ["PATH"])
+            monkeypatch.delenv("SHELL", raising=False)
+            state = home / ".codex"
+            (state / "skills").mkdir(parents=True)
+            (state / "hooks.json").write_text("{}")
+            (state / "config.toml").touch()
+            codex_sid = api("POST", "sessions", body={**body, "harness": "codex"})["id"]
+            codex_route = "sessions/" + codex_sid
+            assert children[-1].wait(15) == 0, output.read_text(errors="replace")
+            session = api("GET", codex_route)
+            assert session["harness"] == "codex" and session["contained"] and session["state"] == "ended"
+            assert not api("GET", "sessions")["codex_file_login_missing"]
+            assert not any(Path(g["path"]).exists() for g in session["grants"] if g["code"] == "box_home_tmp")
+            files = api("GET", codex_route + "/events", query={"source": "file"})["events"]
+            [config] = [row for row in files if row["place"] == "harness" and row["path"] == "config.toml"]
+            assert config["runs_later"] and config["content_stored"] is False
+            assert any(row["path"] == "codex-edit.txt" and row["change"] == "added" for row in files)
 
             (project / "crash").touch()
             for membership in ("sandbox", "tree"):
