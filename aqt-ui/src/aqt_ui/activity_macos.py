@@ -132,18 +132,19 @@ def prepare(log: SessionLog, project: Path, harness: str, temp: Path, hook: Path
 
     from aqt_egress.box import CA_VARIABLES, MACOS_CODEX_READ_ONLY, SeatbeltAccess
     from .activity_box import CLAUDE_RO, LOCAL_ENV, RUNNING_RESCAN, _git, _paths, harness_path
+    from .activity_pi import PI_EXTENSION, READ_ONLY, boxed_command, pi_agent_dir
 
     home = Path.home().resolve()
     safe_grant(project, home)
     shell_path = system_env().get("PATH", os.defpath)
-    if harness == "codex":
+    if harness in ("codex", "pi"):
         shell_path = os.pathsep.join((shell_path, "/opt/homebrew/bin", "/usr/local/bin"))
     command_path = harness_path(harness, path=shell_path)
     binary = command_path.resolve()
-    state_name = ".codex" if harness == "codex" else ".claude"
-    harness_state = (home / state_name).resolve()
+    state_name = {"codex": ".codex", "claude": ".claude", "pi": ".pi"}[harness]
+    harness_state = pi_agent_dir(project) if harness == "pi" else (home / state_name).resolve()
     safe_grant(harness_state, home, harness=state_name)
-    harness_state.mkdir(mode=0o700, exist_ok=True)
+    harness_state.mkdir(mode=0o700, parents=harness == "pi", exist_ok=True)
     cache = platform.ensure_private_dir(state_dir() / "activity-downloads").resolve()
 
     mounts = Mounts()
@@ -168,11 +169,23 @@ def prepare(log: SessionLog, project: Path, harness: str, temp: Path, hook: Path
             if name != "Homebrew":
                 safe_grant(path.resolve(), home)
             mounts.add(path, path, "read", "dev_tools", name=name)
+    version = next((part for part in reversed(binary.parts) if re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", part)), None)
+    pi_read_only = []
     if harness == "codex":
         state_code = "harness_state"
         settings = [harness_state / part for part in MACOS_CODEX_READ_ONLY]
         settings.extend(sorted(harness_state.glob("*.config.toml")))
         command = _codex_command(binary, shell_path, harness_state, mounts)
+    elif harness == "pi":
+        state_code = "harness_state"
+        settings = [harness_state / part for part in READ_ONLY]
+        extra_settings = project / ".pi"
+        pi_read_only = [*settings, extra_settings]
+        if extra_settings.is_dir() and extra_settings.resolve().is_relative_to(project):
+            mounts.add(extra_settings, extra_settings, "read", "project")
+        extension = PI_EXTENSION.resolve()
+        mounts.add(extension, extension, "read", "aqt_parts")
+        command, version = boxed_command(command_path, shell_path, mounts, extension)
     else:
         state_code = "harness_state_mac"
         settings = [harness_state / part for part in CLAUDE_RO]
@@ -198,7 +211,7 @@ def prepare(log: SessionLog, project: Path, harness: str, temp: Path, hook: Path
     hidden = [home / name for names in MACOS_PRIVATE_HOME.values() for name in names]
     hidden += [home / ".ssh", home / ".gnupg", Path("/Library/Keychains"), log.directory]
     terminal = Path(os.ttyname(0)) if os.isatty(0) else None
-    access = SeatbeltAccess(read_only, writable, read_only, hidden, temp, hook, SERVICES, terminal,
+    access = SeatbeltAccess(read_only, writable, [*read_only, *pi_read_only], hidden, temp, hook, SERVICES, terminal,
                             codex_home=harness_state if harness == "codex" else None)
 
     env = {key: os.environ[key] for key in LOCAL_ENV if key in os.environ}
@@ -218,11 +231,13 @@ def prepare(log: SessionLog, project: Path, harness: str, temp: Path, hook: Path
     env.update(dict.fromkeys(CA_VARIABLES, str(bundle)))
     if harness == "codex":
         env["CODEX_HOME"] = str(harness_state)
+    elif harness == "pi":
+        env.update(PI_CODING_AGENT_DIR=str(harness_state), AQT_PI_EXPLICIT="1", PI_SKIP_VERSION_CHECK="1",
+                   NODE_EXTRA_CA_CERTS=str(bundle))
     else:
         # Claude Code otherwise tries to create its own folder in the shared /tmp.
         env["CLAUDE_CODE_TMPDIR"] = str(temp)
 
-    version = next((part for part in reversed(binary.parts) if re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", part)), None)
     mounts.notes.extend(["local_sockets_inside", "no_ssh_or_git_login",
                          {"code": "macos_lan_same_port",
                           "text": "The box can reach another program listening on one of this Mac's IPv4 network "

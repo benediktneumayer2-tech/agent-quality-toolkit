@@ -7,7 +7,7 @@ import { initMachines, machineLine, machineName, machinesPart, onMachine, pageLo
   setupPicker, unknownBox, unknownText } from "./machines.js";
 import { MESSAGES } from "./messages.js";
 import { deskState, laneOf } from "./state.js";
-import { HARNESSES, SESSION_ID, WORDS as AW, baseName, burstOutcome, burstWords, commandText, connectionOutcome, contentStored, countedSummary,
+import { HARNESSES, SESSION_ID, START_KEYS, WORDS as AW, baseName, burstOutcome, burstWords, commandText, connectionOutcome, contentStored, countedSummary,
   defaultGrants, depths, diffLines, durationWords, exitUnknown, fileOutcome, foldRows, grantLines, grantNotes, grantRefusalWords, groupOutcome,
   harnessName, harnessesOn, isBackground, isDirect, laneRows, mergeEvents, observedLevel, observedWords, observesEveryStart, pinnedFiles, pinnedReads,
   placeOf, platformOf, programOf, programOutcome, readPlaceWords, readsByProgram, readsKnown, readsRecorded, readsWords, runsLaterWhy, secretName,
@@ -4119,12 +4119,13 @@ function glossaryTerms() {
 // /projects lists the connected folders with their light and opens Connect; /projects/<n> (the position in ui.toml)
 // shows what the agents get there, the project's changes, its observed sessions and Disconnect.
 const PROJECT_WORDS = { project: "Git repository", "claude.hooks": "Agent hooks", "claude.deny": "Blocked decision commands",
-  "codex.hooks": "Codex hooks",
+  "codex.hooks": "Codex hooks", "pi.extension": "pi extension",
   instructions: "Agent instructions", "change.settings": "Change checks", "ui.project": "Listed in AQT",
   "git.hook": "Commit message check (optional)", committed: "Committed to git" };
 const PROJECT_DOES = {
   "claude.hooks": "Claude Code reports each step to the log. Web pages it fetches are checked first.",
   "codex.hooks": "Record Codex tool calls and file edits on Linux.",
+  "pi.extension": "Record tool steps from pi in this folder, however you start pi.",
   "claude.deny": "The agent may not sign decisions or change AQT's own files.",
   instructions: "A short note tells the agent how to work with AQT.",
   "change.settings": "A plan needs your signed approval before the work, and the finished change your signed release. Checks count only when the log confirms them.",
@@ -4343,7 +4344,7 @@ function disconnectPart(project, can) {
 // Plain words first: the files, the backup folder and the command sit under "Show what is added" and Details.
 // setup: the first run's keys; onConnected(done) then takes over instead of the result page.
 const PROJECT_PURPOSE = { "claude.hooks": ["Recording", "hooks"], "claude.deny": ["Protect your keys", "deny rules"],
-  "codex.hooks": ["Codex recording", "hooks"],
+  "codex.hooks": ["Codex recording", "hooks"], "pi.extension": ["pi recording", "pi extension"],
   instructions: ["Rules for the agent", "instructions"], "change.settings": ["Change checks", "plan approval, release signing"],
   "git.hook": ["Commit check", "Git hook"], "ui.project": ["Listed in AQT", null] };
 function connectFlow(box, { path, onDone, onLater, laterLabel, setup, onConnected }) {
@@ -4722,10 +4723,7 @@ async function renderWelcome(main) {
       place("archive", t("Log"), t("The signed log of it all: check it, and export it for an auditor."))));
   }
 
-  // What AQT covers now, on the last screen: observed (started from AQT), reported (Claude Code in a connected folder,
-  // however it is started) and not recorded (other folders, Codex outside AQT). The start key waits on the Overview and
-  // under Sessions. AQT can start Codex on Linux and macOS. W.box tells setup whether the box is available.
-  // Windows observes its sessions without a box.
+  // The last screen explains coverage and points to the Start choices.
   function coversPart() {
     const codex = harnessesOn(S.platform).includes("codex");
     const projects = connectedProjects();
@@ -4734,22 +4732,23 @@ async function renderWelcome(main) {
       h("dd", {}, h("strong", { text: who }), " ", words));
     return [h("div", { class: "screen au-screen fr-grants fr-covers" }, h("p", { class: "legend", text: t("What AQT covers now") }),
       h("dl", {},
-        level("eye", t("Observed"), codex ? t("Claude Code or Codex, started from AQT.") : t("Claude Code, started from AQT."),
+        level("eye", t("Observed"), codex ? t("Claude Code, Codex or pi, started from AQT.") : t("Claude Code or pi, started from AQT."),
           boxOff ? t("This computer cannot observe yet: such sessions are only reported.")
             : t("AQT watches from outside: programs, connections, file changes.")),
         level("message-2", t("Reported"), projects.length === 1 ? t("Claude Code in {project}, however you start it.", { project: baseName(projects[0]) })
           : projects.length ? t("Claude Code in your connected folders, however you start it.") : t("No folder is connected yet."),
-        projects.length ? t("It reports each step to AQT, and web pages it fetches are checked first. AQT does not see what the programs it starts do.")
+        projects.length ? t("AQT checks pages that Claude Code fetches. With AQT's extension enabled, pi reports its tool steps in connected folders.")
           : t("Connect one under More › Projects.")),
         level("eye-off", t("Not recorded"), codex ? t("Other folders, and Codex started outside AQT.") : t("Other folders, and Codex."),
           t("AQT neither sees nor controls them.")))),
+    S.platform === "windows" && W.box?.pi_git_bash_missing ? h("p", { class: "rev", text: t("Install Git for Windows to give pi Git Bash.") }) : null,
     boxOff ? null : h("p", { class: "rev" }, icon("player-play", "s"),
-      h("span", { text: codex ? t("Use “Start Claude Code, observed” or “Start Codex, observed” on the Overview or under Sessions.")
-        : t("To have a session observed, use “Start Claude Code, observed” on the Overview or under Sessions.") }))];
+      h("span", { text: t("Choose a Start option on the Overview or under Sessions.") }))];
   }
   // The technical part of coversPart, for Details.
   function coversDetails() {
     return [h("p", { class: "small muted", text: t("Reported: AQT's hooks and deny rules sit in the folder's Claude Code settings (.claude/settings.json), whichever app starts Claude Code.") }),
+      h("p", { class: "small muted", text: t("Connect can enable AQT's extension for pi. AQT refuses and records tool calls that name protected AQT files.") }),
       h("p", { class: "small muted", text: t("Codex reads AQT's rules for agents in AGENTS.md, if the folder has one.") })];
   }
 
@@ -5315,7 +5314,7 @@ function startModule({ project } = {}) {
   const out = h("div", { class: "act-start-out", "aria-live": "polite" });
   const keys = harnessesOn(S.platform).map((harness) => {
     const key = h("button", { class: "key wide", type: "button", disabled: !can },
-      icon("player-play"), h("span", { class: "key-words", text: harness === "claude" ? t("Start Claude Code, observed") : t("Start Codex, observed") }));
+      icon("player-play"), h("span", { class: "key-words", text: t(START_KEYS[harness]) }));
     key.addEventListener("click", () => startSession(chosen, harness, key, out));
     return key;
   });
@@ -5886,11 +5885,12 @@ function toolNode(u) {
     const open = ACT.open.has(u.key);
     const w = toolWords(u, s);
     const tool = u.tool || {};
+    const who = tool.tool_origin === "user" ? t("Your command") : t(AW.agentSaid);
     const line = h("button", { class: "act-line tool", type: "button", "aria-expanded": String(open), "data-key": u.key },
       h("span", { class: "act-time", text: clock(u.t) }),
-      h("span", { class: "act-glyph", role: "img", "aria-label": t(AW.agentSaid) }, icon("message-2")),
+      h("span", { class: "act-glyph", role: "img", "aria-label": who }, icon("message-2")),
       h("span", { class: "act-main" },
-        h("span", { class: "act-said" }, h("span", { class: "act-said-who", text: t(AW.agentSaid) }),
+        h("span", { class: "act-said" }, h("span", { class: "act-said-who", text: who }),
           w.name ? [h("span", { class: "act-said-dot", "aria-hidden": "true", text: "·" }), h("span", { class: "act-said-tool", text: w.name })] : null),
         h("span", { class: `act-what${w.pending ? "" : " mono"}`, text: w.pending ? t(AW.toolPending) : w.summary || "–" })),
       h("span", { class: "act-end" }, w.pending ? null : h("span", { class: `act-said-result ${w.result.tone}`, text: t(w.result.word) })),
@@ -5901,7 +5901,8 @@ function toolNode(u) {
       [t("Result it reported"), t(w.result.word)],
       [t("Time"), clock(tool.t, true)],
       tool.call_id ? [t("Call"), tool.call_id, "mono"] : null,
-    ]), h("p", { class: "act-said-note" }, icon("message-2"), h("span", { text: t(AW.toolFrom) }))) : null;
+      tool.parent_call_id ? [t("Parent call"), tool.parent_call_id, "mono"] : null,
+    ]), h("p", { class: "act-said-note" }, icon("message-2"), h("span", { text: tool.tool_origin === "user" ? t("pi reports this command as yours.") : t(AW.toolFrom) }))) : null;
     const saw = u.caused.length ? h("div", { class: "act-saw" },
       h("p", { class: "act-saw-head" }, icon("eye"), h("span", { text: t(AW.aqtSaw) })),
       h("ol", { class: "act-rows caused", "aria-label": t(AW.aqtSaw) }, u.caused.map(unitNode)))

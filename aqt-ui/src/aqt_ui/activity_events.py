@@ -483,12 +483,15 @@ def _runs_later(path: str, place: str) -> bool:
     if not parts:
         return False
     top = parts[0]
-    if place == "harness" and (top in ("CLAUDE.md", "hooks", "commands", "agents", "config.toml")
+    if place == "harness" and (top in ("CLAUDE.md", "hooks", "commands", "agents", "config.toml",
+                                       "extensions", "trust.json", "models.json", "mcp.json")
                                or top.startswith("settings") and top.endswith(".json")):
         return True
     if place == "worktree_git" and (top in ("hooks", "config") or path.endswith("/config.worktree")):
         return True
     if parts[-1] == ".mcp.json":
+        return True
+    if ".pi" in parts:
         return True
     for index, part in enumerate(parts[:-1]):
         inner = parts[index + 1]

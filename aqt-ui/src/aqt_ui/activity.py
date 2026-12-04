@@ -60,7 +60,9 @@ MESSAGES = {
     "not_allowed": ("This folder is no longer allowed.", "Dieser Ordner ist nicht mehr freigegeben."),
     "activity_socket_scan": ("AQT could not check a folder for local sockets.",
                              "AQT konnte einen Ordner nicht auf lokale Sockets prüfen."),
-    "activity_harness_choice": ("Choose Claude Code or Codex.", "Wähle Claude Code oder Codex."),
+    "activity_harness_choice": ("Choose Claude Code, Codex or pi.", "Wähle Claude Code, Codex oder pi."),
+    "activity_pi_node": ("Install Node.js to start pi.", "Installiere Node.js, um pi zu starten."),
+    "activity_pi_git_bash": ("Install Git for Windows to give pi Git Bash.", "Installiere Git für Windows, damit pi Git Bash nutzen kann."),
     "activity_harness_macos": ("Choose Start Codex, observed on macOS.", "Wähle Codex beobachtet starten unter macOS."),
     "activity_read_only": ("Observed sessions cannot be changed in read-only mode.",
                            "Im schreibgeschützten Modus können beobachtete Sitzungen nicht geändert werden."),
@@ -373,7 +375,7 @@ class OutsideSession:
 
     def __init__(self, sid: str, record: dict):
         hook = record["_hook"]
-        self.session = {"id": sid, "project": hook["cwd"], "harness": "claude", "harness_version": hook["version"],
+        self.session = {"id": sid, "project": hook["cwd"], "harness": hook["harness"], "harness_version": hook["version"],
                         "started": record["time"], "ended": None, "state": "ended", "observed": "none", "origin": "outside",
                         "coverage": dict.fromkeys(COVERAGE, "off"), "grants": [], "notes": [],
                         "log_hash": None, "end_reason": None}
@@ -384,12 +386,16 @@ class OutsideSession:
         if action == "session.end":
             self.session["ended"] = record["time"]
         call_id = hook["call_id"]
-        if not call_id or not hook["tool"] or action not in ("tool.call", "tool.result", "hook.posttoolusefailure"):
+        if not call_id or not hook["tool"] or action not in ("tool.call", "tool.result", "tool.refused", "hook.posttoolusefailure"):
             return
         row = self.tools.setdefault(call_id, {"seq": len(self.tools) + 1, "t": record["time"], "source": "tool",
-                                              "tool": hook["tool"], "call_id": call_id, "summary": "", "result": None})
+                                              "tool": hook["tool"], "call_id": call_id, "summary": hook["summary"], "result": None})
+        for field in ("tool_origin", "parent_call_id"):
+            if hook[field]:
+                row[field] = hook[field]
         if action != "tool.call":
-            row["result"] = "error" if hook["error"] or action == "hook.posttoolusefailure" else "ok"
+            row["result"] = ("refused" if action == "tool.refused" else
+                             "error" if hook["error"] or action == "hook.posttoolusefailure" else "ok")
 
     def view(self) -> dict:
         return {**self.session, "counts": SessionLog.counts(self.tools)}
@@ -522,7 +528,10 @@ class Sessions:
                 if isinstance(managed, str) and LAUNCHED_ID.fullmatch(managed):
                     sid = managed  # An explicitly unobserved launch has its own session header.
                 else:
-                    sid = "outside-" + hashlib.sha256(str(native or record["id"]).encode()).hexdigest()[:20]
+                    source = str(native or record["id"])
+                    if hook["harness"] == "pi":
+                        source = f"pi:{source}"
+                    sid = "outside-" + hashlib.sha256(source.encode()).hexdigest()[:20]
                 if sid not in sessions:
                     sessions[sid] = OutsideSession(sid, record)
                 sessions[sid].add(record)
@@ -655,17 +664,17 @@ class Sessions:
     def start(self, project, harness, connected, *, observe: bool = True) -> str:
         if not (platform.IS_LINUX or platform.IS_WINDOWS or platform.IS_MACOS):
             raise ActivityProblem("activity_linux", 501)
-        if harness not in ("claude", "codex"):
+        if harness not in ("claude", "codex", "pi"):
             raise ActivityProblem("activity_harness_choice", 400)
         if platform.IS_MACOS and harness == "codex" and not observe:
             raise ActivityProblem("activity_harness_macos", 501)
         from .activity_grants import connected_project
         selected = connected_project(project, connected)
         if platform.IS_WINDOWS:
-            if harness != "claude":
+            if harness == "codex":
                 raise ActivityProblem("activity_codex_linux", 501)
             from .activity_windows import start
-            return start(selected, observe=observe)
+            return start(selected, harness=harness, observe=observe)
         try:
             if observe:
                 from .box_setup import box_status

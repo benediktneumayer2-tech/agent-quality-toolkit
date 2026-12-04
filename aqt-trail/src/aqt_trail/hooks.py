@@ -1,10 +1,11 @@
-"""Record live tool hooks and refuse Codex calls that name AQT's files."""
+"""Record live tool hooks and refuse calls that name AQT's files."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 
 from aqt_evidence import new_id, platform
@@ -13,6 +14,8 @@ from .config import load_config
 from .importers import hook_session, to_records
 
 CODEX_HOOK = "aqt trail hook codex"
+PI_EXTENSION = Path(__file__).with_name("aqt-pi.js")
+PI_EXTENSION_MARKER = "// AQT's pi extension.\n"
 REFUSED = "refused: named AQT's files"
 PATCH_PATH_PREFIXES = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
 
@@ -86,9 +89,71 @@ def codex_refusal(payload: dict) -> str | None:
     return None
 
 
+def pi_agent_dir(cwd: Path, env=os.environ) -> Path:
+    return (cwd / Path(env.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser()).resolve()
+
+
+def pi_executable(path: str | None = None) -> str | None:
+    home = Path.home()
+    path = os.environ.get("PATH", os.defpath) if path is None else path
+    folders = [Path(folder.strip('"')) for folder in path.split(os.pathsep)]
+    folders.extend((home / ".local/bin", home / ".npm-global/bin", home / ".pi/agent/bin"))
+    if platform.IS_WINDOWS and (appdata := os.environ.get("APPDATA")):
+        folders.append(Path(appdata) / "npm")
+    return next((found for folder in folders if folder.is_absolute() and (found := shutil.which(str(folder / "pi")))), None)
+
+
+def pi_refusal(payload: dict) -> str | None:
+    tool, args = payload.get("tool_name"), payload.get("tool_input")
+    if tool not in ("read", "edit", "write", "bash") or not isinstance(args, dict):
+        return None
+    reads, edits = protected_paths(
+        quarantine=importlib.util.find_spec("aqt_quarantine") is not None, trail=True,
+        sensei=importlib.util.find_spec("aqt_sensei") is not None,
+    )
+    targets = reads if tool == "read" else [(path, True) for path in edits]
+    cwd = Path(payload.get("cwd") or "").resolve()
+    if tool == "bash":
+        command = args.get("command")
+        if not isinstance(command, str):
+            return None
+        text = os.path.normcase(command).replace("\\", "/")
+        for path, _ in [*reads, *targets]:
+            path = path.absolute()
+            names = [path.as_posix()]
+            if path.is_relative_to(Path.home()):
+                relative = path.relative_to(Path.home()).as_posix()
+                names.extend(f"{prefix}/{relative}" for prefix in ("~", "$HOME", "${HOME}", "%USERPROFILE%"))
+            if path.is_relative_to(cwd):
+                names.append(path.relative_to(cwd).as_posix())
+            if any(os.path.normcase(name).replace("\\", "/") in text for name in names):
+                return REFUSED
+        return None
+    path = args.get("path")
+    if not isinstance(path, str) or not path:
+        return None
+    # pi accepts an @ prefix and expands ~ before resolving against its cwd.
+    raw = Path(os.path.abspath(cwd / Path(path.removeprefix("@")).expanduser()))
+    paths = (raw, raw.resolve())
+    for path, tree in targets:
+        for target in (path.absolute(), path.resolve()):
+            if any(value == target or (tree and value.is_relative_to(target)) for value in paths):
+                return REFUSED
+    return None
+
+
+def pi_hook_output(payload: dict, refusal: str | None) -> str:
+    return "refuse" if refusal and payload["hook_event_name"] == "ToolPolicy" else ""
+
+
 def hook_records(payload: dict, raw: bytes, *, excerpt_chars: int, activity_session: str | None = None,
                  observed_session: str | None = None) -> tuple[list[dict], str | None]:
     refusal = codex_refusal(payload) if payload["harness"] == "codex" else None
+    if payload["harness"] == "pi":
+        if payload["hook_event_name"] == "ToolPolicy":
+            return [], pi_refusal(payload)
+        if payload["hook_event_name"] == "PostToolUse" and payload.get("refused") is True:
+            refusal = REFUSED
     session = hook_session(payload, raw, excerpt_chars=0 if refusal else excerpt_chars, refusal=refusal)
     records, _ = to_records(session)
     for record in records:

@@ -197,6 +197,7 @@ HOOK_ACTIONS = {"SessionStart": "session.start", "SessionEnd": "session.end", "U
                 "PreToolUse": "tool.call", "PostToolUse": "tool.result", "Stop": "stop",
                 "SubagentStop": "subagent.stop", "PreCompact": "compaction", "Notification": "notification"}
 CODEX_HOOK_EVENTS = ("SessionStart", "PreToolUse", "PostToolUse")
+PI_HOOK_EVENTS = ("SessionStart", "SessionEnd", "PreToolUse", "PostToolUse", "ToolPolicy")
 
 
 def hook_payload(raw: bytes | str, harness: str) -> dict:
@@ -206,6 +207,8 @@ def hook_payload(raw: bytes | str, harness: str) -> dict:
         raise ImportError_("invalid agent hook payload")
     if harness == "codex" and payload["hook_event_name"] not in CODEX_HOOK_EVENTS:
         raise ImportError_("unsupported Codex hook event")
+    if harness == "pi" and payload["hook_event_name"] not in PI_HOOK_EVENTS:
+        raise ImportError_("unsupported pi hook event")
     return {**payload, "harness": harness}
 
 
@@ -233,6 +236,13 @@ def hook_session(payload: dict, raw: bytes, *, excerpt_chars: int, refusal: str 
             tool["output_sha256"] = value_hash(response)
             if isinstance(response, dict) and isinstance(response.get("is_error"), bool):
                 tool["is_error"] = response["is_error"]
+        if harness == "pi":
+            if isinstance(payload.get("parent_tool_call_id"), str):
+                tool["parent_call_id"] = payload["parent_tool_call_id"][:200]
+            if payload.get("tool_origin") == "user":
+                tool["origin"] = "user"
+            if type(payload.get("duration_ms")) in (int, float):
+                tool["duration_ms"] = payload["duration_ms"]
         fields["tool"] = {key: value for key, value in tool.items() if value is not None}
     if "prompt" in payload:
         fields["prompt_sha256"] = value_hash(payload["prompt"])

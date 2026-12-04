@@ -2,6 +2,7 @@
 
 ## 0.5.0 — unreleased
 
+- Connect and `aqt project init` can enable AQT's global pi extension for a folder. Remove unregisters the folder and removes the extension when its last folder is removed.
 - On Linux, `aqt project init` adds Codex recording hooks to `.codex/hooks.json`. It backs up existing settings and `aqt project remove` removes AQT's entries.
 
 ## 0.4.0 — 2026-12-04

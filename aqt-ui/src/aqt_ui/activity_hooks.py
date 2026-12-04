@@ -67,9 +67,7 @@ def bind_commands(mounts, directory: Path) -> Path | None:
         bind(change_config, target)
         env.append(f"AQT_CHANGE_CONFIG={target}")
 
-    port = directory / "hook-port"
-    port.touch(mode=0o600)
-    bind(port, PORT_FILE)
+    port = bind_port(mounts, directory)
     shim = directory / "hook-command"
     write_shim(shim, python, cli, env)
     for name in (*NAMES, "aqt-trail", "aqt-quarantine", "aqt-change"):
@@ -78,6 +76,13 @@ def bind_commands(mounts, directory: Path) -> Path | None:
         # Existing project hooks can use an absolute launcher (including an
         # AppImage symlink). Cover the link target without modifying ~/.local/bin.
         bind(shim, stable.resolve())
+    return port
+
+
+def bind_port(mounts, directory: Path) -> Path:
+    port = directory / "hook-port"
+    port.touch(mode=0o600)
+    mounts.add(port.resolve(), PORT_FILE, "read", "aqt_parts")
     return port
 
 
@@ -103,11 +108,12 @@ def write_shim(shim: Path, python: list[str], cli: list[str], env=(), *, standal
 
 
 def hook_input(request: dict, session: str, harness: str = "claude-code") -> dict:
-    from aqt_trail.importers import HOOK_ACTIONS, hook_payload
+    from aqt_trail.importers import HOOK_ACTIONS, PI_HOOK_EVENTS, hook_payload
 
     event = hook_payload(request["input"], harness)
+    allowed = PI_HOOK_EVENTS if harness == "pi" else (*HOOK_ACTIONS, "PostToolUseFailure")
     if {"op", "record", "type", "action", "actor", "chain"} & event.keys() \
-            or event["hook_event_name"] not in (*HOOK_ACTIONS, "PostToolUseFailure"):
+            or event["hook_event_name"] not in allowed:
         raise ValueError("unexpected hook payload")
     if request["argv"][0] == "quarantine" and event["hook_event_name"] not in ("UserPromptSubmit", "PostToolUse"):
         raise ValueError("unknown quarantine hook")
@@ -126,7 +132,7 @@ def record_hook(event: dict, session: str) -> str | None:
 
 
 async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None, allow_peer=None) -> asyncio.Server:
-    from aqt_trail.hooks import codex_deny
+    from aqt_trail.hooks import codex_deny, pi_hook_output
 
     from .activity_events import stamp
 
@@ -139,15 +145,16 @@ async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None,
             if not isinstance(request, dict) or request.keys() != {"argv", "input"}:
                 raise ValueError("expected a hook request")
             argv = request["argv"]
-            if argv in (["trail", "hook", "claude-code"], ["trail", "hook", "codex"]):
-                if argv[2] == "codex":
+            if argv in (["trail", "hook", "claude-code"], ["trail", "hook", "codex"], ["trail", "hook", "pi"]):
+                if argv[2] in ("codex", "pi"):
                     result["exit"] = 1  # Exit 2 would deny the tool if the recorder fails.
                 event = hook_input(request, directory.name, argv[2])
                 received_at = stamp() if on_hook is not None else None
                 refusal = await asyncio.to_thread(record_hook, event, directory.name)
                 if on_hook is not None:
                     on_hook(event, received_at=received_at, refusal=refusal)
-                result = {"exit": 0, "stdout": codex_deny() if refusal else "", "stderr": ""}
+                stdout = pi_hook_output(event, refusal) if argv[2] == "pi" else codex_deny() if refusal else ""
+                result = {"exit": 0, "stdout": stdout, "stderr": ""}
                 return
             if argv == ["quarantine", "hook", "claude-code"]:
                 event = hook_input(request, directory.name)
