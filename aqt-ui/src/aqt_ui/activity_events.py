@@ -16,7 +16,7 @@ from pathlib import Path
 
 _SHELLS = {"bash", "dash", "sh", "zsh", "fish", "ash", "ksh"}
 _HOOK = re.compile(r"(?:^|[ /])aqt(?:(?:-toolkit)? (?:trail|quarantine|change)|-(?:trail|quarantine|change)) "
-                   r"(?:hook (?:claude-code|commit-msg)|check-commit|released)\b")
+                   r"(?:hook (?:claude-code|codex|commit-msg)|check-commit|released)\b")
 
 
 def shell_command(exe: str, argv: list[str]) -> str | None:
@@ -33,7 +33,10 @@ def _aqt_hook(exe: str, argv: list[str]) -> bool:
         return bool(_HOOK.search(" ".join([exe, *argv[1:]])))
     if "-m" in argv and "aqt_ui.activity_hooks" in argv:
         return True
-    return bool(_HOOK.search(shell_command(exe, argv) or " ".join(argv)))
+    if command := shell_command(exe, argv):
+        return bool(_HOOK.search(command))
+    # A launcher can carry hook definitions as arguments without being a hook.
+    return bool(argv and _HOOK.match(" ".join([Path(argv[0]).name, *argv[1:]])))
 
 
 GATE_NAME = "aqt-activity-gate"

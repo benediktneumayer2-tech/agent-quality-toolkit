@@ -223,7 +223,8 @@ def test_project_preview_writes_nothing_and_connect_applies_only_the_chosen_item
     status, preview = get(core, "/api/projects/preview", path=str(repo))
     assert status == 200 and preview["root"] == str(repo.resolve()) and preview["git"] is True
     items = {item["id"]: item for item in preview["items"]}
-    assert set(items) == {"claude.hooks", "claude.deny", "instructions", "change.settings", "ui.project", "git.hook"}
+    assert set(items) == {"claude.hooks", "claude.deny", "codex.hooks", "instructions", "change.settings",
+                          "ui.project", "git.hook"}
     assert items["claude.hooks"]["can_apply"] and "SessionStart: aqt trail hook claude-code" in items["claude.hooks"]["preview"]
     assert items["instructions"]["backup"] is True and "<!-- aqt:begin -->" in items["instructions"]["preview"]
     assert items["claude.hooks"]["file"] == ".claude/settings.json" and items["claude.hooks"]["backup"] is False
@@ -236,6 +237,7 @@ def test_project_preview_writes_nothing_and_connect_applies_only_the_chosen_item
     assert settings["hooks"] and not settings.get("permissions", {}).get("deny")      # deny rules left out
     assert "<!-- aqt:begin -->" in (repo / "CLAUDE.md").read_text()
     assert not (repo / ".aqt" / "change.toml").exists()
+    assert not (repo / project.CODEX_HOOKS).exists()
     assert any("backup:" in line for line in done["said"])                          # CLAUDE.md was backed up
     rows = {row["id"]: row for row in done["checks"]}
     assert rows["claude.hooks"]["result"] == "ok" and rows["claude.deny"]["result"] == "warn"
@@ -245,6 +247,48 @@ def test_project_preview_writes_nothing_and_connect_applies_only_the_chosen_item
     assert status == 200 and [p["root"] for p in listed["projects"]] == [str(repo.resolve())]
     assert core.config.projects and core.changes is not None                       # the core read ui.toml again
     assert listed["can_disconnect"] is True                                      # Projects › Disconnect
+
+
+@pytest.mark.skipif(not platform.IS_LINUX, reason="Codex recording starts on Linux")
+def test_connect_and_remove_codex_hooks(tmp_path, start_writer, monkeypatch):
+    init_state(load_config())
+    start_writer()
+    core = core_for()
+    assert post(core, "/api/setup/enrol", enrol_body())[1]["ok"]
+    repo = tmp_path / "project"
+    path = repo / project.CODEX_HOOKS
+    path.parent.mkdir(parents=True)
+    original = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": "echo user hook"}]}]}, "$schema": "example.schema.json"}
+    original_text = json.dumps(original)
+    path.write_text(original_text, encoding="utf-8")
+    launcher = tmp_path / "stable bin" / "aqt"
+    monkeypatch.setattr(project, "bundled_hook_launcher", lambda: launcher)
+    _, preview = get(core, "/api/projects/preview", path=str(repo))
+    item = next(item for item in preview["items"] if item["id"] == "codex.hooks")
+    assert item["backup"] and item["file"] == project.CODEX_HOOKS
+    assert "PreToolUse:" in item["preview"] and path.read_text() == original_text
+    selection = {"path": str(repo), "items": ["codex.hooks", "ui.project"]}
+    status, done = post(core, "/api/projects/connect", selection)
+    assert status == 200 and done["ok"] and "codex.hooks" in done["done"] and done["backups"] == 1
+    assert any(p.read_text() == original_text for p in project.backup_dir(repo).glob("hooks.json.*"))
+    merged = path.read_bytes()
+    hooks = json.loads(merged)["hooks"]
+    assert hooks["PreToolUse"][0] == original["hooks"]["PreToolUse"][0]
+    for event in ("SessionStart", "PreToolUse", "PostToolUse"):
+        handler = hooks[event][-1]["hooks"][0]
+        assert shlex.split(handler["command"]) == [str(launcher), "trail", "hook", "codex"]
+        assert "onFailure" not in handler
+
+    # A launcher change must not rewrite a definition the person may have trusted.
+    monkeypatch.setattr(project, "bundled_hook_launcher", lambda: launcher.with_name("aqt-toolkit"))
+    assert post(core, "/api/projects/connect", selection)[1]["backups"] == 0
+    assert path.read_bytes() == merged
+    status, removed = post(core, "/api/projects/remove",
+                           {"project": str(repo), "reason": "Finished", "passphrase": PASSPHRASE})
+    assert status == 200 and removed["ok"] and removed["unlisted"], removed
+    assert json.loads(path.read_bytes()) == original
+    assert any(p.read_bytes() == merged for p in project.backup_dir(repo).glob("hooks.json.*"))
 
 
 def test_guided_setup_resumes_each_step_with_no_service_manager(tmp_path):

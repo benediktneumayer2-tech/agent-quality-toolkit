@@ -369,7 +369,7 @@ Object.assign(WORDS, {
   keyUnlinked: "AQT saw it, but the agent reported no step for it.",
   noLane: "The agent reported no steps for this session. Only what AQT saw is shown.",
   noneRows: "Reported by the agent's hooks. AQT did not observe this session.",
-  toolOk: "done", toolError: "error", toolNone: "no result",
+  toolOk: "done", toolError: "error", toolNone: "no result", toolRefused: "refused and recorded",
   startedOutside: "Started outside AQT; known only from the agent's hook records.",
   toolFrom: "From the agent's hook records, not observed by AQT.",
   toolPending: "A step of the agent further down the log.",
@@ -640,10 +640,11 @@ export function laneRows(events, session) {
 export function toolWords(unit, session) {
   const tool = unit.tool || {};
   const result = tool.result === "ok" ? { word: W.toolOk, tone: "ok" } : tool.result === "error" ? { word: W.toolError, tone: "error" }
+    : tool.result === "refused" ? { word: W.toolRefused, tone: "error" }
     : { word: W.toolNone, tone: "none" };
   const none = observedLevel(session) === "none";
   let saw = null;
-  if (!none && !unit.count) {
+  if (!none && !unit.count && tool.result !== "refused") {
     const coverage = coverageOf(session);
     const kind = PROGRAM_TOOLS.has(tool.tool) ? "programs" : FILE_TOOLS.has(tool.tool) ? "files" : null;
     // macOS samples programs: a command with no program seen is expected there, not a finding (never the amber flag)

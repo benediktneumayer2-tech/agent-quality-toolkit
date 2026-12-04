@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+- On Linux, **Sessions** matches tool calls reported by AQT-started Codex to observed programs and file changes. Calls that name AQT's protected files are refused and recorded.
+
 ## 0.4.0 — 2026-12-04
 
 - **Sessions** brings live and past sessions together, with a session log check for past sessions. **Log** groups trail verification and export, held pages, approvals and signature checks. **More** holds Projects, Settings and Help. Bookmarks for `/activity` and `/records/…` lead to the corresponding new pages.

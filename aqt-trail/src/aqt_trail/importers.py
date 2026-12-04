@@ -192,19 +192,37 @@ def _tool_subject(use_id) -> dict | None:
     return subject("tool-call", str(use_id)) if use_id else None
 
 
-# -- Claude Code hooks ---------------------------------------------------------
+# -- Agent hooks ---------------------------------------------------------------
 HOOK_ACTIONS = {"SessionStart": "session.start", "SessionEnd": "session.end", "UserPromptSubmit": "prompt",
                 "PreToolUse": "tool.call", "PostToolUse": "tool.result", "Stop": "stop",
                 "SubagentStop": "subagent.stop", "PreCompact": "compaction", "Notification": "notification"}
+CODEX_HOOK_EVENTS = ("SessionStart", "PreToolUse", "PostToolUse")
+
+
+def hook_payload(raw: bytes | str, harness: str) -> dict:
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or not isinstance(payload.get("hook_event_name"), str) \
+            or not payload["hook_event_name"] or payload.get("harness", harness) != harness:
+        raise ImportError_("invalid agent hook payload")
+    if harness == "codex" and payload["hook_event_name"] not in CODEX_HOOK_EVENTS:
+        raise ImportError_("unsupported Codex hook event")
+    return {**payload, "harness": harness}
 
 
 def claude_hook(raw: bytes, *, excerpt_chars: int = 160) -> Session:
-    payload = json.loads(raw)
-    if not isinstance(payload, dict) or not payload.get("hook_event_name"):
-        raise ImportError_("not a Claude Code hook payload")
+    return hook_session(hook_payload(raw, "claude-code"), raw, excerpt_chars=excerpt_chars)
+
+
+def hook_session(payload: dict, raw: bytes, *, excerpt_chars: int, refusal: str | None = None) -> Session:
     name = payload["hook_event_name"]
-    session = Session("claude-code-hook", "claude-code", payload.get("session_id"))
+    harness = payload["harness"]
+    session = Session(f"{harness}-hook", harness, payload.get("session_id"))
     fields: dict = {"hook_event": name, "cwd": payload.get("cwd"), "permission_mode": payload.get("permission_mode")}
+    if harness == "codex":
+        if isinstance(payload.get("turn_id"), str):
+            fields["turn_id"] = payload["turn_id"][:200]
+        if isinstance(payload.get("model"), str):
+            session.model = payload["model"][:200]
     use_id = payload.get("tool_use_id")
     if "tool_name" in payload:
         tool = {"name": payload.get("tool_name"), "use_id": use_id,
@@ -223,8 +241,12 @@ def claude_hook(raw: bytes, *, excerpt_chars: int = 160) -> Session:
     for key, target in (("source", "session_source"), ("reason", "end_reason"), ("model", "model")):
         if isinstance(payload.get(key), str):
             fields[target] = payload[key][:200]
-    session.events.append(Event(HOOK_ACTIONS.get(name, "hook." + name.lower()), f"hook:{name}:{use_id or ''}",
-                                bytes_hash(raw), utc_now(), fields, _tool_subject(use_id)))
+    action = HOOK_ACTIONS.get(name, "hook." + name.lower())
+    if refusal:
+        action = "tool.refused"
+        fields["reason"] = refusal
+    session.events.append(Event(action, f"hook:{name}:{use_id or ''}", bytes_hash(raw), utc_now(), fields,
+                                _tool_subject(use_id)))
     return session
 
 

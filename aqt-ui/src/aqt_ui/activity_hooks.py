@@ -12,7 +12,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
-from aqt_evidence import new_id, open_sink, platform
+from aqt_evidence import open_sink, platform
 from aqt_evidence.sink import SinkError
 
 BOX_DIR = Path("/run/aqt-activity")
@@ -84,12 +84,17 @@ def bind_commands(mounts, directory: Path) -> Path | None:
 def write_shim(shim: Path, python: list[str], cli: list[str], env=(), *, standalone: bool = False) -> None:
     fallback = ('tool="$1"; shift; exec ' + shlex.join(python) + ' -m "aqt_${tool}.cli" "$@"\n'
                 if standalone else f'exec {shlex.join(["env", *env, *cli])} "$@"\n')
+    # Only the Codex hook installed by the box reports here. A trusted folder's
+    # copy of the hook may also run, so skip it to avoid recording twice.
     shim.write_text(
         '#!/bin/sh\ncase "${0##*/}" in\n'
         '  aqt-trail) set -- trail "$@" ;;\n'
         '  aqt-quarantine) set -- quarantine "$@" ;;\n'
         '  aqt-change) set -- change "$@" ;;\n'
         'esac\ncase "$*" in\n'
+        '  "trail hook codex") exit 0 ;;\n'
+        '  "trail hook codex --activity")\n'
+        f'    exec {shlex.join([*python, "-m", "aqt_ui.activity_hooks"])} trail hook codex ;;\n'
         '  "trail hook claude-code"|"quarantine hook claude-code"|quarantine\\ released\\ *)\n'
         f'    exec {shlex.join([*python, "-m", "aqt_ui.activity_hooks"])} "$@" ;;\n'
         'esac\n'
@@ -97,31 +102,32 @@ def write_shim(shim: Path, python: list[str], cli: list[str], env=(), *, standal
     shim.chmod(0o700)
 
 
-def hook_input(request: dict, session: str) -> dict:
-    from aqt_trail.importers import HOOK_ACTIONS
+def hook_input(request: dict, session: str, harness: str = "claude-code") -> dict:
+    from aqt_trail.importers import HOOK_ACTIONS, hook_payload
 
-    event = json.loads(request["input"])
-    if (not isinstance(event, dict) or {"op", "record", "type", "action", "actor", "chain"} & event.keys()
-            or event.get("hook_event_name") not in (*HOOK_ACTIONS, "PostToolUseFailure")):
-        raise ValueError("expected a Claude Code hook")
+    event = hook_payload(request["input"], harness)
+    if {"op", "record", "type", "action", "actor", "chain"} & event.keys() \
+            or event["hook_event_name"] not in (*HOOK_ACTIONS, "PostToolUseFailure"):
+        raise ValueError("unexpected hook payload")
     if request["argv"][0] == "quarantine" and event["hook_event_name"] not in ("UserPromptSubmit", "PostToolUse"):
         raise ValueError("unknown quarantine hook")
-    event["session_id"] = session
+    if harness == "claude-code":
+        event["session_id"] = session
     return event
 
 
-def record_hook(event: dict, session: str) -> None:
-    from aqt_trail.importers import claude_hook, to_records
+def record_hook(event: dict, session: str) -> str | None:
+    from aqt_trail.hooks import hook_records
 
-    imported = claude_hook(json.dumps(event).encode(), excerpt_chars=0)
-    records, _ = to_records(imported)
+    records, refusal = hook_records(event, json.dumps(event).encode(), excerpt_chars=0, observed_session=session)
     for record in records:
-        record["id"] = new_id()
-        record["data"]["reported_from"] = {"kind": "inside_session", "session": session}
         open_sink().append(record)
+    return refusal
 
 
 async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None, allow_peer=None) -> asyncio.Server:
+    from aqt_trail.hooks import codex_deny
+
     from .activity_events import stamp
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -133,13 +139,15 @@ async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None,
             if not isinstance(request, dict) or request.keys() != {"argv", "input"}:
                 raise ValueError("expected a hook request")
             argv = request["argv"]
-            if argv == ["trail", "hook", "claude-code"]:
-                event = hook_input(request, directory.name)
+            if argv in (["trail", "hook", "claude-code"], ["trail", "hook", "codex"]):
+                if argv[2] == "codex":
+                    result["exit"] = 1  # Exit 2 would deny the tool if the recorder fails.
+                event = hook_input(request, directory.name, argv[2])
                 received_at = stamp() if on_hook is not None else None
-                await asyncio.to_thread(record_hook, event, directory.name)
+                refusal = await asyncio.to_thread(record_hook, event, directory.name)
                 if on_hook is not None:
-                    on_hook(event, received_at=received_at)
-                result = {"exit": 0, "stdout": "", "stderr": ""}
+                    on_hook(event, received_at=received_at, refusal=refusal)
+                result = {"exit": 0, "stdout": codex_deny() if refusal else "", "stderr": ""}
                 return
             if argv == ["quarantine", "hook", "claude-code"]:
                 event = hook_input(request, directory.name)
@@ -182,8 +190,9 @@ async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None,
 
 
 def main() -> int:
+    argv = sys.argv[1:]
+    failure = 1 if argv == ["trail", "hook", "codex"] else 2
     try:
-        argv = sys.argv[1:]
         data = sys.stdin.buffer.read(MAX_REQUEST).decode("utf-8") if argv[1:2] == ["hook"] else ""
         request = json.dumps({"argv": argv, "input": data}, ensure_ascii=False).encode()
         if len(request) >= MAX_REQUEST:
@@ -194,10 +203,10 @@ def main() -> int:
                 result = json.loads(reply.readline(MAX_REQUEST))
         print(result["stdout"], end="")
         print(result["stderr"], end="", file=sys.stderr)
-        return result["exit"]
+        return 1 if failure == 1 and result["exit"] else result["exit"]
     except (OSError, ValueError, KeyError):
         print(UNAVAILABLE, file=sys.stderr)
-        return 2
+        return failure
 
 
 def connect_relay() -> socket.socket:

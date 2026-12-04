@@ -72,7 +72,10 @@ def user_backups(root):
 def test_fresh_repo_init_then_rerun_changes_nothing(repo):
     said = []
     assert init(repo, say=said.append) == 0
-    assert said[0] == "aqt project init: 5 step(s) to do"
+    assert said[0] == f"aqt project init: {6 if platform.IS_LINUX else 5} step(s) to do"
+    if platform.IS_LINUX:
+        hooks = json.loads((repo / project.CODEX_HOOKS).read_text())["hooks"]
+        assert hooks["PreToolUse"][0]["hooks"] == [{"type": "command", "command": "aqt trail hook codex"}]
     data = settings(repo)
     assert {"command": "aqt trail hook claude-code", "type": "command"} in data["hooks"]["SessionStart"][0]["hooks"]
     assert [group.get("matcher") for group in data["hooks"]["PostToolUse"]] == ["*", "WebFetch|WebSearch|mcp__.*"]
@@ -98,10 +101,12 @@ def test_fresh_repo_init_then_rerun_changes_nothing(repo):
     assert "aqt_change.cli hook commit-msg" in hook.read_text() and os.access(hook, os.X_OK)
     results = status(repo)
     assert {key: r.result for key, r in results.items()} == {
-        "project": "ok", "claude.hooks": "ok", "claude.deny": "ok", "instructions": "ok", "change.settings": "warn",
+        "project": "ok", "claude.hooks": "ok", "claude.deny": "ok", "codex.hooks": "ok" if platform.IS_LINUX else "skip",
+        "instructions": "ok", "change.settings": "warn",
         "ui.project": "ok", "git.hook": "ok", "committed": "warn"}
+    codex_file = f"{project.CODEX_HOOKS} " if platform.IS_LINUX else ""
     assert results["committed"].fix.endswith(
-        'git add .claude/settings.json CLAUDE.md .aqt/change.toml && git commit -m "AQT project setup"')
+        f'git add .claude/settings.json {codex_file}CLAUDE.md .aqt/change.toml && git commit -m "AQT project setup"')
     assert backups(repo) == []                                    # only new files: nothing to back up
 
     files = {**tree(repo), ui_toml(): ui_toml().read_bytes(), hook: hook.read_bytes()}
@@ -217,7 +222,8 @@ def test_local_writes_settings_local_json_and_asks_for_a_gitignore_rule(repo):
     assert len(settings(repo, "settings.local.json")["permissions"]["deny"]) == len(project.deny_rules())
     committed = status(repo)["committed"]
     assert committed.result == "warn" and committed.data["local_settings_unignored"] is True
-    assert "echo .claude/settings.local.json >> .gitignore && git add CLAUDE.md .aqt/change.toml .gitignore" in committed.fix
+    files = f"{project.CODEX_HOOKS} " if platform.IS_LINUX else ""
+    assert f"echo .claude/settings.local.json >> .gitignore && git add {files}CLAUDE.md .aqt/change.toml .gitignore" in committed.fix
     (repo / ".gitignore").write_text(".claude/settings.local.json\n")
     commit(repo, ".")
     assert status(repo)["committed"].result == "ok" and status(repo)["claude.hooks"].result == "ok"

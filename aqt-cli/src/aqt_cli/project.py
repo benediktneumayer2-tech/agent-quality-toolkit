@@ -2,7 +2,7 @@
 
 The same ``Check``/``Result``/``Context`` as the machine setup (``checks.py``), with the repository in
 ``ProjectContext``. The steps edit only by adding: missing Claude Code hooks and deny rules merged into
-``.claude/settings.json`` (``settings.local.json`` with ``--local``), the agent-instruction block between
+``.claude/settings.json`` (``settings.local.json`` with ``--local``), Codex hooks in ``.codex/hooks.json``, the agent-instruction block between
 ``<!-- aqt:begin -->`` and ``<!-- aqt:end -->`` in ``CLAUDE.md``/``AGENTS.md``, a new ``.aqt/change.toml``, this
 repository in aqt-ui's ``[changes] projects``, and the aqt-change commit-msg hook when there is none. Every file
 they change is backed up first, outside the repository (an untracked file in it would make aqt-change receipts
@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from aqt_evidence import Text, text_join
+from aqt_evidence import Text, platform, text_join
 
 from .checks import (FAIL, NAMES, OK, SKIP, WARN, Check, Context, Result, StepSkipped, _trail,
                      bundled_hook_launcher, command_name)
@@ -83,6 +83,7 @@ PERSON_MD = """## Decisions belong to a person
 """
 COMMIT_MESSAGE = "AQT project setup"
 LOCAL_SETTINGS = ".claude/settings.local.json"
+CODEX_HOOKS = ".codex/hooks.json"
 
 
 @dataclass
@@ -204,7 +205,7 @@ class SettingsError(Exception):
     """A settings file that cannot be read or has a structure this tool does not edit."""
 
 
-def _structure_problem(data) -> str | None:
+def _structure_problem(data, *, claude: bool) -> str | None:
     if not isinstance(data, dict):
         return "the top level is not an object"
     hooks = data.get("hooks", {})
@@ -217,6 +218,8 @@ def _structure_problem(data) -> str | None:
             handlers = group.get("hooks", []) if isinstance(group, dict) else None
             if not isinstance(handlers, list) or not all(isinstance(handler, dict) for handler in handlers):
                 return f'an entry of "hooks.{event}" is not an object with a "hooks" list'
+    if not claude:
+        return None
     permissions = data.get("permissions", {})
     if not isinstance(permissions, dict):
         return '"permissions" is not an object'
@@ -225,7 +228,7 @@ def _structure_problem(data) -> str | None:
     return None
 
 
-def read_settings(ctx: ProjectContext, path: Path) -> dict | None:
+def read_settings(ctx: ProjectContext, path: Path, *, claude: bool = True) -> dict | None:
     """The parsed settings file, None when it does not exist."""
     if not path.exists():
         return None
@@ -233,7 +236,7 @@ def read_settings(ctx: ProjectContext, path: Path) -> dict | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as error:
         raise SettingsError(f"{show(ctx, path)} is not valid JSON ({error})") from error
-    problem = _structure_problem(data)
+    problem = _structure_problem(data, claude=claude)
     if problem:
         raise SettingsError(f"{show(ctx, path)} has a structure aqt does not edit: {problem}")
     return data
@@ -313,6 +316,8 @@ def _has_hook(data: dict, event: str, matcher, command: str, *, migrate: bool) -
 
 
 def deny_rules() -> list[str]:
+    from aqt_trail.hooks import protected_paths
+
     rules = []
     launcher = bundled_hook_launcher()
     names = (*NAMES, shlex.quote(str(launcher))) if launcher else NAMES
@@ -323,28 +328,10 @@ def deny_rules() -> list[str]:
                 rules += [f"Bash({dist} {sub}:*)", *(f"Bash({name} {tool} {sub}:*)" for name in names)]
     if installed("aqt-ui"):
         rules += ["Bash(aqt-ui:*)", *(f"Bash({name} ui:*)" for name in names)]
-    from aqt_evidence import state_dir
-    edit = [state_dir(), config_dir()]
-    if installed("aqt-quarantine"):
-        from aqt_quarantine.config import load_config
-        try:
-            quarantine = load_config().state_dir
-        except Exception:  # noqa: BLE001 - a broken quarantine.toml: its doctor reports it; use the default
-            quarantine = state_dir() / "quarantine"
-        rules.append(f"Read({rule_path(quarantine)}/**)")
-        edit.append(quarantine)
-    if installed("aqt-trail"):
-        trail = _trail().state
-        rules.append(f"Read({rule_path(trail / 'keys')}/**)")      # the writer's unencrypted service key
-        edit.append(trail)
-    if installed("aqt-sensei"):
-        from aqt_sensei.config import Paths
-        rules.append(f"Read({rule_path(Paths.default().token_file)})")
-    kept: list[Path] = []
-    for folder in (Path(os.path.abspath(path)) for path in edit):
-        if not any(folder == other or other in folder.parents for other in kept):
-            kept.append(folder)
-            rules.append(f"Edit({rule_path(folder)}/**)")
+    reads, edits = protected_paths(quarantine=installed("aqt-quarantine"), trail=installed("aqt-trail"),
+                                    sensei=installed("aqt-sensei"))
+    rules.extend(f"Read({rule_path(path)}{'/**' if tree else ''})" for path, tree in reads)
+    rules.extend(f"Edit({rule_path(path)}/**)" for path in edits)
     return rules
 
 
@@ -434,6 +421,43 @@ def step_hooks(ctx: ProjectContext) -> None:
 
 def step_deny(ctx: ProjectContext) -> None:
     _merge_settings(ctx, hooks=False)
+
+
+def _codex_state(ctx: ProjectContext) -> tuple[dict, list[str], str]:
+    from aqt_trail.hooks import CODEX_HOOK
+    from aqt_trail.importers import CODEX_HOOK_EVENTS
+
+    path = ctx.root / CODEX_HOOKS
+    if not path.resolve().is_relative_to(ctx.root):
+        raise SettingsError(f"{show(ctx, path)} links outside the project folder")
+    data = read_settings(ctx, path, claude=False) or {}
+    missing = [event for event in CODEX_HOOK_EVENTS
+               if not any(h.get("type") == "command" and _command(h.get("command")) == CODEX_HOOK
+                          for h in _hook_handlers(data, event, None))]
+    return data, missing, stable_command(CODEX_HOOK, agent_command())
+
+
+def check_codex_hooks(ctx: ProjectContext) -> Result:
+    if not platform.IS_LINUX or not installed("aqt-trail"):
+        return Result(SKIP, "Codex step recording needs Linux and aqt-trail")
+    try:
+        _, missing, command = _codex_state(ctx)
+    except SettingsError as error:
+        return _settings_fail(error)
+    if not missing:
+        return Result(OK, "Codex step hooks are set")
+    return Result(FAIL, "Codex step hooks are missing", "aqt project init",
+                  data={"missing": [{"event": event, "command": command} for event in missing]})
+
+
+def step_codex_hooks(ctx: ProjectContext) -> None:
+    data, missing, command = _codex_state(ctx)
+    if missing:
+        for event in missing:
+            data.setdefault("hooks", {}).setdefault(event, []).append({
+                "hooks": [{"type": "command", "command": command}],
+            })
+        write_file(ctx, ctx.root / CODEX_HOOKS, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 # -- agent instructions ----------------------------------------------------------------------
@@ -828,6 +852,13 @@ def uninstall_project_edits(ctx: ProjectContext, *, change_only: bool = False) -
             changed = True
         if changed:
             edits.append((path, json.dumps(data, indent=2, ensure_ascii=False) + "\n"))
+    if not change_only:
+        from aqt_trail.hooks import CODEX_HOOK
+
+        path = ctx.root / CODEX_HOOKS
+        data = read_settings(ctx, path, claude=False)
+        if data and _without_hooks(data, {CODEX_HOOK}):
+            edits.append((path, json.dumps(data, indent=2, ensure_ascii=False) + "\n"))
     for path in instruction_files(ctx):
         if path.exists():
             text = path.read_text(encoding="utf-8")
@@ -882,7 +913,7 @@ def enable_change_checks(ctx: ProjectContext) -> None:
 def check_committed(ctx: ProjectContext) -> Result:
     if not ctx.git:
         return Result(SKIP, Text("cli.project.no_git", "not a git repository"))
-    names = [name for name in (".claude/settings.json", "CLAUDE.md", "AGENTS.md", ".aqt/change.toml")
+    names = [name for name in (".claude/settings.json", CODEX_HOOKS, "CLAUDE.md", "AGENTS.md", ".aqt/change.toml")
              if (ctx.root / name).exists()]
     pending = {}
     if names:
@@ -928,6 +959,7 @@ PROJECT_CHECKS: list[Check] = [
           lambda ctx: f"merge the missing Claude Code hooks and deny rules into {show(ctx, settings_target(ctx))}"),
     Check("claude.deny", check_deny, step_deny,
           lambda ctx: f"add the missing deny rules to {show(ctx, settings_target(ctx))}", part_of="claude.hooks"),
+    Check("codex.hooks", check_codex_hooks, step_codex_hooks, f"merge the missing Codex hooks into {CODEX_HOOKS}"),
     Check("instructions", check_instructions, step_instructions, _instructions_does),
     Check("change.settings", check_change, step_change, "write .aqt/change.toml (aqt-change project settings)"),
     Check("ui.project", check_ui, step_ui, _ui_does),
