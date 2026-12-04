@@ -1,6 +1,6 @@
 /* Instrument design tokens for the AQT companion: the type ramp, spacing, radii and motion, and the
-   four colourings Studio grey, Night shift, Lagoon and Cold steel. Set data-theme="<id>" on <html>
-   (no attribute: Studio grey). Inset content areas carry .au-screen and use the screen palette.
+   five colourings Mist, Studio grey, Night shift, Lagoon and Cold steel. Set data-theme="<id>" on <html>
+   (no attribute: Mist). Inset content areas carry .au-screen and use the screen palette.
    The values follow the Instrument design of the author's Agent Platform Next workbench. */
 
 :root {
@@ -175,8 +175,77 @@
 
 @keyframes au-spin { to { transform: rotate(1turn); } }
 
-/* Studio grey: warm-grey body, near-black screens, safety-orange signal (light) */
+/* Mist (the default): pale grey-green body, misty e-paper screens, slate signal (light). Status glyphs use the
+   deeper blue, green and red of the bright colourings, at least 3:1 on every body tone and on the selected row. */
 :root,
+[data-theme="mist"] {
+  color-scheme: light;
+  --bg: #dfe3e2;
+  --bg-header: #e4e8e7;
+  --bg-sidebar: #dfe3e2;
+  --surface-1: #e9eceb;
+  --surface-2: #f4f6f5;
+  --surface-3: #d3d8d7;
+  --selected: #ccd2d2;
+  --text-1: #22282c;
+  --text-2: #444b50;
+  --accent: #2f5467;
+  --accent-pale: #d2e0e6;
+  --on-accent: #f7f8f8;
+  --accent-hover: #41626f;
+  --signal: #4e7385;
+  --signal-edge: #34505e;
+  --info: #2f5157;
+  --warn: #594a2c;
+  --err: #713c38;
+  --violet: #4c4864;
+  --border: #c0c7c6;
+  --rule-strong: #788185;
+  --hilite: #eff2f1;
+  --attention-bg: #eedfdc;
+  --attention-border: #d3b2ad;
+  --attention-text: #773a34;
+  --key-latch: #e6eae9;
+  --key-skirt: #a6afaf;
+  --key-shadow: rgba(30, 40, 45, .14);
+  --led-off: #8f989b;
+  --grille: #9aa3a5;
+  --status-working: #2563eb;
+  --status-finished: #137a3a;
+  --status-blocked: #c81e1e;
+  --screen-bg: #f5f6f5;
+  --screen-raised: #fbfcfb;
+  --screen-sunk: #ebeeed;
+  --screen-rim: #a8b1b2;
+  --screen-line: #d9dedd;
+  --screen-line-strong: #868f92;
+  --screen-selected: #dce6ea;
+  --screen-text: #22282c;
+  --screen-muted: #4d555a;
+  --screen-accent: #2f5467;
+  --screen-on-accent: #f7f8f8;
+  --screen-info: #2f5157;
+  --screen-warn: #5e4c29;
+  --screen-violet: #4f4a6b;
+  --screen-err: #7a3a35;
+  --screen-attention-bg: #f0e3e1;
+  --screen-attention-border: #d4b5b1;
+  --screen-attention-text: #773a34;
+  --screen-code: #2a3034;
+  --screen-code-accent: #5a4f7a;
+  --led-working: #2f72b8;
+  --led-finished: #2e7d4a;
+  --led-blocked: #c0392f;
+  --terminal-cursor: #2f5467;
+  --terminal-selection: #2f546740;
+  --shadow-color: color-mix(in srgb, var(--text-1) 35%, transparent);
+  --scrim: color-mix(in srgb, var(--text-1) 32%, transparent);
+  --text-selection: color-mix(in srgb, var(--accent) 22%, transparent);
+  --wallpaper-image: none;
+  --wallpaper-blend: normal;
+}
+
+/* Studio grey: warm-grey body, near-black screens, safety-orange signal (light) */
 [data-theme="studio-grey"] {
   color-scheme: light;
   --bg: #d8d5ce;

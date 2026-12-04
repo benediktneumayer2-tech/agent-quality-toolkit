@@ -1699,7 +1699,7 @@ export const DE = {
   "This desktop has no tray: closing minimises AQT instead.": "Dieser Desktop hat keine Leiste: Schließen minimiert AQT stattdessen.",
   "Appearance and language": "Darstellung und Sprache",
   "Colouring": "Farbgebung",
-  "Auto follows your system: Studio grey by day, Night shift by night.": "Auto folgt deinem System: tagsüber Studio grey, nachts Night shift.",
+  "Auto follows your system: Mist by day, Night shift by night.": "Auto folgt deinem System: tagsüber Mist, nachts Night shift.",
   "Diagnostics": "Diagnose",
   "Folder not found": "Ordner nicht gefunden",
   "no change yet": "noch keine Änderung",

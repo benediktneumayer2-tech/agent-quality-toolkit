@@ -398,7 +398,7 @@ const MORE_PAGES = [
   ["/settings", "Settings", "adjustments-horizontal", "Change how AQT behaves on this computer."],
   ["/help", "Help", "help-circle", "What a word means; which keys work."],
 ];
-const THEME_NAMES = { auto: null, "studio-grey": "Studio grey", "night-shift": "Night shift", lagoon: "Lagoon", "cold-steel": "Cold steel" };
+const THEME_NAMES = { auto: null, mist: "Mist", "studio-grey": "Studio grey", "night-shift": "Night shift", lagoon: "Lagoon", "cold-steel": "Cold steel" };
 // The desktop app's window state (window_state): Slim or Wide, kept on top; null in a browser or when the
 // app does not offer it yet.
 const SHELL = { state: null };
@@ -4015,7 +4015,7 @@ function appearancePart() {
   const radios = segKeys(t("Language"), [["en", "English"], ["de", "Deutsch"]], LANG, (value) => setLang(value));
   return h("section", { class: "group", id: "appearance" }, h("h2", { class: "legend", text: t("Appearance and language") }), settingsPlate(t("Appearance and language"),
     settingRow({ label: t("Language"), effect: t("Labels change at once. Records and the tools' own messages keep the words they were written in."), more: radios }),
-    settingRow({ label: t("Colouring"), effect: t("Auto follows your system: Studio grey by day, Night shift by night."), more: themeKeys(() => route()) }),
+    settingRow({ label: t("Colouring"), effect: t("Auto follows your system: Mist by day, Night shift by night."), more: themeKeys(() => route()) }),
     settingRow({ label: t("Text size"), effect: t("Makes every text in this window larger. Kept in this window on this computer."),
       more: segKeys(t("Text size"), [["100", t("Normal")], ["150", "150 %"], ["200", "200 %"]], window.aqtText ? window.aqtText.get() : "100",
         (value) => { window.aqtText?.set(value); route(); }) })));
@@ -4026,7 +4026,7 @@ function themeKeys(after) {
   return h("div", { class: "theme-keys", role: "group", "aria-label": t("Appearance") }, Object.entries(THEME_NAMES).map(([id, name]) =>
     h("button", { class: "theme-key", type: "button", "aria-pressed": String(current === id), "data-theme-id": id,
       onclick: () => { window.aqtTheme?.set(id); after(id); } },
-    id === "auto" ? h("span", { class: "swatch auto" }, h("span", { "data-theme": "studio-grey" }), h("span", { "data-theme": "night-shift" }))
+    id === "auto" ? h("span", { class: "swatch auto" }, h("span", { "data-theme": "mist" }), h("span", { "data-theme": "night-shift" }))
       : h("span", { class: "swatch", "data-theme": id }, h("span", { class: "swatch-screen" }), h("span", { class: "swatch-signal" })),
     h("span", { class: "theme-name" }, h("span", { class: `led ${current === id ? "lit" : "off"}` }), name || t("Auto")))));
 }

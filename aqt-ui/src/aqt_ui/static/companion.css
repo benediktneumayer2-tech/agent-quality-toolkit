@@ -127,9 +127,11 @@ kbd { font: 500 var(--fs-mono)/1 var(--font-mono); padding: 2px 6px; border-radi
   background:
     radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--c) 55%, #fff) 0 17%, transparent 34%),
     color-mix(in srgb, var(--c) 88%, #fff);
-  box-shadow: 0 0 0 1px var(--screen-rim), 0 0 calc(var(--led-size) * .75) color-mix(in srgb, var(--c) 55%, transparent);
+  box-shadow: 0 0 0 1px var(--led-rim, var(--screen-rim)), 0 0 calc(var(--led-size) * .75) color-mix(in srgb, var(--c) 55%, transparent);
 }
-.led.off { background: color-mix(in srgb, var(--led-off) 96%, #fff); box-shadow: 0 0 0 1px var(--screen-rim); }
+/* Mist's screen rim is pale, so its lamps get a dark ring of their own: 3:1 on the light body, keys and screens */
+[data-theme="mist"] { --led-rim: #4d555a; }
+.led.off { background: color-mix(in srgb, var(--led-off) 96%, #fff); box-shadow: 0 0 0 1px var(--led-rim, var(--screen-rim)); }
 .led.blocked { --c: var(--led-blocked); }
 .led.finished { --c: var(--led-finished); }
 .led.working { --c: var(--led-working); animation: au-working-pulse var(--dur-pulse) var(--ease-in-out) infinite; }
@@ -139,7 +141,7 @@ kbd { font: 500 var(--fs-mono)/1 var(--font-mono); padding: 2px 6px; border-radi
 .state.blocked .led { --c: var(--led-blocked); }
 .state.working .led { --c: var(--led-working); animation: au-working-pulse var(--dur-pulse) var(--ease-in-out) infinite; }
 .state.finished .led { --c: var(--led-finished); }
-.state.later .led { background: color-mix(in srgb, var(--led-off) 96%, #fff); box-shadow: 0 0 0 1px var(--screen-rim); }
+.state.later .led { background: color-mix(in srgb, var(--led-off) 96%, #fff); box-shadow: 0 0 0 1px var(--led-rim, var(--screen-rim)); }
 .state.blocked .ic { color: var(--status-blocked); }
 .state.working .ic { color: var(--status-working); }
 .state.finished .ic { color: var(--status-finished); }
@@ -531,6 +533,7 @@ dialog.sign-pad::backdrop { background: var(--scrim); }
 :root[data-text] .readings dd + dt, :root[data-text] .act-grants dd + dt, :root[data-text] dl.kv dd + dt, :root[data-text] dl.manifest dd + dt { margin-top: 8px; }
 .sentence { overflow-wrap: anywhere; }
 :root[data-text] .latch { height: auto; min-height: 30px; padding-block: 4px; white-space: normal; text-align: left; }
+:root[data-text] .theme-name { white-space: normal; }        /* six colourings in three columns */
 
 /* ---- WCAG 1.4.11 and 2.5.8 ------------------------------------------------------------------------------------ */
 /* Night shift: key and field edges a step lighter, so they stand out 3:1 from the body, the header and cards.

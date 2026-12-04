@@ -11,6 +11,8 @@
 
 /* LEDs of the view: amber for "sampled" and "not exit 0", steady blue for "modified" */
 .led.warn { --c: var(--screen-warn); }
+/* Mist's screen amber is dark ink for its light screens; its amber lamp is brighter and still 3:1 on the body */
+[data-theme="mist"] .led.warn { --c: #9a5f00; }
 .led.info { --c: var(--led-working); }
 
 /* ---- the state of the session, and Stop ---------------------------------------------------------------- */
