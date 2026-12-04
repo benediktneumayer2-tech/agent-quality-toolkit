@@ -9,6 +9,7 @@
 - For app integrations, `GET /api/session` reports `features.quality_module`. The stdio `queue` event's `count` is the number of cases in lane `now`, while `items` holds the full queue.
 - New app and tray icons: the Kerbholz mark, a rounded square split into a dark half and AQT's orange half, is the app icon on every platform, the page's favicon and the mark in its header; the seven tray states keep their meanings in the same style.
 - New default colouring **Mist**: a pale grey-green body, light e-paper screens and a slate signal. *Auto* now shows Mist in light mode and Night shift in dark mode. Studio grey, Night shift, Lagoon and Cold steel stay available in Settings, and a colouring you picked yourself stays as it was.
+- On a Mac, Claude Code now starts in an observed session. Before, it stopped at once with "EPERM … mkdir '/tmp/claude-501'", because the box let it write only its own temp folder.
 
 ## 0.3.1 — 2026-12-01
 
