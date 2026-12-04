@@ -210,9 +210,9 @@
   --key-shadow: rgba(30, 40, 45, .14);
   --led-off: #8f989b;
   --grille: #9aa3a5;
-  --status-working: #2563eb;
-  --status-finished: #137a3a;
-  --status-blocked: #c81e1e;
+  --status-working: #2b5a86;
+  --status-finished: #2e5e3e;
+  --status-blocked: #94322b;
   --screen-bg: #f5f6f5;
   --screen-raised: #fbfcfb;
   --screen-sunk: #ebeeed;
