@@ -25,7 +25,7 @@ class ToolCall:
     start: str | None
     end: str | None = None
     command: str | None = None
-    path: str | None = None
+    paths: tuple[str, ...] = ()
 
 
 class ToolReports:
@@ -34,7 +34,8 @@ class ToolReports:
         self.calls: dict[str, ToolCall] = {}
         self.sealed = False
 
-    def hook(self, event: dict, *, received_at: str | None = None) -> None:
+    def hook(self, event: dict, *, received_at: str | None = None, refusal: str | None = None) -> None:
+        from aqt_trail.hooks import patch_paths
         from aqt_trail.importers import excerpt
 
         if self.sealed:
@@ -47,40 +48,47 @@ class ToolReports:
         start = name == "PreToolUse"
         response = event.get("tool_response")
         error = name == "PostToolUseFailure" or isinstance(response, dict) and response.get("is_error") is True
-        result = None if start else "error" if error else "ok"
+        result = "refused" if refusal else None if start else "error" if error else "ok"
         args = event.get("tool_input")
         if not isinstance(args, dict):
             args = {}
         now = received_at or stamp()
         kind = tool.casefold()
         command = _text(args.get("command"), 16_384) if kind == "bash" else None
+        cwd = _text(event.get("cwd"), 4096)
         path = None
+        write_paths = ()
         if kind in FILE_TOOLS:
             file = _text(args.get("file_path") or args.get("notebook_path"), 4096)
             if file:
-                cwd = _text(event.get("cwd"), 4096)
                 path = os.path.normpath(os.path.join(cwd, file))
+                if kind in WRITE_TOOLS:
+                    write_paths = (path,)
+        elif kind == "apply_patch" and event.get("harness") == "codex":
+            write_paths = tuple(str(path) for path in patch_paths(args, cwd))
+            path = next(iter(write_paths), None)
         # A report need not repeat edit text, file content, or the tool result.
         description = excerpt(_text(args.get("description"), 200), 160)
         summary = description or (Path(path).name if path else excerpt(command, 160)) or ""
         fields = {"tool": tool}
         if path:
             fields["path"] = path
-        if not start:
+        if not start or refusal:
             fields.update(ended=now, result=result)
-        write_path = path if kind in WRITE_TOOLS else None
+        if refusal:
+            command, write_paths = None, ()
         call = self.calls.get(call_id)
         if call is None:
             fields.setdefault("result", None)
             seq = self.log.emit("tool", t=now, call_id=call_id, summary=summary, **fields)
-            call = self.calls[call_id] = ToolCall(seq, now if start else None, command=command, path=write_path)
+            call = self.calls[call_id] = ToolCall(seq, now if start else None, command=command, paths=write_paths)
         else:
             if summary:
                 fields["summary"] = summary
             self.log.update(call.seq, **fields)
             call.command = command or call.command
-            call.path = write_path or call.path
-        if not start:
+            call.paths = write_paths or call.paths
+        if not start or refusal:
             call.end = now
 
     def link(self) -> None:
@@ -104,12 +112,13 @@ class ToolReports:
                 if match:
                     claimed.add(match["seq"])
                     matches[match["seq"]] = call_id
-            elif call.path:
-                row = next((row for row in reversed(files)
-                            if os.path.normpath(os.path.join(row["root"], row["path"])) == call.path
-                            and (call.start is None or row["t"] >= call.start)), None)
-                if row:
-                    linked[row["seq"]] = call_id
+            elif call.paths:
+                for path in call.paths:
+                    row = next((row for row in reversed(files)
+                                if os.path.normpath(os.path.join(row["root"], row["path"])) == path
+                                and (call.start is None or row["t"] >= call.start)), None)
+                    if row:
+                        linked[row["seq"]] = call_id
 
         # The matched shell is the origin. Exec replacements and descendants
         # reached while it was active share the same link.
@@ -130,7 +139,7 @@ class ToolReports:
                 self.log.update(seq, tool_call=None)
         observed = set(linked.values())
         for call_id, call in self.calls.items():
-            unmatched = bool(call.end and (call.command or call.path) and call_id not in observed)
+            unmatched = bool(call.end and (call.command or call.paths) and call_id not in observed)
             if bool(rows[call.seq].get("unmatched")) != unmatched:
                 self.log.update(call.seq, unmatched=unmatched)
 

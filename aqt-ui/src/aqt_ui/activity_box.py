@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from contextlib import suppress
 from types import SimpleNamespace
 import uuid
@@ -109,6 +110,24 @@ def _harness_version(real: Path, command: list[str], bwrap: str, args: list[str]
     return None
 
 
+def _codex_start_args(state: Path, *, with_hooks: bool) -> list[str]:
+    from aqt_trail.importers import CODEX_HOOK_EVENTS
+
+    args = ["--no-daemon", "-s", "danger-full-access", "--dangerously-bypass-hook-trust"]
+    try:
+        config = tomllib.loads((state / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        config = {}
+    if "web_search" not in config:
+        args += ["-c", 'web_search="cached"']
+    if with_hooks:
+        # A project can be untrusted even when hook trust is bypassed.
+        hook = json.dumps(f"{HOOK_BIN / 'aqt'} trail hook codex --activity")
+        for event in CODEX_HOOK_EVENTS:
+            args += ["-c", f"hooks.{event}=[{{hooks=[{{type=\"command\", command={hook}}}]}}]"]
+    return args
+
+
 def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...], *, bwrap: str, cwd: Path | None = None):
     """Use a single mount description for bwrap, the session header and file observation."""
     home = Path.home().resolve()
@@ -170,6 +189,7 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
         cache = platform.ensure_private_dir(cache_root / name)
         mounts.add(cache.resolve(), home / location, "write", "aqt_cache")
 
+    hook_port = bind_commands(mounts, log.directory)
     command = [str(real)]
     if harness == "claude":
         installation = home / ".local/share/claude"
@@ -192,7 +212,7 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
         command += ["--strict-mcp-config", "--settings", '{"sandbox":{"enabled":false}}']
     else:
         readonly = ("config.toml", "hooks.json", "packages")
-        command += ["--no-daemon", "-s", "danger-full-access"]
+        command += _codex_start_args(secret_state, with_hooks=hook_port is not None)
     for name in readonly:
         path = secret_state / name
         if path.exists() and path.resolve().is_relative_to(source):
@@ -244,7 +264,6 @@ def prepare(log: SessionLog, project: Path, harness: str, extra: tuple[str, ...]
                GIT_CONFIG_KEY_1="http.extraHeader", GIT_CONFIG_VALUE_1="",
                GIT_CONFIG_KEY_2="commit.gpgSign", GIT_CONFIG_VALUE_2="false",
                GIT_SSH_COMMAND="ssh -F /dev/null -oBatchMode=yes -oIdentityAgent=none -oIdentitiesOnly=yes -oConnectTimeout=5")
-    hook_port = bind_commands(mounts, log.directory) if harness == "claude" else None
     if harness == "codex":
         env["CODEX_HOME"] = str(secret_state)
     env["PATH"] = (f"{HOOK_BIN}:" if hook_port else "") + _paths(mounts)

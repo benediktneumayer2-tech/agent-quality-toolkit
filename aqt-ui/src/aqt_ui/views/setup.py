@@ -32,7 +32,7 @@ from . import Stale, UsageProblem, coded_fields, message, require
 # The machine steps the page may apply (aqt setup's steps without the personal one, enrolling a signer).
 MACHINE_STEPS = ("command", "trail.init", "service", "writer", "spool", "signoff.config", "trail.config")
 # The project items the preview lists and Connect may apply, in the order aqt project init applies them.
-PROJECT_ITEMS = ("claude.hooks", "claude.deny", "instructions", "change.settings", "ui.project", "git.hook")
+PROJECT_ITEMS = ("claude.hooks", "claude.deny", "codex.hooks", "instructions", "change.settings", "ui.project", "git.hook")
 GERMAN = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"}
 WIZARD_STEPS = ("cover", "recorder", "you", "project", "try", "tray")
 WIZARD_LOCK = Lock()
@@ -287,10 +287,11 @@ def _shown(project, ctx, path: Path) -> str:
 def _preview_text(project, ctx, check_id: str, result) -> tuple[str | None, str]:
     """(the file it writes, what goes into it) for one project item."""
     data = result.data or {}
-    if check_id == "claude.hooks":
+    if check_id in ("claude.hooks", "codex.hooks"):
         lines = [f"{hook['event']}{' ' + hook['matcher'] if hook.get('matcher') not in (None, '', '*') else ''}: "
                  f"{hook['command']}" for hook in data.get("missing", [])]
-        return _shown(project, ctx, project.settings_target(ctx)), "\n".join(lines)
+        path = project.settings_target(ctx) if check_id == "claude.hooks" else ctx.root / project.CODEX_HOOKS
+        return _shown(project, ctx, path), "\n".join(lines)
     if check_id == "claude.deny":
         return _shown(project, ctx, project.settings_target(ctx)), "\n".join(data.get("missing", []))
     if check_id == "instructions":
@@ -312,6 +313,8 @@ def _preview_text(project, ctx, check_id: str, result) -> tuple[str | None, str]
 def _exists(project, ctx, check_id: str) -> bool:
     if check_id in ("claude.hooks", "claude.deny"):
         return project.settings_target(ctx).exists()
+    if check_id == "codex.hooks":
+        return (ctx.root / project.CODEX_HOOKS).exists()
     if check_id == "instructions":
         return any(path.exists() for path in project.instruction_files(ctx))
     if check_id == "ui.project":

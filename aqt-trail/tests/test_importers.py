@@ -77,6 +77,64 @@ def test_hook_payload(fixtures):
     assert record["subject"] == {"kind": "tool-call", "ref": "toolu_9"}
 
 
+def test_codex_hook_capture_reaches_the_signed_trail(fixtures, server, config, monkeypatch, capsys):
+    import io
+    import sys
+    from types import SimpleNamespace
+
+    from aqt_trail.cli import main
+    from aqt_trail.importers import value_hash
+
+    payloads = (fixtures / "codex-0.174.0-hooks.jsonl").read_bytes().splitlines()
+    for raw in payloads:
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw)))
+        assert main(["hook", "codex"]) == 0
+    assert capsys.readouterr().out == ""
+    records = [r for r in read_records(config.trail_path) if r["type"] == "trail.import"]
+    assert [r["action"] for r in records] == ["session.start", "tool.call", "tool.result", "tool.call", "tool.result"]
+    for raw, record in zip(payloads, records, strict=True):
+        payload = json.loads(raw)
+        assert record["sig"]
+        assert record["actor"]["agent"]["harness"] == "codex"
+        assert record["actor"]["agent"]["model"] == payload["model"]
+        assert record["data"]["source"]["format"] == "codex-hook"
+        assert record["data"]["source"]["session"] == payload["session_id"]
+        if "tool_name" in payload:
+            assert record["data"]["turn_id"] == payload["turn_id"]
+            assert record["data"]["tool"]["name"] == payload["tool_name"]
+            assert record["subject"] == {"kind": "tool-call", "ref": payload["tool_use_id"]}
+        if "tool_response" in payload:
+            assert record["data"]["tool"]["output_sha256"] == value_hash(payload["tool_response"])
+
+
+def test_codex_hook_refuses_named_paths(fixtures, env, monkeypatch):
+    from aqt_trail.hooks import REFUSED, codex_deny, hook_records
+
+    rows = (fixtures / "codex-0.174.0-hooks.jsonl").read_bytes().splitlines()
+    shell = importers.hook_payload(rows[1], "codex")
+    patch = importers.hook_payload(rows[3], "codex")
+    state = env / "writer"
+    monkeypatch.setenv("AQT_TRAIL_STATE", str(state))
+    key = state / "keys" / "service.key"
+    shell["tool_input"] = {"command": f"cat '{key}'"}
+    patch["cwd"] = str(state.parent)
+    patch["tool_input"] = {"command": f"*** Begin Patch\n*** Update File: note.txt\n"
+                                      f"*** Move to: {key.relative_to(state.parent)}\n*** End Patch"}
+    for payload in (shell, patch):
+        [record], refusal = hook_records(payload, json.dumps(payload).encode(), excerpt_chars=160)
+        assert refusal == REFUSED
+        assert record["action"] == "tool.refused" and record["data"]["reason"] == REFUSED
+        assert "input_excerpt" not in record["data"]["tool"]
+    approval = json.loads(codex_deny())["hookSpecificOutput"]
+    assert approval["hookEventName"] == "PreToolUse" and approval["permissionDecision"] == "deny"
+    assert "refused and recorded" in approval["permissionDecisionReason"]
+
+    outside = env / "writer-example" / "keys" / "service.key"
+    patch["tool_input"] = {"command": f"*** Begin Patch\n*** Add File: {outside}\n+example {key}\n*** End Patch"}
+    [record], refusal = hook_records(patch, json.dumps(patch).encode(), excerpt_chars=0)
+    assert refusal is None and record["action"] == "tool.call"
+
+
 def test_excerpts_can_be_disabled(local_fixture):
     records, _ = importers.to_records(importers.claude_session(local_fixture("claude-session.jsonl"), excerpt_chars=0))
     assert not any("excerpt" in json.dumps(r["data"]) for r in records)

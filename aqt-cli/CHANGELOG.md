@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+- On Linux, `aqt project init` adds Codex recording hooks to `.codex/hooks.json`. It backs up existing settings and `aqt project remove` removes AQT's entries.
+
 ## 0.4.0 — 2026-12-04
 
 ### New

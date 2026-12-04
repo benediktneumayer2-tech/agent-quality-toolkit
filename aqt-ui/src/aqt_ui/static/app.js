@@ -4119,10 +4119,12 @@ function glossaryTerms() {
 // /projects lists the connected folders with their light and opens Connect; /projects/<n> (the position in ui.toml)
 // shows what the agents get there, the project's changes, its observed sessions and Disconnect.
 const PROJECT_WORDS = { project: "Git repository", "claude.hooks": "Agent hooks", "claude.deny": "Blocked decision commands",
+  "codex.hooks": "Codex hooks",
   instructions: "Agent instructions", "change.settings": "Change checks", "ui.project": "Listed in AQT",
   "git.hook": "Commit message check (optional)", committed: "Committed to git" };
 const PROJECT_DOES = {
   "claude.hooks": "Claude Code reports each step to the log. Web pages it fetches are checked first.",
+  "codex.hooks": "Record Codex tool calls and file edits on Linux.",
   "claude.deny": "The agent may not sign decisions or change AQT's own files.",
   instructions: "A short note tells the agent how to work with AQT.",
   "change.settings": "A plan needs your signed approval before the work, and the finished change your signed release. Checks count only when the log confirms them.",
@@ -4341,6 +4343,7 @@ function disconnectPart(project, can) {
 // Plain words first: the files, the backup folder and the command sit under "Show what is added" and Details.
 // setup: the first run's keys; onConnected(done) then takes over instead of the result page.
 const PROJECT_PURPOSE = { "claude.hooks": ["Recording", "hooks"], "claude.deny": ["Protect your keys", "deny rules"],
+  "codex.hooks": ["Codex recording", "hooks"],
   instructions: ["Rules for the agent", "instructions"], "change.settings": ["Change checks", "plan approval, release signing"],
   "git.hook": ["Commit check", "Git hook"], "ui.project": ["Listed in AQT", null] };
 function connectFlow(box, { path, onDone, onLater, laterLabel, setup, onConnected }) {
