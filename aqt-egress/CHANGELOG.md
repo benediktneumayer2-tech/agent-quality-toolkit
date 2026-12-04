@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 — 2026-12-02
+## 0.4.0 — 2026-12-04
 
 - The Linux box refuses `io_uring` and terminal input injection through `TIOCSTI` and `TIOCLINUX`. The observed-session recorder traces file opens on Linux.
 - The recorder and sandbox support the Companion's macOS Seatbelt sessions and the recorder supports Windows Job Object sessions.
