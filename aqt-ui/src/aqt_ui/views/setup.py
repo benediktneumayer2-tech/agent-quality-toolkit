@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import unicodedata
@@ -157,7 +156,7 @@ def command_info() -> dict:
     launcher = checks.bundled_hook_launcher()
     own = os.path.abspath(sys.argv[0]) if sys.argv and os.path.basename(sys.argv[0]).split(".")[0] in (
         "aqt", "aqt-toolkit") else None
-    return {"on_path": shutil.which("aqt"), "this": str(launcher) if launcher else own}
+    return {"on_path": checks.which("aqt"), "this": str(launcher) if launcher else own}
 
 
 def status() -> dict:

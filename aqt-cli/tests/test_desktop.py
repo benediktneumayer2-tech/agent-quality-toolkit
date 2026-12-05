@@ -141,3 +141,20 @@ def test_frozen_appimage_uses_its_launcher_outside_path(tmp_path, monkeypatch):
 
 def test_the_command_check_is_in_aqt_status():
     assert "command" in [check.id for check in checks.CHECKS]
+
+
+def test_macos_app_finds_the_aqt_command_its_login_shells_find(tmp_path, monkeypatch):
+    """The app started from the Finder has PATH=/usr/bin:/bin:/usr/sbin:/sbin; agents' shells also get
+    /etc/paths(.d), where /usr/local/bin/aqt is."""
+    from aqt_cli import __version__
+    linked = fake_aqt(tmp_path / "usr-local-bin", version=f"agent-quality-toolkit {__version__} (commands aqt)")
+    (tmp_path / "paths.d").mkdir()
+    (tmp_path / "paths").write_text(f"{linked.parent}\n")
+    monkeypatch.setattr(checks, "MACOS_PATHS", (tmp_path / "paths", tmp_path / "paths.d"))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(checks.platform, "IS_MACOS", False)
+    assert check_command(Context()).result == "warn"                  # elsewhere PATH alone counts
+    monkeypatch.setattr(checks.platform, "IS_MACOS", True)
+    result = check_command(Context())
+    assert result.result != "warn" and same_file(result.data["path"], linked)
+    assert checks.command_name() == "aqt"
