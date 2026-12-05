@@ -7,7 +7,7 @@ import { initMachines, machineLine, machineName, machinesPart, onMachine, pageLo
   setupPicker, unknownBox, unknownText } from "./machines.js";
 import { MESSAGES } from "./messages.js";
 import { deskState, laneOf } from "./state.js";
-import { HARNESSES, SESSION_ID, WORDS as AW, baseName, burstOutcome, burstWords, commandText, connectionOutcome, contentStored, countedSummary,
+import { HARNESSES, SESSION_ID, START_KEYS, WORDS as AW, baseName, burstOutcome, burstWords, commandText, connectionOutcome, contentStored, countedSummary,
   defaultGrants, depths, diffLines, durationWords, exitUnknown, fileOutcome, foldRows, grantLines, grantNotes, grantRefusalWords, groupOutcome,
   harnessName, harnessesOn, isBackground, isDirect, laneRows, mergeEvents, observedLevel, observedWords, observesEveryStart, pinnedFiles, pinnedReads,
   placeOf, platformOf, programOf, programOutcome, readPlaceWords, readsByProgram, readsKnown, readsRecorded, readsWords, runsLaterWhy, secretName,
@@ -4119,10 +4119,13 @@ function glossaryTerms() {
 // /projects lists the connected folders with their light and opens Connect; /projects/<n> (the position in ui.toml)
 // shows what the agents get there, the project's changes, its observed sessions and Disconnect.
 const PROJECT_WORDS = { project: "Git repository", "claude.hooks": "Agent hooks", "claude.deny": "Blocked decision commands",
+  "codex.hooks": "Codex hooks", "pi.extension": "pi extension",
   instructions: "Agent instructions", "change.settings": "Change checks", "ui.project": "Listed in AQT",
   "git.hook": "Commit message check (optional)", committed: "Committed to git" };
 const PROJECT_DOES = {
   "claude.hooks": "Claude Code reports each step to the log. Web pages it fetches are checked first.",
+  "codex.hooks": "Codex reports shell commands, file edits, MCP and other local tools after you trust AQT's hooks.",
+  "pi.extension": "Record tool steps from pi in this folder, however you start pi.",
   "claude.deny": "The agent may not sign decisions or change AQT's own files.",
   instructions: "A short note tells the agent how to work with AQT.",
   "change.settings": "A plan needs your signed approval before the work, and the finished change your signed release. Checks count only when the log confirms them.",
@@ -4164,6 +4167,16 @@ function changesWords(plans) {
   const waiting = plans.filter((p) => p.decision === "MANUAL_VERIFY_REQUIRED" || (p.approval && p.approval.state === "unsigned") || (p.decision === "GO" && p.finish)).length;
   return [tn(plans.length, "1 change", "{n} changes"), waiting ? tn(waiting, "1 waits for you", "{n} wait for you") : null].filter(Boolean).join(" · ");
 }
+function codexReportingWords(report) {
+  if (report?.state === "waiting") return t("Codex has not reported yet. Open Codex in this folder and trust AQT's hooks with /hooks.");
+  if (report?.state === "reported") return t("Codex has reported here.");
+  return t("No Codex reporting hooks.");
+}
+function codexMissedWords(report) {
+  if (!report?.unreported_at) return null;
+  const date = new Date(report.unreported_at).toLocaleDateString(LANG === "de" ? "de-DE" : "en-GB", { dateStyle: "medium" });
+  return t("Codex ran here without reporting on {date} (from its session file).", { date });
+}
 async function renderProjects(main) {
   const [data, changes] = await Promise.all([api("/api/projects"), api("/api/changes").catch(() => null)]);
   S.projects = data.projects.filter((x) => !x.missing);     // the Overview counts the connected folders
@@ -4182,8 +4195,12 @@ async function renderProjects(main) {
     put(col, pageGroup(t("Connected folders"), rowsPlate(t("Connected folders"), data.projects.map((p) => {
       const state = projectState(p);
       const { plans } = plansOf(changes, p.index, p.root);
+      const summary = [state.words, p.missing || !changeChecksOn(p) ? null : changesWords(plans)].filter(Boolean).join(" · ");
+      const missed = codexMissedWords(p.codex_reporting);
       return navRow({ mark: stateMark(PROJECT_MARK[state.tone]), title: baseName(p.root), id: `project:${p.index}`,
-        sub: [state.words, p.missing || !changeChecksOn(p) ? null : changesWords(plans)].filter(Boolean).join(" · "), onOpen: () => { S.lastRow = `project:${p.index}`; go(`/projects/${p.index}`); } });
+        sub: [summary, p.codex_reporting && !p.missing ? [h("br"), codexReportingWords(p.codex_reporting)] : null,
+          missed ? [h("br"), missed] : null],
+        onOpen: () => { S.lastRow = `project:${p.index}`; go(`/projects/${p.index}`); } });
     }))));
   }
   put(col, pageDetails(detailText(t("The list of connected folders: {file}", { file: data.config })),
@@ -4219,19 +4236,23 @@ async function renderProject(main) {
     again.scrollIntoView({ block: "nearest" });
   }) : null;
   const noGit = items.find((c) => c.id === "project" && (c.result === "warn" || c.result === "fail"));
+  const codex = project.codex_reporting;
+  const missed = codexMissedWords(codex);
   put(col, pageGroup(t("What the agents get here"),
     noGit && can ? gitNotice(project.root, true, () => route()) : null,
     rowsPlate(t("What the agents get here"), items.filter((c) => c.id !== "project" || !noGit).map((c) => {
       const developer = DEVELOPER_ITEMS.has(c.id);
       const ok = c.result === "ok";
       const [purpose] = PROJECT_PURPOSE[c.id] || [PROJECT_WORDS[c.id] || c.id];
-      return h("li", {}, h("div", { class: "row" }, stateMark(ok ? "finished" : developer ? "later" : "blocked"),
-        h("span", { class: "row-main" }, h("span", { class: "row-title", text: t(purpose) }), h("span", { class: "row-sub", text: t(PROJECT_DOES[c.id] || "") })),
-        h("span", { class: "row-end" }, h("span", { class: "age", text: ok ? t("in place") : developer ? t("for your developer") : t("missing") }))));
+      const codexRow = c.id === "codex.hooks" && codex;
+      const waiting = codexRow && codex?.state === "waiting";
+      return h("li", {}, h("div", { class: "row" }, stateMark(waiting ? "later" : ok ? "finished" : developer ? "later" : "blocked"),
+        h("span", { class: "row-main" }, h("span", { class: "row-title", text: t(purpose) }),
+          h("span", { class: "row-sub", text: codexRow ? codexReportingWords(codex) : t(PROJECT_DOES[c.id] || "") }),
+          codexRow && missed ? h("span", { class: "row-sub", text: missed }) : null),
+        h("span", { class: "row-end" }, h("span", { class: "age", text: waiting ? t("Waiting") : codexRow && codex.state === "reported" ? t("Reported")
+          : ok ? t("in place") : developer ? t("for your developer") : t("missing") }))));
     })),
-    h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: checksOn
-      ? t("Claude Code gets recording, held pages and change checks. Codex gets the rules and change checks; it is recorded when you start it from AQT.")
-      : t("Claude Code gets recording and held pages. Codex gets the rules; it is recorded when you start it from AQT.") })),
     add, again));
   // change checks: the option, and with it on the project's changes (each opens its change page with the meter)
   const { plans, error } = plansOf(changes, project.index, project.root);
@@ -4341,6 +4362,7 @@ function disconnectPart(project, can) {
 // Plain words first: the files, the backup folder and the command sit under "Show what is added" and Details.
 // setup: the first run's keys; onConnected(done) then takes over instead of the result page.
 const PROJECT_PURPOSE = { "claude.hooks": ["Recording", "hooks"], "claude.deny": ["Protect your keys", "deny rules"],
+  "codex.hooks": ["Codex recording", "hooks"], "pi.extension": ["pi recording", "pi extension"],
   instructions: ["Rules for the agent", "instructions"], "change.settings": ["Change checks", "plan approval, release signing"],
   "git.hook": ["Commit check", "Git hook"], "ui.project": ["Listed in AQT", null] };
 function connectFlow(box, { path, onDone, onLater, laterLabel, setup, onConnected }) {
@@ -4465,10 +4487,8 @@ function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnecte
     frDetailPart(t("For developers: the same in a terminal"), commandLine(`aqt project init ${sq(data.root)}`)));
   const toggle = h("button", { class: "tbtn", type: "button", "aria-expanded": "false", "aria-controls": "fr-preview-details" }, icon("chevron-down", "s"), h("span", { text: t("Details") }));
   toggle.addEventListener("click", () => { details.hidden = !details.hidden; toggle.setAttribute("aria-expanded", String(!details.hidden)); });
-  // which agents connecting covers: Claude Code however it is started; Codex only when AQT starts it (Linux)
   const scope = h("p", { class: "rev fr-scope" }, icon("info-circle", "s"), h("span", {},
-    t("Works however you start Claude Code in this folder: Terminal, VS Code or another app."), " ",
-    harnessesOn(S.platform).includes("codex") ? t("Codex is recorded only when AQT starts it.") : t("Codex is not recorded.")));
+    t("Works however you start Claude Code in this folder: Terminal, VS Code or another app.")));
   put(out, h("h2", { class: "legend", text: t("What AQT adds to {project}", { project: name }) }),
     data.git === false ? gitNotice(data.root, data.connected, again || (() => route())) : null,
     h("ul", { class: "items module" }, items), scope,
@@ -4652,6 +4672,7 @@ async function renderWelcome(main) {
   }
   const step = setupStep();
   if (W.step !== step) { W.step = step; W.sub = ""; }
+  await loadCoverageProjects();
   const readOnly = !S.mode || !S.mode.decisions;
   const body = h("section", { class: "col fr", "aria-labelledby": "step-title" });
   put(clear(main), body);
@@ -4669,9 +4690,16 @@ async function renderWelcome(main) {
     W.step = setupStep();
     W.sub = "";
     W.problem = "";
+    await loadCoverageProjects();
     draw();
   };
   const machine = machineName();
+
+  async function loadCoverageProjects() {
+    if (!["tray", "done"].includes(W.step) || !connectedProjects().length) return;
+    const data = await api("/api/projects").catch(() => null);
+    if (data) S.projects = data.projects.filter((p) => !p.missing);
+  }
 
   function readOnlyScreen() {
     return frScreen({ step: "cover", title: t("AQT cannot be set up from this window."),
@@ -4719,35 +4747,41 @@ async function renderWelcome(main) {
       place("archive", t("Log"), t("The signed log of it all: check it, and export it for an auditor."))));
   }
 
-  // What AQT covers now, on the last screen: observed (started from AQT), reported (Claude Code in a connected folder,
-  // however it is started) and not recorded (other folders, Codex outside AQT). The start key waits on the Overview and
-  // under Sessions, so it is named here, not repeated. Codex starts from AQT on Linux only; a box this computer cannot
-  // run (W.box, known while the setup page is open) makes sessions started from AQT reported only. Windows has no box
-  // at all and watches its sessions without one.
+  // The final screen shows observed starts and reporting from connected folders.
   function coversPart() {
     const codex = harnessesOn(S.platform).includes("codex");
     const projects = connectedProjects();
+    const codexProjects = (S.projects || []).filter((p) => ["waiting", "reported"].includes(p?.codex_reporting?.state));
     const boxOff = S.platform !== "windows" && !!(W.box && !W.box.available);
     const level = (glyph, label, who, words) => h("div", { class: "fr-grant" }, icon(glyph), h("dt", { text: label }),
       h("dd", {}, h("strong", { text: who }), " ", words));
     return [h("div", { class: "screen au-screen fr-grants fr-covers" }, h("p", { class: "legend", text: t("What AQT covers now") }),
       h("dl", {},
-        level("eye", t("Observed"), codex ? t("Claude Code or Codex, started from AQT.") : t("Claude Code, started from AQT."),
-          boxOff ? t("This computer cannot observe yet: such sessions are only reported.")
+        level("eye", t("Observed"), codex ? t("Claude Code, Codex or pi, started from AQT.") : t("Claude Code or pi, started from AQT."),
+          boxOff ? t("This computer cannot observe yet.")
             : t("AQT watches from outside: programs, connections, file changes.")),
         level("message-2", t("Reported"), projects.length === 1 ? t("Claude Code in {project}, however you start it.", { project: baseName(projects[0]) })
           : projects.length ? t("Claude Code in your connected folders, however you start it.") : t("No folder is connected yet."),
-        projects.length ? t("It reports each step to AQT, and web pages it fetches are checked first. AQT does not see what the programs it starts do.")
-          : t("Connect one under More › Projects.")),
-        level("eye-off", t("Not recorded"), codex ? t("Other folders, and Codex started outside AQT.") : t("Other folders, and Codex."),
+          projects.length ? [t("AQT checks pages that Claude Code fetches. With AQT's extension enabled, pi reports its tool steps in connected folders."),
+            codexProjects.map((p) => {
+              const report = p.codex_reporting;
+              const missed = codexMissedWords(report);
+              return [h("br"), h("strong", { text: t("Codex in {project}.", { project: baseName(p.root) }) }), " ",
+                report.state === "waiting" ? codexReportingWords(report) : t("Shell commands, file edits, MCP and other local tools."),
+                missed ? [h("br"), missed] : null];
+            })] : t("Connect one under More › Projects.")),
+        level("eye-off", t("Not recorded"), t("Self-started sessions without AQT's hooks or pi extension."),
           t("AQT neither sees nor controls them.")))),
+    S.platform === "windows" && W.box?.pi_git_bash_missing ? h("p", { class: "rev", text: t("Install Git for Windows to give pi Git Bash.") }) : null,
     boxOff ? null : h("p", { class: "rev" }, icon("player-play", "s"),
-      h("span", { text: t("To have a session observed, use “Start Claude Code, observed” on the Overview or under Sessions.") }))];
+      h("span", { text: t("Choose a Start option on the Overview or under Sessions.") }))];
   }
   // The technical part of coversPart, for Details.
   function coversDetails() {
     return [h("p", { class: "small muted", text: t("Reported: AQT's hooks and deny rules sit in the folder's Claude Code settings (.claude/settings.json), whichever app starts Claude Code.") }),
-      h("p", { class: "small muted", text: t("Codex has no hooks, so nothing it does is recorded. It reads AQT's rules for agents in AGENTS.md, if the folder has one.") })];
+      h("p", { class: "small muted", text: t("Connect can enable AQT's extension for pi.") }),
+      h("p", { class: "small muted", text: t("Review AQT's hooks in /hooks again when they change. Reported tool calls that name AQT's protected files are refused and recorded.") }),
+      h("p", { class: "small muted", text: t("Codex's web search runs on OpenAI's servers. AQT records the connection to OpenAI in observed sessions.") })];
   }
 
   // 1 Recording: create the log, start the recorder (hosted by the app where there is no service manager), file
@@ -5019,7 +5053,9 @@ async function renderWelcome(main) {
     const observed = !W.box || W.box.available;
     const error = W.problem || (W.box?.declined && W.box.message);
     const out = h("div", { class: "fr-out break", "aria-live": "polite" }, error ? frLine("failed", error) : null);
+    const login = h("div", { class: "cl-slot" });
     const start = async (observe) => {
+      clear(login);
       put(clear(out), frLine("running", t("Opening a terminal…")));
       let answer;
       try { answer = await post("/api/sessions", observe ? { project: W.project, harness: "claude" } : { project: W.project, harness: "claude", observe: false }); }
@@ -5043,7 +5079,6 @@ async function renderWelcome(main) {
         draw(false);
       })) : null;
     const restart = h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Already running Claude Code in this folder? Close it: a new start loads AQT's hooks.") }));
-    // AQT starts Codex only where it offers the key (Linux): elsewhere this line would promise what is not there
     const codex = harnessesOn(S.platform).includes("codex") ? h("p", { class: "rev" }, icon("info-circle", "s"),
       h("span", { text: t("Codex is observed too when AQT starts it. Held pages and change checks work for Claude Code only.") })) : null;
     if (!observed) {
@@ -5070,9 +5105,9 @@ async function renderWelcome(main) {
             grant("eye", t("Read"), t("System programs, Claude Code, AQT's recorder and installed developer tools.")),
             grant("lock", t("Cannot see"), t("The rest of your home folder, SSH keys, passwords, browser data and local services.")),
             grant("world", t("Reach"), t("The internet, only through AQT. AQT notes every connection.")))),
-        restart, codex, out],
+        restart, codex, login, out],
       does: t("Records every program, connection and file change of the session. You find them under Sessions."),
-      key: frKey(t("Start Claude Code"), () => start(true), "player-play"),
+      key: frKey(t("Start Claude Code"), async () => { if (await claudeLoginFirst("claude", login, () => start(true))) await start(true); }, "player-play"),
       after: frQuiet(t("Start it later"), async () => { if (await markStep("project")) await advance(); }),
       details: [h("p", { class: "small muted break", text: t("Project folder: {path}", { path: W.project }) }),
         h("p", { class: "small muted break", text: t("The box gives Claude Code write access to the project, linked Git worktree data, its own state, a download cache kept between observed sessions, and a temporary home and /tmp. It gives read access to /usr, /etc, /opt, Claude Code's installation, AQT's recorder and developer tools such as uv, Node and Rust. Extra folders use the access you chose for the project. The rest of your home folder, SSH and GnuPG keys, password stores, browser profiles, the desktop session and the Docker socket stay hidden.") }),
@@ -5230,6 +5265,8 @@ async function loadSessions() {
   try {
     const data = await api("/api/sessions");
     S.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    S.codexFileLoginMissing = data.codex_file_login_missing === true;
+    for (const hint of document.querySelectorAll(".act-codex-login")) hint.hidden = !S.codexFileLoginMissing;
   } catch (error) {
     if (error.status === 404 || error.status === 501) S.sessions = null;     // unreachable: keep what was known
   }
@@ -5309,10 +5346,17 @@ function startModule({ project } = {}) {
   const say = () => { conseq.textContent = vis(t(startWords(S.platform), { project: baseName(chosen) })); };
   say();
   const out = h("div", { class: "act-start-out", "aria-live": "polite" });
+  const login = h("div", { class: "cl-slot" });
   const keys = harnessesOn(S.platform).map((harness) => {
     const key = h("button", { class: "key wide", type: "button", disabled: !can },
-      icon("player-play"), h("span", { class: "key-words", text: harness === "claude" ? t("Start Claude Code, observed") : t("Start Codex, observed") }));
-    key.addEventListener("click", () => startSession(chosen, harness, key, out));
+      icon("player-play"), h("span", { class: "key-words", text: t(START_KEYS[harness]) }));
+    key.addEventListener("click", async () => {
+      key.disabled = true;
+      clear(login);
+      const now = await claudeLoginFirst(harness, login, () => startSession(chosen, harness, key, out));
+      if (key.isConnected) key.disabled = !can;
+      if (now) await startSession(chosen, harness, key, out);
+    });
     return key;
   });
   let pick = null;
@@ -5324,9 +5368,12 @@ function startModule({ project } = {}) {
     select.addEventListener("change", () => { chosen = select.value; say(); });
     pick = h("div", { class: "act-pick" }, h("label", { for: id, text: t("Project") }), select);
   }
-  return put(box, pick, h("div", { class: "act-start-keys" }, keys), conseq,
+  const codexLogin = S.platform === "macos" && can ? h("p", { class: "conseq act-codex-login", hidden: !S.codexFileLoginMissing,
+    text: t("AQT's box hides the Keychain. For a file-based Codex sign-in, run {command} in Terminal.",
+      { command: "codex -c cli_auth_credentials_store=file login" }) }) : null;
+  return put(box, pick, codexLogin, h("div", { class: "act-start-keys" }, keys), conseq,
     can ? null : h("p", { class: "rev" }, icon("lock"), h("span", {}, `${t("Read-only")}. `, t("Open AQT yourself to start a session."))),
-    out);
+    login, out);
 }
 async function startSession(project, harness, key, out) {
   key.disabled = true;
@@ -5345,6 +5392,138 @@ async function startSession(project, harness, key, out) {
   } catch (error) {
     put(out, errorBox(error));
   } finally { if (key.isConnected) key.disabled = !(S.mode && S.mode.decisions); }
+}
+
+// macOS: Claude Code's sign-in for AQT's box (GET /api/settings/claude-login {saved}; POST it with {token}, POST …/remove,
+// POST …/terminal). The box keeps the Keychain closed, and Claude Code saves a /login only there, so /login fails in the
+// box. A token from `claude setup-token`, run once outside the box, signs it in instead; the core keeps it in the
+// Keychain. The page sends the token once and keeps no copy: the field is emptied at once, and no answer contains it.
+const SETUP_TOKEN = "claude setup-token";
+// true or false; null when it is not known (an older core, or the Keychain did not answer)
+async function claudeLoginSaved() {
+  try { const data = await api("/api/settings/claude-login"); return typeof data.saved === "boolean" ? data.saved : null; }
+  catch (error) { return null; }
+}
+function answerWhy(status, data) { return refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`; }
+let loginCount = 0;
+// The two steps: run claude setup-token in Terminal (a key opens it there, outside the box; the command to copy is
+// beside it), then paste the token. onSaved runs once the core has saved it.
+function claudeLoginSteps({ saveLabel, onSaved }) {
+  const can = !!(S.mode && S.mode.decisions);
+  const n = ++loginCount;
+  const out = h("div", { class: "cl-out", "aria-live": "polite" });
+  const refused = (words) => put(clear(out), h("p", { class: "result refused", text: words }));
+  const terminal = h("button", { class: "key", type: "button", disabled: !can }, icon("terminal-2"), h("span", { text: t("Open Terminal") }));
+  terminal.addEventListener("click", async () => {
+    terminal.disabled = true;
+    try {
+      const { status, data } = await post("/api/settings/claude-login/terminal", {});
+      if (status === 200 && data && data.ok !== false) put(clear(out), h("p", { class: "result ok", role: "status", text: t("Terminal opens. Sign in in your browser, then copy the token.") }));
+      else refused(`${t("Terminal did not open:")} ${answerWhy(status, data)} ${t("Copy the command and run it yourself.")}`);
+    } catch (error) { refused(String(error.message || error)); }
+    finally { if (terminal.isConnected) terminal.disabled = !can; }
+  });
+  const fieldId = `claude-token-${n}`;
+  const field = h("input", { id: fieldId, class: "cl-token", type: "password", autocomplete: "off", spellcheck: "false", autocapitalize: "off",
+    "aria-describedby": `claude-token-hint-${n}`, disabled: !can });
+  const save = h("button", { class: "key", type: "button", disabled: !can }, icon("key"), h("span", { text: saveLabel }));
+  const send = async () => {
+    const token = field.value.replace(/\s+/g, "");      // a terminal may wrap the token across lines
+    field.value = "";                         // the page keeps no copy, whatever the answer
+    if (!token) { refused(t("Paste the token first.")); field.focus(); return; }
+    save.disabled = true;
+    let answer;
+    try { answer = await post("/api/settings/claude-login", { token }); }
+    catch (error) { answer = { status: 0, data: { message: String(error.message || error) } }; }
+    finally { if (save.isConnected) save.disabled = !can; }
+    if (answer.status === 200 && answer.data && answer.data.ok !== false) { clear(out); await onSaved(); return; }
+    refused(`${t("Not saved:")} ${answerWhy(answer.status, answer.data)}`);
+    field.focus();
+  };
+  save.addEventListener("click", send);
+  field.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); send(); } });
+  return h("div", { class: "cl-steps-box" },
+    h("ol", { class: "cl-steps" },
+      h("li", {}, h("p", { class: "cl-step", text: t("Run this command in Terminal. It opens your browser to sign in, then shows a token. Copy it.") }),
+        h("div", { class: "cl-row" }, terminal, commandLine(SETUP_TOKEN))),
+      h("li", {}, h("label", { class: "cl-step", for: fieldId, text: t("Paste the token here.") }),
+        h("div", { class: "cl-row" }, field, save),
+        h("p", { class: "cl-hint", id: `claude-token-hint-${n}`, text: t("AQT keeps it in your Keychain and gives it only to Claude Code in the box. Your login outside the box stays as it is.") }))),
+    out);
+}
+// Before an observed Claude Code start on a Mac: without the box sign-in, its steps come first, with a way to start
+// anyway. Resolves true when the caller starts now; otherwise the steps stand in `slot` (not a live region: the focus
+// moves to their heading) and start from there.
+async function claudeLoginFirst(harness, slot, start) {
+  if (S.platform !== "macos" || harness !== "claude" || (await claudeLoginSaved()) !== false) return true;
+  const go = () => { clear(slot); return start(); };
+  const titleId = `claude-login-${++loginCount}`;
+  const title = h("h3", { class: "cl-title", id: titleId, tabindex: "-1", text: t("First, sign Claude Code in for the box") });
+  const anyway = h("button", { class: "tbtn", type: "button", text: t("Start without it") });
+  anyway.addEventListener("click", go);
+  put(clear(slot), h("section", { class: "cl-panel", "aria-labelledby": titleId },
+    h("div", { class: "cl-head" }, icon("key"), title),
+    h("p", { class: "cl-why", text: t("The box keeps your Keychain closed, so Claude Code cannot log in there. Give it a sign-in token once. AQT keeps it in your Keychain.") }),
+    claudeLoginSteps({ saveLabel: t("Save and start"), onSaved: async () => { toast(t("Saved in your Keychain.")); await go(); } }),
+    h("div", { class: "cl-anyway" }, anyway, h("span", { class: "cl-hint", text: t("Claude Code then asks you to log in. In the box that login cannot be saved.") }))));
+  title.focus();
+  return false;
+}
+// Settings › Observation on a Mac: the box sign-in, saved (since when) or not, with Replace and Remove. An older core
+// without the route shows no row; a Keychain that does not answer says so and offers no paste field, as if nothing
+// were saved.
+async function claudeLoginSetting() {
+  const can = !!(S.mode && S.mode.decisions);
+  let state = null;           // {saved, saved_at} or the error
+  const load = async () => { state = await api("/api/settings/claude-login").catch((error) => error); };
+  await load();
+  if (state instanceof Error && (state.status === 404 || state.status === 501)) return null;
+  const control = h("span");
+  const body = h("div", { class: "cl-setting" });
+  const out = h("div", { "aria-live": "polite" });
+  const said = (ok, words) => put(clear(out), h("p", { class: `result ${ok ? "ok" : "refused"}`, role: ok ? "status" : null, text: words }));
+  const savedOn = (iso) => {
+    const d = new Date(iso || "");
+    return isNaN(d) ? null : d.toLocaleDateString(LANG === "de" ? "de-DE" : "en-GB", { day: "numeric", month: "long", year: "numeric" });
+  };
+  const draw = (replacing) => {
+    if (state instanceof Error) {
+      put(clear(control), lampWord("blocked", t("Keychain not available")));
+      const again = wideKey(t("Try again"), "refresh", async () => { await load(); clear(out); draw(false); });
+      put(clear(body), h("p", { class: "result refused", text: msgOf(state.data, "message") || state.message }), h("div", { class: "setting-keys cl-keys" }, again));
+      return;
+    }
+    const saved = state.saved === true;
+    const date = saved ? savedOn(state.saved_at) : null;
+    put(clear(control), lampWord(saved ? "finished" : "off", saved ? t("Saved in your Keychain") : t("Not set")));
+    if (saved && !replacing) {
+      put(clear(body), h("p", { class: "setting-effect", text: t("Claude Code in the box signs in with the token in your Keychain. Your login outside the box stays as it is.") }),
+        h("p", { class: "cl-hint", text: date ? t("Saved on {date}. A token from claude setup-token lasts one year.", { date }) : t("A token from claude setup-token lasts one year.") }),
+        h("p", { class: "cl-hint", text: t("To renew it, run claude setup-token again and replace it here, then start a new session. /login in the box cannot save a sign-in.") }),
+        h("p", { class: "cl-hint", text: t("With this token, Remote Control and claude.ai connectors are not available in the box.") }));
+      const replace = wideKey(t("Replace token…"), "refresh", () => { clear(out); draw(true); body.querySelector("button.key")?.focus(); });
+      const remove = wideKey(t("Remove token"), "x", async () => {
+        const { status, data } = await post("/api/settings/claude-login/remove", {});
+        if (status !== 200 || !data || data.ok === false) { said(false, `${t("Not removed:")} ${answerWhy(status, data)}`); return; }
+        state = { saved: false, saved_at: null };
+        draw(false);
+        said(true, t("Removed from your Keychain. The next observed start asks for a token again."));
+      });
+      replace.disabled = remove.disabled = !can;
+      put(body, h("div", { class: "setting-keys cl-keys" }, replace, remove));
+      return;
+    }
+    put(clear(body), h("p", { class: "setting-effect", text: t("The box keeps your Keychain closed, so Claude Code cannot log in there. Give it a sign-in token once.") }),
+      claudeLoginSteps({ saveLabel: t("Save"), onSaved: async () => {
+        await load();
+        if (state instanceof Error) state = { saved: true, saved_at: null };
+        draw(false);
+        said(true, t("Saved in your Keychain. Claude Code in the box signs in with it from the next start."));
+      } }),
+      replacing ? h("p", { class: "cl-anyway" }, frQuiet(t("Keep the saved token"), () => { draw(false); body.querySelector("button.key")?.focus(); })) : null);
+  };
+  draw(false);
+  return settingsPlate(t("Claude Code sign-in for the box"), settingRow({ id: "claude-login", label: t("Claude Code sign-in for the box"), control, more: [body, out] }));
 }
 
 // /sessions: what your agents did. Start a session, the running ones, the past ones (newest first) with the log check:
@@ -5879,11 +6058,12 @@ function toolNode(u) {
     const open = ACT.open.has(u.key);
     const w = toolWords(u, s);
     const tool = u.tool || {};
+    const who = tool.tool_origin === "user" ? t("Your command") : t(AW.agentSaid);
     const line = h("button", { class: "act-line tool", type: "button", "aria-expanded": String(open), "data-key": u.key },
       h("span", { class: "act-time", text: clock(u.t) }),
-      h("span", { class: "act-glyph", role: "img", "aria-label": t(AW.agentSaid) }, icon("message-2")),
+      h("span", { class: "act-glyph", role: "img", "aria-label": who }, icon("message-2")),
       h("span", { class: "act-main" },
-        h("span", { class: "act-said" }, h("span", { class: "act-said-who", text: t(AW.agentSaid) }),
+        h("span", { class: "act-said" }, h("span", { class: "act-said-who", text: who }),
           w.name ? [h("span", { class: "act-said-dot", "aria-hidden": "true", text: "·" }), h("span", { class: "act-said-tool", text: w.name })] : null),
         h("span", { class: `act-what${w.pending ? "" : " mono"}`, text: w.pending ? t(AW.toolPending) : w.summary || "–" })),
       h("span", { class: "act-end" }, w.pending ? null : h("span", { class: `act-said-result ${w.result.tone}`, text: t(w.result.word) })),
@@ -5894,7 +6074,8 @@ function toolNode(u) {
       [t("Result it reported"), t(w.result.word)],
       [t("Time"), clock(tool.t, true)],
       tool.call_id ? [t("Call"), tool.call_id, "mono"] : null,
-    ]), h("p", { class: "act-said-note" }, icon("message-2"), h("span", { text: t(AW.toolFrom) }))) : null;
+      tool.parent_call_id ? [t("Parent call"), tool.parent_call_id, "mono"] : null,
+    ]), h("p", { class: "act-said-note" }, icon("message-2"), h("span", { text: tool.tool_origin === "user" ? t("pi reports this command as yours.") : t(AW.toolFrom) }))) : null;
     const saw = u.caused.length ? h("div", { class: "act-saw" },
       h("p", { class: "act-saw-head" }, icon("eye"), h("span", { text: t(AW.aqtSaw) })),
       h("ol", { class: "act-rows caused", "aria-label": t(AW.aqtSaw) }, u.caused.map(unitNode)))
@@ -6251,6 +6432,7 @@ async function observationSection() {
   if (linux) try { state = await api("/api/settings/observe-every-start"); } catch (error) { problem = error; }
   if (!linux) {
     if (S.platform === "windows") put(box, h("p", { class: "conseq", text: t(AW.settingsWindows) }));
+    if (S.platform === "macos") put(box, await claudeLoginSetting());
   } else if (state) {
     const out = h("div", { "aria-live": "polite" });
     const tech = h("div");

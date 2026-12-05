@@ -198,6 +198,7 @@ def test_harness_cache_temp_and_secret_contents_never_enter_the_journal(tmp_path
         config: '{"emailAddress":"example@example.invalid","accountUuid":"ACCOUNT_MARKER"}',
         claude / ".credentials.json": '{"accessToken":"CLAUDE_TOKEN_MARKER"}',
         codex / "auth.json": '{"tokens":"CODEX_TOKEN_MARKER"}',
+        codex / "config.toml": 'notify = ["CODEX_CONFIG_MARKER"]\n',
         cache / "download.txt": "CACHE_MARKER",
         temp / "temp.txt": "TEMP_MARKER",
         project / ".env.local": "ENV_MARKER",
@@ -236,6 +237,7 @@ def test_harness_cache_temp_and_secret_contents_never_enter_the_journal(tmp_path
     assert pinned["project"]["diff"] == "project hook"
     assert "diff" not in pinned["harness"] and pinned["harness"]["content_stored"] is False
     assert "content_stored" not in pinned["project"]
+    assert next(row for row in rows if row["path"] == "config.toml")["runs_later"]
     for path, content in samples.items():
         row = next(row for row in rows if Path(row["path"]).name == path.name)
         assert row["size"] == len(content.encode())
@@ -320,6 +322,92 @@ def test_activity_relay_refuses_decisions_and_sessions_and_labels_hooks(trail, e
     assert hooks[0]["action"] == "tool.call"
     assert hooks[0]["data"]["source"]["session"] == sid
     assert hooks[0]["data"]["reported_from"] == {"kind": "inside_session", "session": sid}
+
+
+def test_codex_relay_links_the_capture_and_records_refusals(trail, env, monkeypatch):
+    from aqt_evidence import SinkError
+
+    from aqt_ui.activity_hooks import serve_hooks
+    from aqt_ui.activity_reports import ToolReports
+    from conftest import trail_records
+
+    fixture = Path(__file__).parents[2] / "aqt-trail/tests/fixtures/codex-0.174.0-hooks.jsonl"
+    payloads = [json.loads(line) for line in fixture.read_bytes().splitlines()]
+    cwd = str(env.resolve())
+    for payload in payloads:
+        payload["cwd"] = cwd  # The observed root is a native absolute path, including the drive on Windows.
+    directory = env / "codex-relay"
+    directory.mkdir()
+    log = SessionLog(directory)
+    reports = ToolReports(log)
+    time = "2026-01-01T01:01:01.000+00:00"
+    monkeypatch.setattr("aqt_ui.activity_events.stamp", lambda: time)
+    argv = ["trail", "hook", "codex"]
+    key = trail.state / "keys" / "service.key"
+
+    async def exercise():
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            async with await serve_hooks(listener, directory, on_hook=reports.hook):
+                async def send(payload):
+                    reader, writer = await asyncio.open_connection(*listener.getsockname())
+                    writer.write(json.dumps({"argv": argv, "input": json.dumps(payload)}).encode() + b"\n")
+                    result = json.loads(await reader.readline())
+                    writer.close()
+                    await writer.wait_closed()
+                    return result
+
+                for payload in payloads:
+                    assert await send(payload) == {"exit": 0, "stdout": "", "stderr": ""}
+                blocked = {**payloads[1], "tool_use_id": "refused", "tool_input": {"command": f"cat '{key}'"}}
+                answer = await send(blocked)
+                assert answer["exit"] == 0
+                assert json.loads(answer["stdout"])["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+                def unavailable():
+                    raise SinkError("recorder offline")
+
+                monkeypatch.setattr("aqt_ui.activity_hooks.open_sink", unavailable)
+                answer = await send(blocked)
+                assert answer["exit"] == 1 and not answer["stdout"]
+
+    with log.claim():
+        asyncio.run(exercise())
+        bash = payloads[1]["tool_input"]["command"]
+        shell = log.emit("program", t=time, pid=10, ppid=7, argv=["bash", "-c", bash], exe="/bin/bash")
+        printf = log.emit("program", t=time, pid=10, ppid=7, argv=bash.split(), exe="/usr/bin/printf")
+        file = log.emit("file", t=time, root=cwd, path="note.txt")
+        reports.link()
+    rows, _ = log.read()
+    assert rows[shell]["tool_call"] == rows[printf]["tool_call"] == payloads[1]["tool_use_id"]
+    assert rows[file]["tool_call"] == payloads[3]["tool_use_id"]
+    assert [r["result"] for r in rows.values() if r["source"] == "tool"] == ["ok", "ok", "refused"]
+    hooks = [r for r in trail_records(trail) if r["type"] == "trail.import"]
+    assert len(hooks) == 6 and hooks[-1]["action"] == "tool.refused" and hooks[-1]["sig"]
+    assert hooks[-1]["data"]["reported_from"] == {"kind": "inside_session", "session": directory.name}
+    assert hooks[-1]["data"]["source"]["session"] == payloads[1]["session_id"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Codex's observed launcher is Linux-only")
+def test_codex_box_flags_keep_the_persons_web_search_setting(tmp_path):
+    import tomllib
+
+    pytest.importorskip("aqt_egress")
+    from aqt_ui.activity_box import _codex_start_args
+    from aqt_ui.activity_events import _aqt_hook
+
+    default = _codex_start_args(tmp_path, with_hooks=True)
+    assert default[:4] == ["--no-daemon", "-s", "danger-full-access", "--dangerously-bypass-hook-trust"]
+    assert not _aqt_hook("/usr/bin/codex", ["codex", *default])
+    assert default[4:6] == ["-c", 'web_search="cached"']
+    hooks = {}
+    for override in default[7::2]:
+        hooks.update(tomllib.loads(override)["hooks"])
+    assert list(hooks) == ["SessionStart", "PreToolUse", "PostToolUse"]
+    assert all(group[0]["hooks"] == [{"type": "command", "command": "/run/aqt-activity/bin/aqt trail hook codex --activity"}]
+               for group in hooks.values())
+    (tmp_path / "config.toml").write_text('web_search = "disabled"\n', encoding="utf-8")
+    assert 'web_search="cached"' not in _codex_start_args(tmp_path, with_hooks=True)
 
 
 def test_project_grants_are_per_project_and_refuse_private_locations(env, monkeypatch):

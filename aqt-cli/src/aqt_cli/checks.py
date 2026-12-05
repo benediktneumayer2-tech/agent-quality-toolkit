@@ -637,13 +637,37 @@ def is_toolkit(path: str) -> bool:
     return done.stdout.startswith("agent-quality-toolkit")
 
 
+MACOS_PATHS = (Path("/etc/paths"), Path("/etc/paths.d"))
+
+
+def shell_path() -> str:
+    """The PATH to look for the aqt command on. On macOS it adds the folders a login shell gets from /etc/paths and
+    /etc/paths.d: the app started from the Finder has only /usr/bin:/bin:/usr/sbin:/sbin, without /usr/local/bin,
+    where it links the aqt command that agents' shells find."""
+    path = os.environ.get("PATH", os.defpath)
+    if not platform.IS_MACOS:
+        return path
+    listed, folder = [], MACOS_PATHS[1]
+    for file in (MACOS_PATHS[0], *(sorted(folder.iterdir()) if folder.is_dir() else ())):
+        try:
+            listed += [line.strip() for line in file.read_text().splitlines() if line.strip()]
+        except OSError:
+            continue
+    return os.pathsep.join(dict.fromkeys([*path.split(os.pathsep), *listed]))
+
+
+def which(name: str) -> str | None:
+    """``shutil.which`` on the PATH agents' shells have (see ``shell_path``)."""
+    return shutil.which(name, path=shell_path())
+
+
 def command_name() -> str:
     """The name that hooks call: ``aqt``, or ``aqt-toolkit`` when the first ``aqt`` on PATH is another program
     (aqtinstall's) or missing while ``aqt-toolkit`` is there."""
-    found = shutil.which("aqt")
+    found = which("aqt")
     if found and is_toolkit(found):
         return "aqt"
-    return "aqt-toolkit" if found or shutil.which("aqt-toolkit") else "aqt"
+    return "aqt-toolkit" if found or which("aqt-toolkit") else "aqt"
 
 
 def _command_fix(mine: Path | None) -> str:
@@ -679,9 +703,9 @@ def check_command(ctx: Context) -> Result:
         return Result(WARN, Text("cli.check.command.launcher_missing", "Install the AQT launcher so agents can report."),
                       _command_fix(image), data={"name": "aqt", "this": str(image), "in_app": "aqt_command"})
     name = command_name()
-    found = shutil.which(name)
+    found = which(name)
     mine = this_command(name)
-    data = {"name": name, "path": found, "this": str(mine) if mine else None, "aqt": shutil.which("aqt")}
+    data = {"name": name, "path": found, "this": str(mine) if mine else None, "aqt": which("aqt")}
     other = (Text("cli.check.command.other_aqt", "; the first aqt on PATH ({aqt}) is another program", aqt=data["aqt"])
              if name == "aqt-toolkit" and data["aqt"] else "")
     if not found:

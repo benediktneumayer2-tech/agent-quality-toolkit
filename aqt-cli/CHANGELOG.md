@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+- Connect and `aqt project init` can enable AQT's global pi extension for a folder. Remove unregisters the folder and removes the extension when its last folder is removed.
+- On Linux, `aqt project init` adds Codex recording hooks to `.codex/hooks.json`. It backs up existing settings and `aqt project remove` removes AQT's entries.
+- **Connect** and `aqt project init` also install Codex reporting hooks on macOS and Windows. AQT remembers when it installed them so it can check later sessions.
+- The macOS app no longer says agents can't reach AQT when its `aqt` command is linked in `/usr/local/bin`. The app started from the Finder lacks that folder on its PATH; the check now adds the folders from `/etc/paths` and `/etc/paths.d` that agents' shells get.
+
 ## 0.4.0 — 2026-12-04
 
 ### New

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+- **Start pi, observed** opens pi with AQT's extension on Linux, macOS and Windows. Sessions links reported shell steps to the programs AQT observes and shows refusals and commands entered by the person.
+- On Linux, **Sessions** matches tool calls reported by AQT-started Codex to observed programs and file changes. Calls that name AQT's protected files are refused and recorded.
+- On macOS, **Start Codex, observed** opens Codex in AQT's box with file-backed sign-in and the person's normal session history. Changes to `config.toml`, which Codex writes when you trust a folder, are pinned in Activity.
+- On macOS, **Sessions** matches Codex's reported tool calls to the programs and file changes AQT observed.
+- **Projects** and setup show when a connected folder is waiting for its first Codex hook report and flag sessions found in local Codex history without a report.
+- On macOS, Claude Code in AQT's box signs in with a token from `claude setup-token`. You paste it once; AQT keeps it in your Keychain and passes it only to the boxed Claude Code. Without one, **Start Claude Code, observed** shows the sign-in steps first, and **Settings › Observation** shows when it was saved and can replace or remove it. Records and session logs show Claude Code sign-in tokens as `[hidden]`.
+
 ## 0.4.0 — 2026-12-04
 
 - **Sessions** brings live and past sessions together, with a session log check for past sessions. **Log** groups trail verification and export, held pages, approvals and signature checks. **More** holds Projects, Settings and Help. Bookmarks for `/activity` and `/records/…` lead to the corresponding new pages.

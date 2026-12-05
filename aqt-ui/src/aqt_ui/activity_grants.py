@@ -29,7 +29,7 @@ PRIVATE_HOME = {
                         ".var/app/org.chromium.Chromium", "snap/firefox", "snap/chromium"),
     "login_folder": (".aws", ".kube", ".docker", ".config/gh", ".npmrc", ".netrc", ".git-credentials",
                      ".cargo/credentials", ".cargo/credentials.toml"),
-    "contains_secrets": (".config", ".gitconfig", ".claude", ".claude.json", ".codex", ".local/share/claude", *CACHE_PATHS),
+    "contains_secrets": (".config", ".gitconfig", ".claude", ".claude.json", ".codex", ".pi", ".local/share/claude", *CACHE_PATHS),
 }
 MACOS_PRIVATE_HOME = {
     "keyring": ("Library/Keychains",),

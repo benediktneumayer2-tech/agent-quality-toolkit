@@ -176,9 +176,12 @@ def cmd_event(args, config):
 
 
 def cmd_hook(args, config):
-    """Never block the agent: always exit 0; problems go to stderr (and the spool)."""
+    """Report a hook or answer pi's pre-execution policy query."""
+    from .hooks import codex_deny, hook_records, pi_hook_output
+
+    harness = getattr(args, "harness", "claude-code")
     try:
-        if platform.IS_WINDOWS and (pipe := os.environ.get("AQT_ACTIVITY_HOOK_PIPE")):
+        if harness == "claude-code" and platform.IS_WINDOWS and (pipe := os.environ.get("AQT_ACTIVITY_HOOK_PIPE")):
             from aqt_evidence.pipes import request
             raw = sys.stdin.buffer.read(16 * 1024 * 1024)
             line = json.dumps({"input": raw.decode("utf-8")}).encode() + b"\n"
@@ -186,17 +189,29 @@ def cmd_hook(args, config):
                 print("aqt-trail hook: the session launcher refused the report", file=sys.stderr)
             return 0
         raw = sys.stdin.buffer.read()
-        session = importers.claude_hook(raw, excerpt_chars=int(config.section("import")["excerpt_chars"]))
-        records, _ = importers.to_records(session)
-        activity_session = os.environ.get("AQT_UNOBSERVED_SESSION")
-        for record in records:
-            record["id"] = new_id()  # each hook call is one event; no derived id needed
-            if activity_session:
-                record["data"]["activity_session"] = activity_session
+        payload = importers.hook_payload(raw, harness)
+        if harness == "pi" and (path := args.pi_projects_config):
+            from aqt_ui.config import load_config as ui_config
+
+            cwd = Path(payload["cwd"]).resolve()
+            if not any(cwd.is_relative_to(project.resolve()) for project in ui_config(Path(path)).projects):
+                return 1
+        records, refusal = hook_records(payload, raw, excerpt_chars=int(config.section("import")["excerpt_chars"]),
+                                        activity_session=os.environ.get("AQT_UNOBSERVED_SESSION"))
         _, _, refused = _send(config, records, timeout=2.0)
         for line in refused:
             print(f"aqt-trail hook: refused {line}", file=sys.stderr)
+        if harness in ("codex", "pi") and refused:
+            return 1
+        if harness == "pi":
+            print(json.dumps({"exit": 0, "stdout": pi_hook_output(payload, refusal)}))
+            return 0
+        if refusal:
+            print(codex_deny())
     except Exception as error:  # noqa: BLE001 - a hook must not fail the agent
+        if harness in ("codex", "pi"):
+            print("aqt-trail hook: could not record the report", file=sys.stderr)
+            return 1
         print(f"aqt-trail hook: {error}", file=sys.stderr)
     return 0
 
@@ -567,8 +582,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--subject", help="KIND:REF")
     p.add_argument("--data", help="JSON object")
     p.add_argument("--actor", help="actor id (default $AQT_ACTOR, else detected)")
-    add("hook", cmd_hook, "record a Claude Code hook event from stdin (always exits 0)").add_argument(
-        "harness", choices=["claude-code"])
+    p = add("hook", cmd_hook, "record a Claude Code, Codex or pi hook event from stdin")
+    p.add_argument("harness", choices=["claude-code", "codex", "pi"])
+    p.add_argument("--pi-projects-config", help=argparse.SUPPRESS)
     p = add("import", cmd_import, "import agent session files")
     p.add_argument("kind", choices=sorted(importers.READERS))
     p.add_argument("paths", nargs="+")
@@ -642,6 +658,8 @@ def main(argv: list[str] | None = None) -> int:
     except (CliError, FileNotFoundError, FileExistsError, importers.ImportError_, SinkError, WriterBusy, LogBroken,
             ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
+        if args.func is cmd_hook and args.harness == "codex":
+            return 1  # Codex treats exit 2 as a decision to block a tool.
         return 2
 
 

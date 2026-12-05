@@ -157,6 +157,7 @@ class TrailIndex:
         self.reviews: list[dict] = []             # trail.review rows; their signatures are checked on use
         self.enrolments: list[dict] = []          # signoff.key.enrolled/revoked rows: what registry keys count
         self.hooks: list[dict] = []
+        self.codex_reported: set[str] = set()
         self.refused: list[dict] = []
         self.by_id: dict[str, int] = {}          # record id -> position in rows
         self.version = 0                          # grows with every change of rows
@@ -175,8 +176,11 @@ class TrailIndex:
             self.enrolments.append(row)
         if kind.endswith(".refused"):
             self.refused.append(row)
-        if row.get("_hook"):
-            self.hooks.append(row)
+        if hook := row.get("_hook"):
+            if not hook["observed"]:
+                self.hooks.append(row)
+            if hook["harness"] == "codex" and isinstance(hook["native_id"], str):
+                self.codex_reported.add(hook["native_id"].lower())
 
     def refresh(self) -> list[dict]:
         from aqt_trail.review import anchored_seq
@@ -206,8 +210,8 @@ class TrailIndex:
                             record = json.loads(line)
                             row = compact(record, position, len(line))
                             if row["type"] == "trail.import":
-                                from ..activity_reports import outside_hook
-                                row["_hook"] = outside_hook(record)
+                                from ..activity_reports import hook_report
+                                row["_hook"] = hook_report(record)
                             if row["type"] == "trail.anchor":
                                 row["_anchored"] = _counts_as_anchor(record, anchored_seq, self.test_tsa)
                             self._add(row)

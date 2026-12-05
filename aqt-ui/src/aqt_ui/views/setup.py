@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import unicodedata
@@ -28,11 +27,13 @@ from aqt_evidence import Text, state_dir
 
 from ..config import CONFIG_LOCK, UiConfig, load_config, remove_project, replace_text, set_project_checks
 from . import Stale, UsageProblem, coded_fields, message, require
+from .codex_reporting import reporting
+from .trail import TrailIndex
 
 # The machine steps the page may apply (aqt setup's steps without the personal one, enrolling a signer).
 MACHINE_STEPS = ("command", "trail.init", "service", "writer", "spool", "signoff.config", "trail.config")
 # The project items the preview lists and Connect may apply, in the order aqt project init applies them.
-PROJECT_ITEMS = ("claude.hooks", "claude.deny", "instructions", "change.settings", "ui.project", "git.hook")
+PROJECT_ITEMS = ("claude.hooks", "claude.deny", "codex.hooks", "pi.extension", "instructions", "change.settings", "ui.project", "git.hook")
 GERMAN = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"}
 WIZARD_STEPS = ("cover", "recorder", "you", "project", "try", "tray")
 WIZARD_LOCK = Lock()
@@ -155,7 +156,7 @@ def command_info() -> dict:
     launcher = checks.bundled_hook_launcher()
     own = os.path.abspath(sys.argv[0]) if sys.argv and os.path.basename(sys.argv[0]).split(".")[0] in (
         "aqt", "aqt-toolkit") else None
-    return {"on_path": shutil.which("aqt"), "this": str(launcher) if launcher else own}
+    return {"on_path": checks.which("aqt"), "this": str(launcher) if launcher else own}
 
 
 def status() -> dict:
@@ -287,12 +288,15 @@ def _shown(project, ctx, path: Path) -> str:
 def _preview_text(project, ctx, check_id: str, result) -> tuple[str | None, str]:
     """(the file it writes, what goes into it) for one project item."""
     data = result.data or {}
-    if check_id == "claude.hooks":
+    if check_id in ("claude.hooks", "codex.hooks"):
         lines = [f"{hook['event']}{' ' + hook['matcher'] if hook.get('matcher') not in (None, '', '*') else ''}: "
                  f"{hook['command']}" for hook in data.get("missing", [])]
-        return _shown(project, ctx, project.settings_target(ctx)), "\n".join(lines)
+        path = project.settings_target(ctx) if check_id == "claude.hooks" else ctx.root / project.CODEX_HOOKS
+        return _shown(project, ctx, path), "\n".join(lines)
     if check_id == "claude.deny":
         return _shown(project, ctx, project.settings_target(ctx)), "\n".join(data.get("missing", []))
+    if check_id == "pi.extension" and result.result != "skip":
+        return _shown(project, ctx, project.pi_extension_path(ctx)), ""
     if check_id == "instructions":
         files = [name for name, state in (data.get("files") or {}).items() if state != "current"]
         return " + ".join(files) or "CLAUDE.md", project.instructions_block(change_checks=ctx.change_checks)
@@ -312,6 +316,10 @@ def _preview_text(project, ctx, check_id: str, result) -> tuple[str | None, str]
 def _exists(project, ctx, check_id: str) -> bool:
     if check_id in ("claude.hooks", "claude.deny"):
         return project.settings_target(ctx).exists()
+    if check_id == "codex.hooks":
+        return (ctx.root / project.CODEX_HOOKS).exists()
+    if check_id == "pi.extension":
+        return project.pi_extension_path(ctx).exists()
     if check_id == "instructions":
         return any(path.exists() for path in project.instruction_files(ctx))
     if check_id == "ui.project":
@@ -443,10 +451,11 @@ def project_connect(path: str, items, *, change_checks: bool, config_path: Path)
             "backup_dir": project.show(ctx, project.backup_dir(ctx.root))}
 
 
-def projects(config: UiConfig) -> dict:
+def projects(config: UiConfig, trail: TrailIndex) -> dict:
     """``aqt project status`` of every project listed in ui.toml."""
     checks, project = _cli()
     out = []
+    codex_installs = {}
     for index, path in enumerate(config.projects):
         on = config.change_checks_on(path)
         entry = {"index": index, "root": str(path), "change_checks": on}
@@ -460,8 +469,14 @@ def projects(config: UiConfig) -> dict:
             continue
         ctx.change_checks = on
         rows = [_project_row(checks, check, checks.run_check(ctx, check)) for check in project.PROJECT_CHECKS]
+        for row in rows:
+            if row["id"] == "codex.hooks" and row["result"] == checks.OK:
+                codex_installs[ctx.root] = row["data"]["installed_at"]
         out.append({**entry, "root": str(ctx.root), "git": ctx.git, "checks": rows,
                     "verdict": checks.verdict([checks.Result(row["result"], "") for row in rows])})
+    statuses = reporting(codex_installs, trail)
+    for entry in out:
+        entry["codex_reporting"] = statuses.get(Path(entry["root"]), {"state": "not_recorded"})
     return {"projects": out, "config": str(config.path or project.ui_config_path()), "can_disconnect": True}
 
 

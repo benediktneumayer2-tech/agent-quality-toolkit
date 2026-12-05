@@ -28,9 +28,11 @@ One app, set up by clicking. Inspired by GMP record-keeping: who did what, when,
    The release's `SHA256SUMS` file lists the checksums for the downloads.
 
 2. **Connect a folder.** Open AQT from your desktop. Setup starts the recorder and asks for your name and signing passphrase. Choose the folder where your agent works and click **Connect**. To add a folder later, use **More → Projects → Connect a project…**.
-3. **Start an observed session.** After setup, open **Sessions** and choose **Start Claude Code, observed**. On Linux, **Sessions** also offers **Start Codex, observed**. Ask Claude Code to read a project file. Open that session in **Sessions** to see its activity, including the opened file on Linux. See signed decisions and verify or export the trail under **Log**.
+3. **Start an observed session.** After setup, open **Sessions** and choose **Start Claude Code, observed**. On Linux and macOS, **Sessions** also offers **Start Codex, observed**. Ask Claude Code to read a project file. Open that session in **Sessions** to see its activity, including the opened file on Linux. See signed decisions and verify or export the trail under **Log**.
 
 ## What AQT observes on each platform
+
+In 0.5.0, Codex can also report from a terminal you open yourself. Connect the folder, open Codex there and trust AQT's hooks with `/hooks`. **More → Projects** shows whether AQT has received the first report. The hooks cover shell commands, file edits, MCP and other local tools.
 
 The developer uses the 0.4.0 preview on one Linux computer, automated tests cover all three platforms, and human use with a real agent is so far limited to Linux.
 

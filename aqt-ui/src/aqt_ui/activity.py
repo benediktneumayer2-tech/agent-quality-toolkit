@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from aqt_evidence import actor, new_record, open_sink, platform, state_dir
+from aqt_evidence import SECRET_TOKEN, actor, new_record, open_sink, platform, state_dir
 
 from .activity_events import stamp
 from .views import ViewProblem
@@ -29,10 +29,13 @@ SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 LEGACY_REASONS = {"harness exited": "harness_exited", "stopped by you": "stopped", "AQT quit": "aqt_quit",
                   "tracer lost": "tracer_lost", "launcher lost": "tracer_lost", "network recorder lost": "tracer_lost"}
 ACTOR = actor("service", "service:aqt-activity")
+HIDDEN = b"[hidden]"
+SECRET_BYTES = re.compile(SECRET_TOKEN.pattern.encode())
 
 MESSAGES = {
     "activity_linux": ("Observed sessions need Linux.", "Beobachtete Sitzungen erfordern Linux."),
-    "activity_codex_linux": ("Observed Codex sessions need Linux.", "Beobachtete Codex-Sitzungen erfordern Linux."),
+    "activity_codex_linux": ("Start observed Codex sessions on Linux or macOS.",
+                             "Starte beobachtete Codex-Sitzungen unter Linux oder macOS."),
     "activity_egress": ("AQT’s network recorder is unavailable.", "Die Netzwerkaufzeichnung von AQT ist nicht verfügbar."),
     "activity_strace": ("Program tracing needs strace with --kill-on-exit.",
                         "Die Programmaufzeichnung benötigt strace mit --kill-on-exit."),
@@ -59,8 +62,10 @@ MESSAGES = {
     "not_allowed": ("This folder is no longer allowed.", "Dieser Ordner ist nicht mehr freigegeben."),
     "activity_socket_scan": ("AQT could not check a folder for local sockets.",
                              "AQT konnte einen Ordner nicht auf lokale Sockets prüfen."),
-    "activity_harness_choice": ("Choose Claude Code or Codex.", "Wähle Claude Code oder Codex."),
-    "activity_harness_macos": ("Choose Claude Code on macOS.", "Wähle Claude Code unter macOS."),
+    "activity_harness_choice": ("Choose Claude Code, Codex or pi.", "Wähle Claude Code, Codex oder pi."),
+    "activity_pi_node": ("Install Node.js to start pi.", "Installiere Node.js, um pi zu starten."),
+    "activity_pi_git_bash": ("Install Git for Windows to give pi Git Bash.", "Installiere Git für Windows, damit pi Git Bash nutzen kann."),
+    "activity_harness_macos": ("Choose Start Codex, observed on macOS.", "Wähle Codex beobachtet starten unter macOS."),
     "activity_read_only": ("Observed sessions cannot be changed in read-only mode.",
                            "Im schreibgeschützten Modus können beobachtete Sitzungen nicht geändert werden."),
     "activity_events_query": ("Check the event cursor, page size, and source filter.",
@@ -81,6 +86,17 @@ MESSAGES = {
     "activity_start": ("AQT could not start the observed session.", "AQT konnte die beobachtete Sitzung nicht starten."),
     "activity_seen": ("Only a lost or unobserved session can be marked as seen.",
                       "Nur eine verlorene oder nicht beobachtete Sitzung kann als gesehen markiert werden."),
+    "claude_login_macos": ("Claude Code needs its own sign-in for the box on macOS only.",
+                           "Claude Code braucht nur unter macOS eine eigene Anmeldung für die Box."),
+    "claude_login_input": ("Paste the whole token that claude setup-token showed. It starts with sk-ant-oat.",
+                           "Füge das ganze Token ein, das claude setup-token angezeigt hat. Es beginnt mit sk-ant-oat."),
+    "claude_login_api_key": ("This is an API key. Paste the sign-in token that claude setup-token showed. It starts "
+                             "with sk-ant-oat.",
+                             "Das ist ein API-Schlüssel. Füge das Anmelde-Token ein, das claude setup-token angezeigt "
+                             "hat. Es beginnt mit sk-ant-oat."),
+    "claude_login_keychain": ("AQT could not use your Keychain. Unlock it in Keychain Access, then try again.",
+                              "AQT konnte deinen Schlüsselbund nicht verwenden. Entsperre ihn in der "
+                              "Schlüsselbundverwaltung und versuche es dann erneut."),
 }
 
 COUNT_KEYS = (*COVERAGE, "tools", "unmatched", "runs_later")
@@ -138,6 +154,7 @@ class SessionLog:
         self.seq = 0
         self.launcher_fd: int | None = None
         self._journal_fd: int | None = None
+        self._hidden: tuple[bytes, ...] = ()
 
     @contextmanager
     def claim(self, *, create: bool = True):
@@ -180,10 +197,20 @@ class SessionLog:
                 rows[item["update"]].update(item["fields"])
         return rows, "sha256:" + hashlib.sha256(raw).hexdigest()
 
+    def hide(self, secret: str) -> None:
+        """Never write ``secret`` (the box sign-in): a command line or file change holding it is written with HIDDEN."""
+        self._hidden = (*self._hidden, secret.encode())
+
+    def _private(self, data: bytes) -> bytes:
+        """The line as written: the known secret and every Claude Code OAuth token (on any platform) as HIDDEN."""
+        for secret in self._hidden:
+            data = data.replace(secret, HIDDEN)
+        return SECRET_BYTES.sub(HIDDEN, data) if b"sk-ant-o" in data else data
+
     def _append(self, row: dict) -> None:
         if self._journal_fd is None:
             raise RuntimeError("the activity journal requires an active lock")
-        remaining = memoryview(_dump(row))
+        remaining = memoryview(self._private(_dump(row)))
         while remaining:
             remaining = remaining[os.write(self._journal_fd, remaining):]
 
@@ -206,7 +233,7 @@ class SessionLog:
 
     def save(self, session: dict) -> None:
         temp = self.header.with_suffix(".tmp")
-        _write_private(temp, _dump(session))
+        _write_private(temp, self._private(_dump(session)))
         if platform.IS_WINDOWS:
             # The CRT may briefly deny delete sharing while a concurrent reader reads the header.
             for _ in range(10):
@@ -372,7 +399,7 @@ class OutsideSession:
 
     def __init__(self, sid: str, record: dict):
         hook = record["_hook"]
-        self.session = {"id": sid, "project": hook["cwd"], "harness": "claude", "harness_version": hook["version"],
+        self.session = {"id": sid, "project": hook["cwd"], "harness": hook["harness"], "harness_version": hook["version"],
                         "started": record["time"], "ended": None, "state": "ended", "observed": "none", "origin": "outside",
                         "coverage": dict.fromkeys(COVERAGE, "off"), "grants": [], "notes": [],
                         "log_hash": None, "end_reason": None}
@@ -383,11 +410,16 @@ class OutsideSession:
         if action == "session.end":
             self.session["ended"] = record["time"]
         call_id = hook["call_id"]
-        if not call_id or not hook["tool"] or action not in ("tool.call", "tool.result", "hook.posttoolusefailure"):
+        if not call_id or not hook["tool"] or action not in ("tool.call", "tool.result", "tool.refused", "hook.posttoolusefailure"):
             return
         row = self.tools.setdefault(call_id, {"seq": len(self.tools) + 1, "t": record["time"], "source": "tool",
-                                              "tool": hook["tool"], "call_id": call_id, "summary": "", "result": None})
-        if action != "tool.call":
+                                              "tool": hook["tool"], "call_id": call_id, "summary": hook["summary"], "result": None})
+        for field in ("tool_origin", "parent_call_id"):
+            if hook[field]:
+                row[field] = hook[field]
+        if action == "tool.refused":
+            row["result"] = "refused"
+        elif action != "tool.call":
             row["result"] = "error" if hook["error"] or action == "hook.posttoolusefailure" else "ok"
 
     def view(self) -> dict:
@@ -521,7 +553,10 @@ class Sessions:
                 if isinstance(managed, str) and LAUNCHED_ID.fullmatch(managed):
                     sid = managed  # An explicitly unobserved launch has its own session header.
                 else:
-                    sid = "outside-" + hashlib.sha256(str(native or record["id"]).encode()).hexdigest()[:20]
+                    source = str(native or record["id"])
+                    if hook["harness"] == "pi":
+                        source = f"pi:{source}"
+                    sid = "outside-" + hashlib.sha256(source.encode()).hexdigest()[:20]
                 if sid not in sessions:
                     sessions[sid] = OutsideSession(sid, record)
                 sessions[sid].add(record)
@@ -654,17 +689,17 @@ class Sessions:
     def start(self, project, harness, connected, *, observe: bool = True) -> str:
         if not (platform.IS_LINUX or platform.IS_WINDOWS or platform.IS_MACOS):
             raise ActivityProblem("activity_linux", 501)
-        if harness not in ("claude", "codex"):
+        if harness not in ("claude", "codex", "pi"):
             raise ActivityProblem("activity_harness_choice", 400)
-        if platform.IS_MACOS and harness != "claude":
+        if platform.IS_MACOS and harness == "codex" and not observe:
             raise ActivityProblem("activity_harness_macos", 501)
         from .activity_grants import connected_project
         selected = connected_project(project, connected)
         if platform.IS_WINDOWS:
-            if harness != "claude":
+            if harness == "codex":
                 raise ActivityProblem("activity_codex_linux", 501)
             from .activity_windows import start
-            return start(selected, observe=observe)
+            return start(selected, harness=harness, observe=observe)
         try:
             if observe:
                 from .box_setup import box_status
