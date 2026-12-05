@@ -7,7 +7,8 @@
 // the button with these words, {press: id prefix} clicks the first button inside that element (a switch), {poll: true} runs
 // the periodic look at the queue, {route: true} draws the page again, {go: path} moves to another page; {read: id prefix}
 // reads a field's value into "reads", {options: id prefix} the values a list offers, {checked: id prefix} whether a box is
-// ticked as drawn. Add waitForRequest to a step to wait for that request before inspecting the page.
+// ticked as drawn. Add waitForRequest to a step to wait for that request before inspecting the page. A response with
+// __status: n is answered with that HTTP status.
 // Fields and keys of an open pad (a dialog) are found like those of the page. skip: ids of elements whose
 // words are left out of "words" (a setting that names what it switches on).
 import { readFileSync } from "node:fs";
@@ -132,7 +133,9 @@ globalThis.fetch = async (url, options) => {
   if (options && options.method === "POST") { posted.push(url); bodies.push(JSON.parse(options.body || "null")); }
   const answers = { ...defaults, ...responses };
   if (!Object.hasOwn(answers, url)) { unexpected.push(url); return { ok: false, status: 404, json: async () => ({ message: "not found" }) }; }
-  return { ok: true, status: 200, json: async () => answers[url] };
+  // an answer with __status stands for a refusal or failure with that HTTP status
+  const status = typeof answers[url]?.__status === "number" ? answers[url].__status : 200;
+  return { ok: status < 400, status, json: async () => answers[url] };
 };
 
 moduleUrl.searchParams.set("lang", lang);

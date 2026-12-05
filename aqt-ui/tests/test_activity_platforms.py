@@ -416,7 +416,8 @@ def test_a_mac_without_the_box_sign_in_shows_its_steps_before_claude_code_starts
         assert sentence in words, sentence
     assert words.index("Run this command") < words.index("Paste the token here.") < words.index("Start without it")
     # pasted and saved: the token goes once to the sign-in route, then Claude Code starts
-    page = start_claude(app_module, False, [{"set": "claude-token-", "value": f" {TOKEN}\n"}, {"click": "Save and start"}])
+    wrapped = f" {TOKEN[:24]}\n{TOKEN[24:60]}\r\n {TOKEN[60:]}\n"           # a terminal may wrap it
+    page = start_claude(app_module, False, [{"set": "claude-token-", "value": wrapped}, {"click": "Save and start"}])
     assert page["posted"] == [LOGIN, "/api/sessions"] and page["bodies"][0] == {"token": TOKEN}
     assert page["bodies"][1] == {"project": "/home/you/code/shop-api", "harness": "claude"}
     assert page["location"] == "/activity/s-mac-kl56"
@@ -437,9 +438,17 @@ def test_a_refused_token_is_not_kept_in_the_field(app_module):
     assert "Not saved: Paste the whole token that claude setup-token showed." in " ".join(page["words"])
 
 
-@pytest.mark.parametrize("saved, platform", [(True, "macos"), (None, "macos"), (False, "linux"), (False, "windows")])
+KEYCHAIN_DOWN = {"__status": 503, "ok": False, "reason_code": "claude_login_keychain", "message_code": "claude_login_keychain",
+                 "message": "AQT could not use your Keychain. Unlock it in Keychain Access, then try again.",
+                 "message_de": "AQT konnte deinen Schlüsselbund nicht verwenden."}
+
+
+@pytest.mark.parametrize("saved, platform", [(True, "macos"), (None, "macos"), ("down", "macos"), (False, "linux"),
+                                             (False, "windows")])
 def test_claude_code_starts_at_once_with_a_saved_sign_in_and_off_the_mac(app_module, saved, platform):
-    page = start_claude(app_module, saved, platform=platform, login=None if saved is not None else {"command": "x"})
+    """Saved, unknown (an older answer) or a Keychain that does not answer: the start goes on, never to the paste step."""
+    login = {"command": "x"} if saved is None else KEYCHAIN_DOWN if saved == "down" else None
+    page = start_claude(app_module, saved, platform=platform, login=login)
     assert page["posted"] == ["/api/sessions"] and page["location"] == "/activity/s-mac-kl56"
     assert (LOGIN in page["requested"]) == (platform == "macos")
     assert "First, sign Claude Code in for the box" not in " ".join(page["words"])
@@ -461,17 +470,27 @@ def test_settings_on_macos_save_replace_and_remove_the_box_sign_in(app_module):
     assert row["effect"].startswith("The box keeps your Keychain closed")
     words = " ".join(missing["words"])
     assert "Not set" in words and "Paste the token here." in words and "Save" in missing["words"]
-    saved = render(app_module, "/settings", "en", "macos", {**base, LOGIN: {"saved": True}}, [])
+    when = {"saved": True, "saved_at": "2026-12-05T08:04:26Z"}
+    saved = render(app_module, "/settings", "en", "macos", {**base, LOGIN: when}, [])
     words = " ".join(saved["words"])
     assert "Saved in your Keychain" in words and "Replace token…" in words and "Remove token" in words
     assert "Paste the token here." not in words
+    assert "Saved on 5 December 2026. A token from claude setup-token lasts one year." in words
+    assert "replace it here, then start a new session. /login in the box cannot save a sign-in." in words
+    assert "Remote Control and claude.ai connectors are not available in the box." in words
     replacing = render(app_module, "/settings", "en", "macos", {**base, LOGIN: {"saved": True}}, [], [{"click": "Replace token…"}])
     assert "Paste the token here." in " ".join(replacing["words"]) and "Keep the saved token" in " ".join(replacing["words"])
     removed = render(app_module, "/settings", "en", "macos", {**base, LOGIN: {"saved": True}}, [], [{"click": "Remove token"}])
     assert removed["posted"] == [LOGIN + "/remove"]
     assert "Removed from your Keychain." in " ".join(removed["words"]) and "Not set" in " ".join(removed["words"])
-    german = " ".join(render(app_module, "/settings", "de", "macos", {**base, LOGIN: {"saved": True}}, [])["words"])
+    german = " ".join(render(app_module, "/settings", "de", "macos", {**base, LOGIN: when}, [])["words"])
     assert "Anmeldung von Claude Code für die Box" in german and "Im Schlüsselbund gespeichert" in german
+    assert "Gespeichert am 5. Dezember 2026." in german and "/login kann in der Box keine Anmeldung speichern." in german
+    # a Keychain that does not answer: said so, with Try again, and no paste field as if nothing were saved
+    down = render(app_module, "/settings", "en", "macos", {**base, LOGIN: KEYCHAIN_DOWN}, [])
+    words = " ".join(down["words"])
+    assert "Keychain not available" in words and "Unlock it in Keychain Access" in words and "Try again" in words
+    assert "Paste the token here." not in words and "Not set" not in words
     # Linux and Windows have no such row and never ask
     for platform in ("linux", "windows"):
         page = render(app_module, "/settings", "en", platform, {**base, "/api/settings/observe-every-start": {"on": False, "folder": "/x", "changed": []}}, [])

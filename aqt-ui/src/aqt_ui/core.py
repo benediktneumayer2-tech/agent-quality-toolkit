@@ -590,7 +590,7 @@ class Core:
                 if route[3:] == ("terminal",):
                     return claude_login.open_terminal()
                 token = body.get("token")
-                req.secret = token.strip() if isinstance(token, str) else None     # scrubbed from answers and logs
+                req.secret = "".join(token.split()) if isinstance(token, str) else None  # kept out of answers, logs
                 return claude_login.save(token)
             return self._session_change(req, claude_sign_in)
         return problem(404, "not found")

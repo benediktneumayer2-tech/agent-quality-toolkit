@@ -56,6 +56,19 @@ def test_new_record_is_valid_and_rejects_bad_meaning():
     assert "type must be" in " ".join(validate_record({**record, "type": "Bad"}))
 
 
+def test_new_record_hides_claude_code_tokens_in_every_field():
+    access, refresh = "sk-ant-oat01-" + "Ab3_x-" * 15, "sk-ant-ort02-" + "Cd4-y_" * 15
+    data = {"command": f"echo {access}", "argv": ["--token", refresh], "out": (f"({access})",), access: 1}
+    record = new_record("trail.event", owner(), "act", reason=f"saw {refresh}", data=data)
+    text = canonical_json(record).decode()
+    assert "sk-ant-o" not in text and not validate_record(record)
+    assert record["data"] == {"command": "echo [hidden]", "argv": ["--token", "[hidden]"], "out": ("([hidden])",),
+                              "[hidden]": 1}
+    assert record["reason"] == "saw [hidden]"
+    plain = new_record("trail.event", owner(), "act", data={"key": "sk-ant-api03-other-and-sk-ant-oat1-short"})
+    assert plain["data"]["key"] == "sk-ant-api03-other-and-sk-ant-oat1-short"
+
+
 def test_signature_round_trip_and_tamper(signer, tmp_path):
     record = sign_record(records(1)[0], signer)
     keys = dict([load_public_key(tmp_path / "k.pub")])

@@ -6,8 +6,8 @@ from .chain import (GENESIS, ChainResult, checkpoint_matches, checkpoint_problem
                     verify_chain, verify_checkpoint)
 from .crypto import (Signer, generate_key, key_id, load_public_key, load_signer, public_key_from_raw, sign_record,
                      sign_statement, signer_from_seed, verify_record_signatures, verify_statement)
-from .record import (ACTOR_KINDS, MEANINGS, SPEC_VERSION, actor, new_id, new_record, record_content_hash, record_hash, subject,
-                     unsigned, utc_now, validate_record)
+from .record import (ACTOR_KINDS, MEANINGS, SECRET_TOKEN, SPEC_VERSION, actor, hide_secrets, new_id, new_record,
+                     record_content_hash, record_hash, subject, unsigned, utc_now, validate_record)
 from .conformance import ConformanceResult, conformance
 from .messages import Text, coded, text_join
 from .session import AgentContext, HumanCheckError, aqt_command, detect_agent_context, process_chain, require_human
@@ -28,5 +28,5 @@ __all__ = [
     "public_key_from_raw", "sign_statement", "signer_from_seed", "verify_statement",
     "ConformanceResult", "conformance",
     "RecordLineError", "checkpoint_problems", "parse_canonical_line",
-    "Text", "coded", "text_join", "writer_request", "aqt_command",
+    "Text", "coded", "text_join", "writer_request", "aqt_command", "SECRET_TOKEN", "hide_secrets",
 ]

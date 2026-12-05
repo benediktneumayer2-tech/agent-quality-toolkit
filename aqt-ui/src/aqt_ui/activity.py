@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from aqt_evidence import actor, new_record, open_sink, platform, state_dir
+from aqt_evidence import SECRET_TOKEN, actor, new_record, open_sink, platform, state_dir
 
 from .activity_events import stamp
 from .views import ViewProblem
@@ -30,6 +30,7 @@ LEGACY_REASONS = {"harness exited": "harness_exited", "stopped by you": "stopped
                   "tracer lost": "tracer_lost", "launcher lost": "tracer_lost", "network recorder lost": "tracer_lost"}
 ACTOR = actor("service", "service:aqt-activity")
 HIDDEN = b"[hidden]"
+SECRET_BYTES = re.compile(SECRET_TOKEN.pattern.encode())
 
 MESSAGES = {
     "activity_linux": ("Observed sessions need Linux.", "Beobachtete Sitzungen erfordern Linux."),
@@ -87,8 +88,12 @@ MESSAGES = {
                       "Nur eine verlorene oder nicht beobachtete Sitzung kann als gesehen markiert werden."),
     "claude_login_macos": ("Claude Code needs its own sign-in for the box on macOS only.",
                            "Claude Code braucht nur unter macOS eine eigene Anmeldung für die Box."),
-    "claude_login_input": ("Paste the whole token that claude setup-token showed. It starts with sk-ant-.",
-                           "Füge das ganze Token ein, das claude setup-token angezeigt hat. Es beginnt mit sk-ant-."),
+    "claude_login_input": ("Paste the whole token that claude setup-token showed. It starts with sk-ant-oat.",
+                           "Füge das ganze Token ein, das claude setup-token angezeigt hat. Es beginnt mit sk-ant-oat."),
+    "claude_login_api_key": ("This is an API key. Paste the sign-in token that claude setup-token showed. It starts "
+                             "with sk-ant-oat.",
+                             "Das ist ein API-Schlüssel. Füge das Anmelde-Token ein, das claude setup-token angezeigt "
+                             "hat. Es beginnt mit sk-ant-oat."),
     "claude_login_keychain": ("AQT could not use your Keychain. Unlock it in Keychain Access, then try again.",
                               "AQT konnte deinen Schlüsselbund nicht verwenden. Entsperre ihn in der "
                               "Schlüsselbundverwaltung und versuche es dann erneut."),
@@ -197,9 +202,10 @@ class SessionLog:
         self._hidden = (*self._hidden, secret.encode())
 
     def _private(self, data: bytes) -> bytes:
+        """The line as written: the known secret and every Claude Code OAuth token (on any platform) as HIDDEN."""
         for secret in self._hidden:
             data = data.replace(secret, HIDDEN)
-        return data
+        return SECRET_BYTES.sub(HIDDEN, data) if b"sk-ant-o" in data else data
 
     def _append(self, row: dict) -> None:
         if self._journal_fd is None:

@@ -22,9 +22,11 @@ SERVICE = "Agent Quality Toolkit - Claude Code in the box"
 VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
 COMMAND = "claude setup-token"
 NOT_FOUND = 44                      # errSecItemNotFound, as security's exit code
-# Loosely what `claude setup-token` prints (sk-ant-oat01-...): one line, no spaces, a sane length. The characters
-# are those of base64, so the token is written into JSON unchanged and a log line can be checked for it.
-TOKEN = re.compile(r"sk-ant-[A-Za-z0-9._~+/=-]{20,400}")
+# Loosely what `claude setup-token` prints: sk-ant-oat01- (or oat02- since Claude Code 2.1.332) and base64url
+# characters, a sane length. Every such token is also masked wherever AQT writes records (aqt_evidence.SECRET_TOKEN).
+TOKEN = re.compile(r"sk-ant-oat\d\d-[A-Za-z0-9_-]{20,400}")
+# the modification date of AQT's item, as `security find-generic-password` prints its attributes
+SAVED = re.compile(r'"mdat"<timedate>=0x[0-9A-Fa-f]+\s+"(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})Z')
 # Runs in Terminal, outside the box. It removes itself first; the token appears only in that window.
 SCRIPT = """#!/bin/sh
 rm -f -- "$0"
@@ -52,8 +54,9 @@ def _account() -> str:
     return name
 
 
-def _security(*args: str, stdin: str | None = None, timeout: float = 120) -> subprocess.CompletedProcess:
-    """Run /usr/bin/security. Its output is never logged or shown: with -w it is the token."""
+def _security(*args: str, stdin: str | None = None, timeout: float | None = None) -> subprocess.CompletedProcess:
+    """Run /usr/bin/security. Its output is never logged or shown: with -w it is the token. No time limit by default:
+    a locked Keychain shows macOS's unlock dialog, which waits for the person."""
     try:
         return subprocess.run([SECURITY, *args], input=stdin, capture_output=True, text=True, timeout=timeout,
                               env=system_env())
@@ -62,19 +65,25 @@ def _security(*args: str, stdin: str | None = None, timeout: float = 120) -> sub
 
 
 def clean(token) -> str:
-    value = token.strip() if isinstance(token, str) else ""
+    """The pasted token without any whitespace (a terminal may wrap it across lines)."""
+    value = "".join(token.split()) if isinstance(token, str) else ""
+    if value.startswith("sk-ant-api"):
+        raise ActivityProblem("claude_login_api_key", 400)
     if not TOKEN.fullmatch(value):
         raise ActivityProblem("claude_login_input", 400)
     return value
 
 
 def status() -> dict:
-    """Whether AQT's item is in the Keychain. Reads the item's attributes only, never the token."""
+    """Whether AQT's item is in the Keychain, and when it was saved. Reads the item's attributes only, never the token.
+    Exit 44 means no token; any other failure means the Keychain is not available (not "nothing saved")."""
     _macos()
     result = _security("find-generic-password", "-a", _account(), "-s", SERVICE, timeout=20)
     if result.returncode not in (0, NOT_FOUND):
         raise ActivityProblem("claude_login_keychain")
-    return {"saved": result.returncode == 0, "command": COMMAND}
+    found = SAVED.search(result.stdout) if result.returncode == 0 else None
+    saved_at = "{}-{}-{}T{}:{}:{}Z".format(*found.groups()) if found else None
+    return {"saved": result.returncode == 0, "saved_at": saved_at, "command": COMMAND}
 
 
 def read() -> str | None:

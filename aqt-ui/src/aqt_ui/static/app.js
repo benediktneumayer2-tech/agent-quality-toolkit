@@ -5428,7 +5428,7 @@ function claudeLoginSteps({ saveLabel, onSaved }) {
     "aria-describedby": `claude-token-hint-${n}`, disabled: !can });
   const save = h("button", { class: "key", type: "button", disabled: !can }, icon("key"), h("span", { text: saveLabel }));
   const send = async () => {
-    const token = field.value.trim();
+    const token = field.value.replace(/\s+/g, "");      // a terminal may wrap the token across lines
     field.value = "";                         // the page keeps no copy, whatever the answer
     if (!token) { refused(t("Paste the token first.")); field.focus(); return; }
     save.disabled = true;
@@ -5469,41 +5469,58 @@ async function claudeLoginFirst(harness, slot, start) {
   title.focus();
   return false;
 }
-// Settings › Observation on a Mac: the box sign-in, saved or not, with Replace and Remove. An older core without the
-// route shows no row.
+// Settings › Observation on a Mac: the box sign-in, saved (since when) or not, with Replace and Remove. An older core
+// without the route shows no row; a Keychain that does not answer says so and offers no paste field, as if nothing
+// were saved.
 async function claudeLoginSetting() {
   const can = !!(S.mode && S.mode.decisions);
-  let state = await api("/api/settings/claude-login").then((data) => (data.saved ? "saved" : "missing")).catch((error) => error);
+  let state = null;           // {saved, saved_at} or the error
+  const load = async () => { state = await api("/api/settings/claude-login").catch((error) => error); };
+  await load();
   if (state instanceof Error && (state.status === 404 || state.status === 501)) return null;
   const control = h("span");
   const body = h("div", { class: "cl-setting" });
   const out = h("div", { "aria-live": "polite" });
   const said = (ok, words) => put(clear(out), h("p", { class: `result ${ok ? "ok" : "refused"}`, role: ok ? "status" : null, text: words }));
+  const savedOn = (iso) => {
+    const d = new Date(iso || "");
+    return isNaN(d) ? null : d.toLocaleDateString(LANG === "de" ? "de-DE" : "en-GB", { day: "numeric", month: "long", year: "numeric" });
+  };
   const draw = (replacing) => {
-    const saved = state === "saved";
+    if (state instanceof Error) {
+      put(clear(control), lampWord("blocked", t("Keychain not available")));
+      const again = wideKey(t("Try again"), "refresh", async () => { await load(); clear(out); draw(false); });
+      put(clear(body), h("p", { class: "result refused", text: msgOf(state.data, "message") || state.message }), h("div", { class: "setting-keys cl-keys" }, again));
+      return;
+    }
+    const saved = state.saved === true;
+    const date = saved ? savedOn(state.saved_at) : null;
     put(clear(control), lampWord(saved ? "finished" : "off", saved ? t("Saved in your Keychain") : t("Not set")));
-    put(clear(body), h("p", { class: "setting-effect", text: saved && !replacing
-      ? t("Claude Code in the box signs in with the token in your Keychain. Your login outside the box stays as it is.")
-      : t("The box keeps your Keychain closed, so Claude Code cannot log in there. Give it a sign-in token once.") }),
-    state instanceof Error ? errorBox(state) : null);
     if (saved && !replacing) {
+      put(clear(body), h("p", { class: "setting-effect", text: t("Claude Code in the box signs in with the token in your Keychain. Your login outside the box stays as it is.") }),
+        h("p", { class: "cl-hint", text: date ? t("Saved on {date}. A token from claude setup-token lasts one year.", { date }) : t("A token from claude setup-token lasts one year.") }),
+        h("p", { class: "cl-hint", text: t("To renew it, run claude setup-token again and replace it here, then start a new session. /login in the box cannot save a sign-in.") }),
+        h("p", { class: "cl-hint", text: t("With this token, Remote Control and claude.ai connectors are not available in the box.") }));
       const replace = wideKey(t("Replace token…"), "refresh", () => { clear(out); draw(true); body.querySelector("button.key")?.focus(); });
       const remove = wideKey(t("Remove token"), "x", async () => {
         const { status, data } = await post("/api/settings/claude-login/remove", {});
         if (status !== 200 || !data || data.ok === false) { said(false, `${t("Not removed:")} ${answerWhy(status, data)}`); return; }
-        state = "missing";
+        state = { saved: false, saved_at: null };
         draw(false);
-        said(true, t("Removed from your Keychain. Claude Code in the box asks you to log in again."));
+        said(true, t("Removed from your Keychain. The next observed start asks for a token again."));
       });
       replace.disabled = remove.disabled = !can;
       put(body, h("div", { class: "setting-keys cl-keys" }, replace, remove));
       return;
     }
-    put(body, claudeLoginSteps({ saveLabel: t("Save"), onSaved: async () => {
-      state = "saved";
-      draw(false);
-      said(true, t("Saved in your Keychain. Claude Code in the box signs in with it from the next start."));
-    } }), replacing ? h("p", { class: "cl-anyway" }, frQuiet(t("Keep the saved token"), () => { draw(false); body.querySelector("button.key")?.focus(); })) : null);
+    put(clear(body), h("p", { class: "setting-effect", text: t("The box keeps your Keychain closed, so Claude Code cannot log in there. Give it a sign-in token once.") }),
+      claudeLoginSteps({ saveLabel: t("Save"), onSaved: async () => {
+        await load();
+        if (state instanceof Error) state = { saved: true, saved_at: null };
+        draw(false);
+        said(true, t("Saved in your Keychain. Claude Code in the box signs in with it from the next start."));
+      } }),
+      replacing ? h("p", { class: "cl-anyway" }, frQuiet(t("Keep the saved token"), () => { draw(false); body.querySelector("button.key")?.focus(); })) : null);
   };
   draw(false);
   return settingsPlate(t("Claude Code sign-in for the box"), settingRow({ id: "claude-login", label: t("Claude Code sign-in for the box"), control, more: [body, out] }));
