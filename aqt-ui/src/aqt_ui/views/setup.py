@@ -25,6 +25,7 @@ from typing import Callable
 
 from aqt_evidence import Text, state_dir
 
+from ..activity_grants import safe_grant
 from ..config import CONFIG_LOCK, UiConfig, load_config, remove_project, replace_text, set_project_checks
 from . import Stale, UsageProblem, coded_fields, message, require
 from .codex_reporting import reporting
@@ -267,7 +268,7 @@ def enrol(*, name: str, role: str, signer: str, passphrase: str, human_check: Ca
 
 
 # -- projects ----------------------------------------------------------------------------------------------
-def _project_ctx(path: str, say=_quiet, *, config_path: Path | None = None):
+def _project_ctx(path: str, say=_quiet, *, config_path: Path | None = None, connecting: bool = False):
     _checks, project = _cli()
     if not str(path or "").strip():
         raise UsageProblem("choose a folder")
@@ -275,8 +276,13 @@ def _project_ctx(path: str, say=_quiet, *, config_path: Path | None = None):
     if not candidate.is_absolute():
         raise UsageProblem("give the folder as a full path, for example ~/code/my-project")
     try:
+        if connecting:
+            home = Path.home().resolve()
+            safe_grant(candidate, home, connecting=True)
         root, git = project.resolve_root(candidate)
-    except (OSError, ValueError) as error:
+        if connecting and root != candidate:
+            safe_grant(root, home, connecting=True)
+    except (OSError, ValueError, RuntimeError) as error:
         raise UsageProblem(str(error)) from error
     return project.ProjectContext(root=root, git=git, say=say, yes=True, ui_config=config_path)
 
@@ -395,7 +401,7 @@ def _project_config(path: Path) -> UiConfig:
 def project_preview(path: str, config_path: Path) -> dict:
     """What ``aqt project init DIR`` would write, item by item, without writing anything."""
     checks, project = _cli()
-    ctx = _project_ctx(path, config_path=config_path)
+    ctx = _project_ctx(path, config_path=config_path, connecting=True)
     config = _project_config(config_path)
     ctx.change_checks = _listed(config, ctx.root) and config.change_checks_on(ctx.root)
     rows = _project_rows(checks, project, ctx, preview=True)
@@ -413,7 +419,7 @@ def project_connect(path: str, items, *, change_checks: bool, config_path: Path)
     if not chosen:
         raise UsageProblem("choose at least one item")
     said: list[str] = []
-    ctx = _project_ctx(path, say=said.append, config_path=config_path)
+    ctx = _project_ctx(path, say=said.append, config_path=config_path, connecting=True)
     config = _project_config(config_path)
     connected = _listed(config, ctx.root)
     already_on = connected and config.change_checks_on(ctx.root)

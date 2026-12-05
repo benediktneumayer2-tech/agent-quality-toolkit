@@ -217,7 +217,8 @@ class Core:
         except ActivityProblem as error:
             fields = {"reason_text": str(error)} if request.path.rstrip("/") in (
                 "/api/projects/grants", "/api/projects/grants/remove") else {}
-            response = Response(error.status, {"ok": False, "reason_code": error.code, **fields, **activity_words(error.code)})
+            response = Response(error.status, {"ok": False, "reason_code": error.code, **fields,
+                                               **activity_words(error.code, error.path)})
         except ViewProblem as error:
             response = problem(error.status, str(error),
                                **({"install": error.install} if isinstance(error, NotInstalled) else {}),

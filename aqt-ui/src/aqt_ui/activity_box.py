@@ -27,7 +27,8 @@ from aqt_egress.netns import PROXY_PORT, open_listeners, system_tool
 from aqt_evidence import platform, state_dir
 
 from .activity import (COVERAGE, SESSION_ID, ActivityProblem, SessionLog, _dump, _write_private,
-                       control_address, control_listener, folder, local_peer, new_session, observation, system_env, words)
+                       control_address, control_listener, folder, local_peer, new_session, observation, startup_failure,
+                       system_env, words)
 from .activity_events import (GATE_NAME, GATE_SHELL, READ_TRACE_CALLS, TRACE_CALLS, Programs, file_changes,
                               interim_baseline, manifest, stamp)
 from .activity_grants import (CACHE_PATHS, DEV_TOOLS, SYSTEM_FOLDERS, SYSTEM_LINKS, Mounts, host_sockets,
@@ -968,15 +969,13 @@ def main() -> int:
                     result = (run_unobserved(log, selected, harness, sock) if terminal is None
                               else run(log, selected, harness, sock, terminal=terminal))
                 except Exception as error:
-                    code = error.code if isinstance(error, ActivityProblem) else "activity_start"
                     with suppress(OSError):
-                        sock.sendall(_dump({"code": code}))
+                        sock.sendall(_dump(startup_failure(error)))
                     raise
     except KeyboardInterrupt:
         result = 128 + signal.SIGINT
     except Exception as error:
-        code = error.code if isinstance(error, ActivityProblem) else "activity_start"
-        problem = words(code)
+        problem = words(error.code, error.path) if isinstance(error, ActivityProblem) else words("activity_start")
         print(problem["message"], problem["message_de"], sep="\n", file=sys.stderr)
         result = 1
     finally:

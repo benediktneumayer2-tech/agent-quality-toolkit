@@ -14,7 +14,8 @@ import time
 
 from aqt_evidence import SinkError, pipes, platform
 
-from .activity import ActivityProblem, SessionLog, _dump, _write_private, folder, LAUNCHED_ID, new_session, system_env
+from .activity import (LAUNCHED_ID, ActivityProblem, SessionLog, _dump, _write_private, folder, new_session,
+                       startup_failure, system_env)
 from .activity_events import FileRoot, _aqt_hook, file_changes, interim_baseline, stamp
 from .activity_grants import project_grants, safe_grant
 from .activity_hooks import MAX_REQUEST, hook_input, record_hook
@@ -52,7 +53,7 @@ def start(project: Path, *, observe: bool, harness: str = "claude") -> str:
         except (OSError, ValueError) as error:
             raise ActivityProblem("activity_start") from error
         if not result.get("ready"):
-            raise ActivityProblem(result.get("code") or "activity_start")
+            raise ActivityProblem(result.get("code") or "activity_start", path=result.get("path"))
     except BaseException:
         if process.poll() is None:
             process.kill()
@@ -424,7 +425,7 @@ def main() -> int:
         return 0
     except Exception as error:
         if not (log.directory / READY).is_file():
-            _reply(log.directory, ready=False, code=error.code if isinstance(error, ActivityProblem) else "activity_start")
+            _reply(log.directory, ready=False, **startup_failure(error))
         raise
 
 

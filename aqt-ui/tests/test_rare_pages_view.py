@@ -122,6 +122,28 @@ def render(app_module, path, lang="en", **extra):
 MODULE_ON = {"quality_module": True}
 
 
+def test_setup_resumed_at_the_summary_checks_observation(app_module):
+    responses = {**RESPONSES, "/api/setup/state": {"step": "tray", "resume": True},
+                 "/api/setup/box": {"available": False, "reason_code": "strace_missing", "fix": "admin_prompt"},
+                 "/api/settings/autostart": {"available": False}}
+    page = render(app_module, "/welcome", platform="linux", projects=[PROJECT["root"]], responses=responses)
+    assert "This computer cannot observe yet." in page["words"]
+    assert "Observation" in page["words"] and "Observed" not in page["words"]
+    assert "AQT watches from outside: programs, connections, file changes." not in page["words"]
+    assert "/api/setup/box" in page["requested"]
+
+
+def test_trail_session_records_use_a_label_that_fits_unobserved_sessions(app_module):
+    route = "/api/trail/records?offset=0&limit=100"
+    data = RESPONSES[route]
+    session = {**data["rows"][0], "type": "activity.session", "action": "started",
+               "subject": {"kind": "activity.session", "ref": "s-1"}}
+    responses = {**RESPONSES, route: {**data, "types": ["activity.session"], "rows": [session]}}
+    page = render(app_module, "/log/trail", responses=responses)
+    assert "Agent session" in page["words"]
+    assert "Observed session" not in page["words"]
+
+
 def test_a_link_to_a_held_page_selects_it_whatever_its_state(app_module):
     for path in ("/log/held?item=W2", "/records/held?item=W2"):      # the address of 0.4, and of 0.3's Records
         page = render(app_module, path)

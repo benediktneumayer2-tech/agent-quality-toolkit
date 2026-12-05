@@ -2494,7 +2494,7 @@ const EVENT_WORDS = {
   "validate.run": "Validation run", "validate.report": "Validation report", "validate.qualification": "Qualification",
   "validate.requalification": "Requalification needed", "egress.session": "Outbound session", "egress.request": "Outbound request",
   "ui.review_params.kept": "Review values kept", "ui.review_params.reset": "Built-in review values restored",
-  "ui.test_mode.off": "Test mode switched off", "activity.session": "Observed session", "ui.session.seen": "Session marked as seen",
+  "ui.test_mode.off": "Test mode switched off", "activity.session": "Agent session", "ui.session.seen": "Session marked as seen",
 };
 const EVENT_ACTIONS = { "service.start": "Background service started", "service.stop": "Background service stopped", "clock.jump": "Clock jump noted" };
 function eventWords(r) {
@@ -4672,7 +4672,7 @@ async function renderWelcome(main) {
   }
   const step = setupStep();
   if (W.step !== step) { W.step = step; W.sub = ""; }
-  await loadCoverageProjects();
+  await loadCoverage();
   const readOnly = !S.mode || !S.mode.decisions;
   const body = h("section", { class: "col fr", "aria-labelledby": "step-title" });
   put(clear(main), body);
@@ -4690,13 +4690,15 @@ async function renderWelcome(main) {
     W.step = setupStep();
     W.sub = "";
     W.problem = "";
-    await loadCoverageProjects();
+    await loadCoverage();
     draw();
   };
   const machine = machineName();
 
-  async function loadCoverageProjects() {
-    if (!["tray", "done"].includes(W.step) || !connectedProjects().length) return;
+  async function loadCoverage() {
+    if (!["tray", "done"].includes(W.step) || !S.mode?.decisions) return;
+    if (!W.box) W.box = await api("/api/setup/box").catch(() => null);
+    if (!connectedProjects().length) return;
     const data = await api("/api/projects").catch(() => null);
     if (data) S.projects = data.projects.filter((p) => !p.missing);
   }
@@ -4752,14 +4754,16 @@ async function renderWelcome(main) {
     const codex = harnessesOn(S.platform).includes("codex");
     const projects = connectedProjects();
     const codexProjects = (S.projects || []).filter((p) => ["waiting", "reported"].includes(p?.codex_reporting?.state));
-    const boxOff = S.platform !== "windows" && !!(W.box && !W.box.available);
+    const boxAvailable = W.box?.unknown ? undefined : W.box?.available;
+    const canObserve = S.platform === "windows" || boxAvailable === true;
+    const observation = canObserve ? t("AQT watches from outside: programs, connections, file changes.")
+      : boxAvailable === false ? t("This computer cannot observe yet.") : t("AQT could not check whether this computer can observe sessions.");
     const level = (glyph, label, who, words) => h("div", { class: "fr-grant" }, icon(glyph), h("dt", { text: label }),
       h("dd", {}, h("strong", { text: who }), " ", words));
     return [h("div", { class: "screen au-screen fr-grants fr-covers" }, h("p", { class: "legend", text: t("What AQT covers now") }),
       h("dl", {},
-        level("eye", t("Observed"), codex ? t("Claude Code, Codex or pi, started from AQT.") : t("Claude Code or pi, started from AQT."),
-          boxOff ? t("This computer cannot observe yet.")
-            : t("AQT watches from outside: programs, connections, file changes.")),
+        level(canObserve ? "eye" : "eye-off", t(canObserve ? "Observed" : "Observation"),
+          codex ? t("Claude Code, Codex or pi, started from AQT.") : t("Claude Code or pi, started from AQT."), observation),
         level("message-2", t("Reported"), projects.length === 1 ? t("Claude Code in {project}, however you start it.", { project: baseName(projects[0]) })
           : projects.length ? t("Claude Code in your connected folders, however you start it.") : t("No folder is connected yet."),
           projects.length ? [t("AQT checks pages that Claude Code fetches. With AQT's extension enabled, pi reports its tool steps in connected folders."),
@@ -4773,8 +4777,8 @@ async function renderWelcome(main) {
         level("eye-off", t("Not recorded"), t("Self-started sessions without AQT's hooks or pi extension."),
           t("AQT neither sees nor controls them.")))),
     S.platform === "windows" && W.box?.pi_git_bash_missing ? h("p", { class: "rev", text: t("Install Git for Windows to give pi Git Bash.") }) : null,
-    boxOff ? null : h("p", { class: "rev" }, icon("player-play", "s"),
-      h("span", { text: t("Choose a Start option on the Overview or under Sessions.") }))];
+    canObserve ? h("p", { class: "rev" }, icon("player-play", "s"),
+      h("span", { text: t("Choose a Start option on the Overview or under Sessions.") })) : null];
   }
   // The technical part of coversPart, for Details.
   function coversDetails() {

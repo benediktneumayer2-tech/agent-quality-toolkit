@@ -2121,6 +2121,7 @@ export const DE = {
   "Claude Code, started from AQT.": "Claude Code, aus AQT gestartet.",
   "This computer cannot observe yet: such sessions are only reported.": "Dieser Computer kann noch nicht beobachten: Solche Sitzungen werden nur gemeldet.",
   "This computer cannot observe yet.": "Dieser Computer kann noch nicht beobachten.",
+  "AQT could not check whether this computer can observe sessions.": "AQT konnte nicht prüfen, ob dieser Computer Sitzungen beobachten kann.",
   "AQT watches from outside: programs, connections, file changes.": "AQT beobachtet von außen: Programme, Verbindungen, Dateiänderungen.",
   "Claude Code in {project}, however you start it.": "Claude Code in {project}, egal wie du es startest.",
   "Claude Code in your connected folders, however you start it.": "Claude Code in deinen verbundenen Ordnern, egal wie du es startest.",

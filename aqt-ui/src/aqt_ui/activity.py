@@ -44,8 +44,15 @@ MESSAGES = {
     "activity_terminal": ("AQT could not start a system terminal.", "AQT konnte kein Systemterminal starten."),
     "activity_harness": ("AQT could not find the selected agent.", "AQT konnte den ausgewählten Agenten nicht finden."),
     "activity_project": ("Choose a connected project folder.", "Wähle einen verbundenen Projektordner."),
-    "activity_grants": ("The project overlaps folders that AQT keeps outside the box.",
-                        "Der Projektordner überschneidet sich mit Ordnern, die AQT außerhalb der Box hält."),
+    "activity_grants": ("A folder this session needs overlaps {path}, which AQT keeps outside the box.",
+                        ("Ein Ordner, den diese Sitzung benötigt, überschneidet sich mit {path}. "
+                         "AQT hält diesen Pfad außerhalb der Box.")),
+    "activity_project_overlap": (
+        ("This folder overlaps {path}, which AQT keeps outside the box. "
+         "Choose your project folder, for example the one you open in your editor."),
+        ("Der gewählte Ordner überschneidet sich mit {path}. AQT hält diesen Pfad außerhalb der Box. "
+         "Wähle deinen Projektordner, zum Beispiel den Ordner, den du im Editor öffnest."),
+    ),
     "activity_grant_input": ("Choose an existing folder and how the agent may use it.",
                              "Wähle einen vorhandenen Ordner und wie der Agent ihn nutzen darf."),
     "home_folder": ("Choose a folder inside your home folder.", "Wähle einen Ordner innerhalb deines Home-Ordners."),
@@ -102,15 +109,23 @@ MESSAGES = {
 COUNT_KEYS = (*COVERAGE, "tools", "unmatched", "runs_later")
 
 
-def words(code: str) -> dict:
+def words(code: str, path: str | None = None) -> dict:
     en, de = MESSAGES[code]
-    return {"message": en, "message_code": code, "message_args": {}, "message_de": de}
+    return {"message": en.format(path=path or "a protected location"), "message_code": code,
+            "message_args": {"path": path} if path is not None else {},
+            "message_de": de.format(path=path or "einem geschützten Pfad")}
 
 
 class ActivityProblem(ViewProblem):
-    def __init__(self, code: str, status: int = 503):
-        self.code, self.status = code, status
-        super().__init__(MESSAGES[code][0])
+    def __init__(self, code: str, status: int = 503, *, path: str | None = None):
+        self.code, self.status, self.path = code, status, path
+        super().__init__(words(code, path)["message"])
+
+
+def startup_failure(error: Exception) -> dict:
+    if isinstance(error, ActivityProblem):
+        return {"code": error.code, "path": error.path}
+    return {"code": "activity_start"}
 
 
 def folder() -> Path:
@@ -693,8 +708,10 @@ class Sessions:
             raise ActivityProblem("activity_harness_choice", 400)
         if platform.IS_MACOS and harness == "codex" and not observe:
             raise ActivityProblem("activity_harness_macos", 501)
-        from .activity_grants import connected_project
+        from .activity_grants import connected_project, safe_grant
         selected = connected_project(project, connected)
+        if observe:
+            safe_grant(selected, Path.home().resolve())
         if platform.IS_WINDOWS:
             if harness == "codex":
                 raise ActivityProblem("activity_codex_linux", 501)
@@ -735,11 +752,12 @@ class Sessions:
                     raise ActivityProblem("activity_start")
                 conn.settimeout(90)
                 with conn.makefile("rb") as hello:
-                    response = json.loads(hello.readline(4096))
+                    response = json.loads(hello.readline(65536))
             except (OSError, ValueError) as error:
                 raise ActivityProblem("activity_start") from error
         if response.get("ready") is not True:
-            raise ActivityProblem(response.get("code") if response.get("code") in MESSAGES else "activity_start")
+            code = response.get("code")
+            raise ActivityProblem(code if code in MESSAGES else "activity_start", path=response.get("path"))
         return session
 
     def stop(self, session: str) -> dict:

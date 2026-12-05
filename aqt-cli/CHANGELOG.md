@@ -2,6 +2,7 @@
 
 ## 0.5.0 — unreleased
 
+- **Connect** names the protected folder when a project overlaps agent data or AQT's own files. Observed starts name the same overlap, and the setup summary checks observation again after a window reload.
 - Connect and `aqt project init` can enable AQT's global pi extension for a folder. Remove unregisters the folder and removes the extension when its last folder is removed.
 - On Linux, `aqt project init` adds Codex recording hooks to `.codex/hooks.json`. It backs up existing settings and `aqt project remove` removes AQT's entries.
 - **Connect** and `aqt project init` also install Codex reporting hooks on macOS and Windows. AQT remembers when it installed them so it can check later sessions.
