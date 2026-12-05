@@ -577,6 +577,22 @@ class Core:
             return self._setup_step(req, lambda _body: _desktop_only(), status=501)
         if route == ("POST", "settings", "autostart", "authorize"):
             return self._setup_step(req, _authorize_autostart)
+        # macOS: Claude Code's sign-in for the box, a token kept in the Keychain (claude_login.py); never echoed
+        if route == ("GET", "settings", "claude-login"):
+            from .claude_login import status
+            return Response(200, status())
+        if route[:3] == ("POST", "settings", "claude-login") and route[3:] in ((), ("remove",), ("terminal",)):
+            from . import claude_login
+
+            def claude_sign_in(body):
+                if route[3:] == ("remove",):
+                    return claude_login.remove()
+                if route[3:] == ("terminal",):
+                    return claude_login.open_terminal()
+                token = body.get("token")
+                req.secret = token.strip() if isinstance(token, str) else None     # scrubbed from answers and logs
+                return claude_login.save(token)
+            return self._session_change(req, claude_sign_in)
         return problem(404, "not found")
 
     def _disconnect(self, body: dict) -> dict:

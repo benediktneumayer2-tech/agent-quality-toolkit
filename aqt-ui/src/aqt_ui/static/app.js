@@ -5053,7 +5053,9 @@ async function renderWelcome(main) {
     const observed = !W.box || W.box.available;
     const error = W.problem || (W.box?.declined && W.box.message);
     const out = h("div", { class: "fr-out break", "aria-live": "polite" }, error ? frLine("failed", error) : null);
+    const login = h("div", { class: "cl-slot" });
     const start = async (observe) => {
+      clear(login);
       put(clear(out), frLine("running", t("Opening a terminal…")));
       let answer;
       try { answer = await post("/api/sessions", observe ? { project: W.project, harness: "claude" } : { project: W.project, harness: "claude", observe: false }); }
@@ -5103,9 +5105,9 @@ async function renderWelcome(main) {
             grant("eye", t("Read"), t("System programs, Claude Code, AQT's recorder and installed developer tools.")),
             grant("lock", t("Cannot see"), t("The rest of your home folder, SSH keys, passwords, browser data and local services.")),
             grant("world", t("Reach"), t("The internet, only through AQT. AQT notes every connection.")))),
-        restart, codex, out],
+        restart, codex, login, out],
       does: t("Records every program, connection and file change of the session. You find them under Sessions."),
-      key: frKey(t("Start Claude Code"), () => start(true), "player-play"),
+      key: frKey(t("Start Claude Code"), async () => { if (await claudeLoginFirst("claude", login, () => start(true))) await start(true); }, "player-play"),
       after: frQuiet(t("Start it later"), async () => { if (await markStep("project")) await advance(); }),
       details: [h("p", { class: "small muted break", text: t("Project folder: {path}", { path: W.project }) }),
         h("p", { class: "small muted break", text: t("The box gives Claude Code write access to the project, linked Git worktree data, its own state, a download cache kept between observed sessions, and a temporary home and /tmp. It gives read access to /usr, /etc, /opt, Claude Code's installation, AQT's recorder and developer tools such as uv, Node and Rust. Extra folders use the access you chose for the project. The rest of your home folder, SSH and GnuPG keys, password stores, browser profiles, the desktop session and the Docker socket stay hidden.") }),
@@ -5344,10 +5346,17 @@ function startModule({ project } = {}) {
   const say = () => { conseq.textContent = vis(t(startWords(S.platform), { project: baseName(chosen) })); };
   say();
   const out = h("div", { class: "act-start-out", "aria-live": "polite" });
+  const login = h("div", { class: "cl-slot" });
   const keys = harnessesOn(S.platform).map((harness) => {
     const key = h("button", { class: "key wide", type: "button", disabled: !can },
       icon("player-play"), h("span", { class: "key-words", text: t(START_KEYS[harness]) }));
-    key.addEventListener("click", () => startSession(chosen, harness, key, out));
+    key.addEventListener("click", async () => {
+      key.disabled = true;
+      clear(login);
+      const now = await claudeLoginFirst(harness, login, () => startSession(chosen, harness, key, out));
+      if (key.isConnected) key.disabled = !can;
+      if (now) await startSession(chosen, harness, key, out);
+    });
     return key;
   });
   let pick = null;
@@ -5364,7 +5373,7 @@ function startModule({ project } = {}) {
       { command: "codex -c cli_auth_credentials_store=file login" }) }) : null;
   return put(box, pick, codexLogin, h("div", { class: "act-start-keys" }, keys), conseq,
     can ? null : h("p", { class: "rev" }, icon("lock"), h("span", {}, `${t("Read-only")}. `, t("Open AQT yourself to start a session."))),
-    out);
+    login, out);
 }
 async function startSession(project, harness, key, out) {
   key.disabled = true;
@@ -5383,6 +5392,121 @@ async function startSession(project, harness, key, out) {
   } catch (error) {
     put(out, errorBox(error));
   } finally { if (key.isConnected) key.disabled = !(S.mode && S.mode.decisions); }
+}
+
+// macOS: Claude Code's sign-in for AQT's box (GET /api/settings/claude-login {saved}; POST it with {token}, POST …/remove,
+// POST …/terminal). The box keeps the Keychain closed, and Claude Code saves a /login only there, so /login fails in the
+// box. A token from `claude setup-token`, run once outside the box, signs it in instead; the core keeps it in the
+// Keychain. The page sends the token once and keeps no copy: the field is emptied at once, and no answer contains it.
+const SETUP_TOKEN = "claude setup-token";
+// true or false; null when it is not known (an older core, or the Keychain did not answer)
+async function claudeLoginSaved() {
+  try { const data = await api("/api/settings/claude-login"); return typeof data.saved === "boolean" ? data.saved : null; }
+  catch (error) { return null; }
+}
+function answerWhy(status, data) { return refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`; }
+let loginCount = 0;
+// The two steps: run claude setup-token in Terminal (a key opens it there, outside the box; the command to copy is
+// beside it), then paste the token. onSaved runs once the core has saved it.
+function claudeLoginSteps({ saveLabel, onSaved }) {
+  const can = !!(S.mode && S.mode.decisions);
+  const n = ++loginCount;
+  const out = h("div", { class: "cl-out", "aria-live": "polite" });
+  const refused = (words) => put(clear(out), h("p", { class: "result refused", text: words }));
+  const terminal = h("button", { class: "key", type: "button", disabled: !can }, icon("terminal-2"), h("span", { text: t("Open Terminal") }));
+  terminal.addEventListener("click", async () => {
+    terminal.disabled = true;
+    try {
+      const { status, data } = await post("/api/settings/claude-login/terminal", {});
+      if (status === 200 && data && data.ok !== false) put(clear(out), h("p", { class: "result ok", role: "status", text: t("Terminal opens. Sign in in your browser, then copy the token.") }));
+      else refused(`${t("Terminal did not open:")} ${answerWhy(status, data)} ${t("Copy the command and run it yourself.")}`);
+    } catch (error) { refused(String(error.message || error)); }
+    finally { if (terminal.isConnected) terminal.disabled = !can; }
+  });
+  const fieldId = `claude-token-${n}`;
+  const field = h("input", { id: fieldId, class: "cl-token", type: "password", autocomplete: "off", spellcheck: "false", autocapitalize: "off",
+    "aria-describedby": `claude-token-hint-${n}`, disabled: !can });
+  const save = h("button", { class: "key", type: "button", disabled: !can }, icon("key"), h("span", { text: saveLabel }));
+  const send = async () => {
+    const token = field.value.trim();
+    field.value = "";                         // the page keeps no copy, whatever the answer
+    if (!token) { refused(t("Paste the token first.")); field.focus(); return; }
+    save.disabled = true;
+    let answer;
+    try { answer = await post("/api/settings/claude-login", { token }); }
+    catch (error) { answer = { status: 0, data: { message: String(error.message || error) } }; }
+    finally { if (save.isConnected) save.disabled = !can; }
+    if (answer.status === 200 && answer.data && answer.data.ok !== false) { clear(out); await onSaved(); return; }
+    refused(`${t("Not saved:")} ${answerWhy(answer.status, answer.data)}`);
+    field.focus();
+  };
+  save.addEventListener("click", send);
+  field.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); send(); } });
+  return h("div", { class: "cl-steps-box" },
+    h("ol", { class: "cl-steps" },
+      h("li", {}, h("p", { class: "cl-step", text: t("Run this command in Terminal. It opens your browser to sign in, then shows a token. Copy it.") }),
+        h("div", { class: "cl-row" }, terminal, commandLine(SETUP_TOKEN))),
+      h("li", {}, h("label", { class: "cl-step", for: fieldId, text: t("Paste the token here.") }),
+        h("div", { class: "cl-row" }, field, save),
+        h("p", { class: "cl-hint", id: `claude-token-hint-${n}`, text: t("AQT keeps it in your Keychain and gives it only to Claude Code in the box. Your login outside the box stays as it is.") }))),
+    out);
+}
+// Before an observed Claude Code start on a Mac: without the box sign-in, its steps come first, with a way to start
+// anyway. Resolves true when the caller starts now; otherwise the steps stand in `slot` (not a live region: the focus
+// moves to their heading) and start from there.
+async function claudeLoginFirst(harness, slot, start) {
+  if (S.platform !== "macos" || harness !== "claude" || (await claudeLoginSaved()) !== false) return true;
+  const go = () => { clear(slot); return start(); };
+  const titleId = `claude-login-${++loginCount}`;
+  const title = h("h3", { class: "cl-title", id: titleId, tabindex: "-1", text: t("First, sign Claude Code in for the box") });
+  const anyway = h("button", { class: "tbtn", type: "button", text: t("Start without it") });
+  anyway.addEventListener("click", go);
+  put(clear(slot), h("section", { class: "cl-panel", "aria-labelledby": titleId },
+    h("div", { class: "cl-head" }, icon("key"), title),
+    h("p", { class: "cl-why", text: t("The box keeps your Keychain closed, so Claude Code cannot log in there. Give it a sign-in token once. AQT keeps it in your Keychain.") }),
+    claudeLoginSteps({ saveLabel: t("Save and start"), onSaved: async () => { toast(t("Saved in your Keychain.")); await go(); } }),
+    h("div", { class: "cl-anyway" }, anyway, h("span", { class: "cl-hint", text: t("Claude Code then asks you to log in. In the box that login cannot be saved.") }))));
+  title.focus();
+  return false;
+}
+// Settings › Observation on a Mac: the box sign-in, saved or not, with Replace and Remove. An older core without the
+// route shows no row.
+async function claudeLoginSetting() {
+  const can = !!(S.mode && S.mode.decisions);
+  let state = await api("/api/settings/claude-login").then((data) => (data.saved ? "saved" : "missing")).catch((error) => error);
+  if (state instanceof Error && (state.status === 404 || state.status === 501)) return null;
+  const control = h("span");
+  const body = h("div", { class: "cl-setting" });
+  const out = h("div", { "aria-live": "polite" });
+  const said = (ok, words) => put(clear(out), h("p", { class: `result ${ok ? "ok" : "refused"}`, role: ok ? "status" : null, text: words }));
+  const draw = (replacing) => {
+    const saved = state === "saved";
+    put(clear(control), lampWord(saved ? "finished" : "off", saved ? t("Saved in your Keychain") : t("Not set")));
+    put(clear(body), h("p", { class: "setting-effect", text: saved && !replacing
+      ? t("Claude Code in the box signs in with the token in your Keychain. Your login outside the box stays as it is.")
+      : t("The box keeps your Keychain closed, so Claude Code cannot log in there. Give it a sign-in token once.") }),
+    state instanceof Error ? errorBox(state) : null);
+    if (saved && !replacing) {
+      const replace = wideKey(t("Replace token…"), "refresh", () => { clear(out); draw(true); body.querySelector("button.key")?.focus(); });
+      const remove = wideKey(t("Remove token"), "x", async () => {
+        const { status, data } = await post("/api/settings/claude-login/remove", {});
+        if (status !== 200 || !data || data.ok === false) { said(false, `${t("Not removed:")} ${answerWhy(status, data)}`); return; }
+        state = "missing";
+        draw(false);
+        said(true, t("Removed from your Keychain. Claude Code in the box asks you to log in again."));
+      });
+      replace.disabled = remove.disabled = !can;
+      put(body, h("div", { class: "setting-keys cl-keys" }, replace, remove));
+      return;
+    }
+    put(body, claudeLoginSteps({ saveLabel: t("Save"), onSaved: async () => {
+      state = "saved";
+      draw(false);
+      said(true, t("Saved in your Keychain. Claude Code in the box signs in with it from the next start."));
+    } }), replacing ? h("p", { class: "cl-anyway" }, frQuiet(t("Keep the saved token"), () => { draw(false); body.querySelector("button.key")?.focus(); })) : null);
+  };
+  draw(false);
+  return settingsPlate(t("Claude Code sign-in for the box"), settingRow({ id: "claude-login", label: t("Claude Code sign-in for the box"), control, more: [body, out] }));
 }
 
 // /sessions: what your agents did. Start a session, the running ones, the past ones (newest first) with the log check:
@@ -6291,6 +6415,7 @@ async function observationSection() {
   if (linux) try { state = await api("/api/settings/observe-every-start"); } catch (error) { problem = error; }
   if (!linux) {
     if (S.platform === "windows") put(box, h("p", { class: "conseq", text: t(AW.settingsWindows) }));
+    if (S.platform === "macos") put(box, await claudeLoginSetting());
   } else if (state) {
     const out = h("div", { "aria-live": "polite" });
     const tech = h("div");

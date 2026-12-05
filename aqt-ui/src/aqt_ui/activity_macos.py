@@ -249,6 +249,23 @@ def prepare(log: SessionLog, project: Path, harness: str, temp: Path, hook: Path
     return command, access, env, mounts, version
 
 
+def claude_sign_in(log: SessionLog, env: dict, mounts: Mounts) -> None:
+    """The box sign-in saved in the Keychain, read here, outside the box, right before the start: it goes into the
+    boxed Claude Code's environment only (in memory), and the session log writes [hidden] wherever it would appear."""
+    from .claude_login import VARIABLE, read
+
+    try:
+        token = read()
+    except ActivityProblem as error:
+        problem = words(error.code)
+        print(problem["message"], problem["message_de"], sep="\n", file=sys.stderr, flush=True)
+        return
+    if token:
+        log.hide(token)
+        env[VARIABLE] = token
+        mounts.notes.append("claude_box_login")
+
+
 class Files:
     def __init__(self, log: SessionLog, roots: dict, coverage: dict):
         self.log, self.roots, self.coverage = log, roots, coverage
@@ -298,6 +315,8 @@ async def observe(log, project, harness, control, markers, root, proxy_listener,
     port = proxy_listener.getsockname()[1]
     command, access, env, mounts, version = prepare(
         log, project, harness, root / "tmp", Path(hook_listener.getsockname()), markers[1], port)
+    if harness == "claude":
+        claude_sign_in(log, env, mounts)
     coverage = {"programs": "sampled", "connections": "all", "files": "all"}
     files = Files(log, mounts.roots(), coverage)
     reports = ToolReports(log)

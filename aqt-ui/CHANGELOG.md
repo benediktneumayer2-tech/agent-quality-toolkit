@@ -7,6 +7,7 @@
 - On macOS, **Start Codex, observed** opens Codex in AQT's box with file-backed sign-in and the person's normal session history. Changes to `config.toml`, which Codex writes when you trust a folder, are pinned in Activity.
 - On macOS, **Sessions** matches Codex's reported tool calls to the programs and file changes AQT observed.
 - **Projects** and setup show when a connected folder is waiting for its first Codex hook report and flag sessions found in local Codex history without a report.
+- On macOS, Claude Code in AQT's box signs in with a token from `claude setup-token`. You paste it once; AQT keeps it in your Keychain and passes it only to the boxed Claude Code. Without one, **Start Claude Code, observed** shows the sign-in steps first, and **Settings › Observation** can replace or remove it.
 
 ## 0.4.0 — 2026-12-04
 

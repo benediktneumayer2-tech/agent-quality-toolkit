@@ -18,6 +18,8 @@ from aqt_evidence import platform, read_jsonl
 from test_box_macos import trail
 
 MACOS = pytest.mark.skipif(not platform.IS_MACOS, reason="this acceptance runs the real macOS Seatbelt box")
+# the box sign-in a person saved with `claude setup-token`; the Keychain is faked in the launcher
+TOKEN = "sk-ant-oat01-" + "acceptance" * 8
 
 
 @pytest.fixture
@@ -120,6 +122,7 @@ tmp = Path(os.environ["TMPDIR"])
 assert Path.home() == Path(test["home"])
 assert tmp.is_dir() and tmp != Path(test["shared_tmp"])
 assert os.environ.get("CLAUDE_CODE_TMPDIR") == str(tmp)  # else Claude Code tries /tmp/claude-<uid>
+assert os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == test["token"]  # the box sign-in, read outside the box
 for name, value in os.environ.items():
     assert name not in ("PYTHONHOME", "PYTHONPATH", "GTK_THEME", "GI_TYPELIB_PATH"), name
     assert not name.startswith(("_PYI_", "DYLD_")), name
@@ -209,6 +212,8 @@ fallback = Path("fallback").exists()
 if not crash:
     subprocess.run(["/usr/bin/curl", "--fail", "--silent", "--show-error", "--limit-rate", "160", "--max-time", "25",
                     "--output", "example.html", "https://example.com/"], check=True)
+    # a program with the sign-in on its command line: the session log writes [hidden]
+    subprocess.run(["/bin/sh", "-c", "/bin/sleep 1; /usr/bin/true", "sh", os.environ["CLAUDE_CODE_OAUTH_TOKEN"]], check=True)
 
 # The usual detached job clears its environment. In tree mode it keeps the session marker.
 if (child := os.fork()) == 0:
@@ -336,13 +341,15 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
             assert not set(poison).intersection(environ)
         environ["PYTHONPATH"] = str(ui_src)
         environ["GTK_THEME"] = "mock-bundle-theme"
+        # The launcher reads the box sign-in from a faked Keychain (the token comes in its environment, not argv).
+        environ["AQT_TEST_BOX_TOKEN"] = TOKEN
+        patches = ("import os; from aqt_ui import claude_login; token = os.environ.pop('AQT_TEST_BOX_TOKEN'); "
+                   "claude_login.read = lambda: token; ")
         if (project / "fallback").exists():
-            force_self_test_failure = (
-                "import runpy, sys; from aqt_ui import activity_macos_process as mac; "
-                "mac.Members.self_test = lambda *_: False; mac._pid_marker = lambda: 41234; sys.argv = sys.argv[1:]; "
-                "runpy.run_module(sys.argv[0], run_name='__main__')"
-            )
-            command = [command[0], "-c", force_self_test_failure, *command[2:]]
+            patches += ("from aqt_ui import activity_macos_process as mac; "
+                        "mac.Members.self_test = lambda *_: False; mac._pid_marker = lambda: 41234; ")
+        command = [command[0], "-c", "import runpy, sys; " + patches
+                   + "sys.argv = sys.argv[1:]; runpy.run_module(sys.argv[0], run_name='__main__')", *command[2:]]
         with output.open("wb") as stream:
             launcher = subprocess.Popen(command, cwd=project, env=environ, start_new_session=True,
                                         stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
@@ -397,7 +404,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
         unix.listen(1)
         (project / "fixture.json").write_text(json.dumps({
             "home": str(home), "outside_port": tcp.getsockname()[1], "outside_socket": unix.getsockname(),
-            "shared_tmp": os.environ.get("TMPDIR", "/tmp"),
+            "shared_tmp": os.environ.get("TMPDIR", "/tmp"), "token": TOKEN,
         }))
         body = {"project": str(project), "harness": "claude"}
         try:
@@ -452,6 +459,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
             session = api("GET", route)
             assert session["state"] == "ended" and session["observed"] == "partial"
             assert {key: session[key] for key in expected} == expected
+            assert "claude_box_login" in session["notes"]
             assert lan_note in session["notes"]
             final_sample = session["programs_sample"]
             assert final_sample["looks"] > sample["looks"]
@@ -462,6 +470,10 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
             assert harness_grant["code"] == "harness_state_mac" and harness_grant["mode"] == "write"
             rows = programs(route)
             assert final_sample["seen"] == len({row["pid"] for row in rows}) <= final_sample["total"]
+            assert any(row["argv"][-1:] == ["[hidden]"] for row in rows)
+            leaks = [path for path in [*activity.folder().rglob("*"), Path(trail)]
+                     if path.is_file() and TOKEN.encode() in path.read_bytes()]
+            assert not leaks, leaks
             assert any(row["harness"] and row["exit_known"] and row["exit"] == 7 for row in rows)
             assert all(not row["exit_known"] and row["exit"] is None for row in rows if not row["harness"])
             [job] = [row for row in rows if row["seq"] == job["seq"]]

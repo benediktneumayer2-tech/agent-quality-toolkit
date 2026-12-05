@@ -29,6 +29,7 @@ SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 LEGACY_REASONS = {"harness exited": "harness_exited", "stopped by you": "stopped", "AQT quit": "aqt_quit",
                   "tracer lost": "tracer_lost", "launcher lost": "tracer_lost", "network recorder lost": "tracer_lost"}
 ACTOR = actor("service", "service:aqt-activity")
+HIDDEN = b"[hidden]"
 
 MESSAGES = {
     "activity_linux": ("Observed sessions need Linux.", "Beobachtete Sitzungen erfordern Linux."),
@@ -84,6 +85,13 @@ MESSAGES = {
     "activity_start": ("AQT could not start the observed session.", "AQT konnte die beobachtete Sitzung nicht starten."),
     "activity_seen": ("Only a lost or unobserved session can be marked as seen.",
                       "Nur eine verlorene oder nicht beobachtete Sitzung kann als gesehen markiert werden."),
+    "claude_login_macos": ("Claude Code needs its own sign-in for the box on macOS only.",
+                           "Claude Code braucht nur unter macOS eine eigene Anmeldung für die Box."),
+    "claude_login_input": ("Paste the whole token that claude setup-token showed. It starts with sk-ant-.",
+                           "Füge das ganze Token ein, das claude setup-token angezeigt hat. Es beginnt mit sk-ant-."),
+    "claude_login_keychain": ("AQT could not use your Keychain. Unlock it in Keychain Access, then try again.",
+                              "AQT konnte deinen Schlüsselbund nicht verwenden. Entsperre ihn in der "
+                              "Schlüsselbundverwaltung und versuche es dann erneut."),
 }
 
 COUNT_KEYS = (*COVERAGE, "tools", "unmatched", "runs_later")
@@ -141,6 +149,7 @@ class SessionLog:
         self.seq = 0
         self.launcher_fd: int | None = None
         self._journal_fd: int | None = None
+        self._hidden: tuple[bytes, ...] = ()
 
     @contextmanager
     def claim(self, *, create: bool = True):
@@ -183,10 +192,19 @@ class SessionLog:
                 rows[item["update"]].update(item["fields"])
         return rows, "sha256:" + hashlib.sha256(raw).hexdigest()
 
+    def hide(self, secret: str) -> None:
+        """Never write ``secret`` (the box sign-in): a command line or file change holding it is written with HIDDEN."""
+        self._hidden = (*self._hidden, secret.encode())
+
+    def _private(self, data: bytes) -> bytes:
+        for secret in self._hidden:
+            data = data.replace(secret, HIDDEN)
+        return data
+
     def _append(self, row: dict) -> None:
         if self._journal_fd is None:
             raise RuntimeError("the activity journal requires an active lock")
-        remaining = memoryview(_dump(row))
+        remaining = memoryview(self._private(_dump(row)))
         while remaining:
             remaining = remaining[os.write(self._journal_fd, remaining):]
 
@@ -209,7 +227,7 @@ class SessionLog:
 
     def save(self, session: dict) -> None:
         temp = self.header.with_suffix(".tmp")
-        _write_private(temp, _dump(session))
+        _write_private(temp, self._private(_dump(session)))
         if platform.IS_WINDOWS:
             # The CRT may briefly deny delete sharing while a concurrent reader reads the header.
             for _ in range(10):

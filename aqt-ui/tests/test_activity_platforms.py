@@ -180,9 +180,10 @@ OVERVIEW = {"status": {"state": "intact", "writer": {"running": True, "spooled":
             "needs": [], "setup": {"needed": False}, "alcoa": [], "refusals": [], "tools": [], "project_count": 1}
 
 
-def render(app_module, path, lang, platform, responses, sessions):
+def render(app_module, path, lang, platform, responses, sessions, steps=None):
     request = {"path": path, "responses": responses, "overview": OVERVIEW, "setup": {"checks": [], "service": True, "command": {}},
-               "sessions": sessions, "lang": lang, "platform": platform, "projects": ["/home/you/code/shop-api"]}
+               "sessions": sessions, "lang": lang, "platform": platform, "projects": ["/home/you/code/shop-api"],
+               "steps": steps or []}
     proc = subprocess.run([NODE, str(HERE / "render_page.mjs"), str(app_module)], input=json.dumps(request), text=True,
                           encoding="utf-8", capture_output=True, timeout=20)
     assert proc.returncode == 0, proc.stderr
@@ -386,3 +387,93 @@ def test_settings_on_macos_hide_the_keychain(app_module):
         assert keychain in words
     assert KEYCHAIN not in " ".join(render(app_module, "/settings", "en", "linux", {**responses,
                                     "/api/settings/observe-every-start": {"on": False, "folder": "/x", "changed": []}}, [])["words"])
+
+
+# -- macOS: Claude Code's sign-in for the box (a token from claude setup-token, kept in the Keychain) ---------------------
+LOGIN = "/api/settings/claude-login"
+TOKEN = "sk-ant-oat01-" + "standin" * 12
+START = {"en": "Start Claude Code, observed", "de": "Claude Code beobachtet starten"}
+
+
+def start_claude(app_module, saved, steps=(), *, lang="en", platform="macos", login=None):
+    """The Sessions page; the first step presses Start Claude Code, observed. The fake core answers GET and POST of a
+    path alike: /api/sessions has the list and the started session's id, the sign-in route its state."""
+    sessions, events = fixture()
+    mac = sessions["s-mac-kl56"]
+    responses = {"/api/sessions": {"sessions": [], "id": mac["id"]}, **session_responses(mac, events[mac["id"]]),
+                 LOGIN: login or {"saved": saved, "command": "claude setup-token"}}
+    return render(app_module, "/sessions", lang, platform, responses, [], [{"click": START[lang]}, *steps])
+
+
+def test_a_mac_without_the_box_sign_in_shows_its_steps_before_claude_code_starts(app_module):
+    page = start_claude(app_module, False)
+    words = " ".join(page["words"])
+    assert LOGIN in page["requested"] and page["posted"] == []
+    for sentence in ("First, sign Claude Code in for the box", "The box keeps your Keychain closed, so Claude Code cannot log in there.",
+                     "Run this command in Terminal. It opens your browser to sign in, then shows a token. Copy it.",
+                     "Open Terminal", "Paste the token here.", "Save and start", "Start without it",
+                     "AQT keeps it in your Keychain and gives it only to Claude Code in the box."):
+        assert sentence in words, sentence
+    assert words.index("Run this command") < words.index("Paste the token here.") < words.index("Start without it")
+    # pasted and saved: the token goes once to the sign-in route, then Claude Code starts
+    page = start_claude(app_module, False, [{"set": "claude-token-", "value": f" {TOKEN}\n"}, {"click": "Save and start"}])
+    assert page["posted"] == [LOGIN, "/api/sessions"] and page["bodies"][0] == {"token": TOKEN}
+    assert page["bodies"][1] == {"project": "/home/you/code/shop-api", "harness": "claude"}
+    assert page["location"] == "/activity/s-mac-kl56"
+    # or started without it
+    page = start_claude(app_module, False, [{"click": "Start without it"}])
+    assert page["posted"] == ["/api/sessions"] and page["location"] == "/activity/s-mac-kl56"
+    # Open Terminal asks the core to open it with claude setup-token
+    page = start_claude(app_module, False, [{"click": "Open Terminal"}])
+    assert page["posted"] == [LOGIN + "/terminal"]
+
+
+def test_a_refused_token_is_not_kept_in_the_field(app_module):
+    refusal = {"ok": False, "saved": False, "reason_code": "claude_login_input",
+               "message": "Paste the whole token that claude setup-token showed. It starts with sk-ant-."}
+    page = start_claude(app_module, False, [{"set": "claude-token-", "value": "sk-ant-oops"}, {"click": "Save and start"},
+                                            {"read": "claude-token-"}], login=refusal)
+    assert page["posted"] == [LOGIN] and page["reads"] == [{"value": "", "hidden": False}]
+    assert "Not saved: Paste the whole token that claude setup-token showed." in " ".join(page["words"])
+
+
+@pytest.mark.parametrize("saved, platform", [(True, "macos"), (None, "macos"), (False, "linux"), (False, "windows")])
+def test_claude_code_starts_at_once_with_a_saved_sign_in_and_off_the_mac(app_module, saved, platform):
+    page = start_claude(app_module, saved, platform=platform, login=None if saved is not None else {"command": "x"})
+    assert page["posted"] == ["/api/sessions"] and page["location"] == "/activity/s-mac-kl56"
+    assert (LOGIN in page["requested"]) == (platform == "macos")
+    assert "First, sign Claude Code in for the box" not in " ".join(page["words"])
+
+
+def test_the_box_sign_in_steps_in_german(app_module):
+    words = " ".join(start_claude(app_module, False, lang="de")["words"])
+    for sentence in ("Melde Claude Code zuerst für die Box an", "Führe diesen Befehl im Terminal aus.", "Terminal öffnen",
+                     "Füge das Token hier ein.", "Speichern und starten", "Ohne starten"):
+        assert sentence in words, sentence
+    assert "Keychain" not in words and "Paste" not in words
+
+
+def test_settings_on_macos_save_replace_and_remove_the_box_sign_in(app_module):
+    base = {"/api/settings/timestamp": {"url": None}, "/api/signatures": {"signers": []}, "/api/projects": {"projects": [], "config": "x"},
+            LOGIN + "/remove": {"ok": True, "saved": False}}
+    missing = render(app_module, "/settings", "en", "macos", {**base, LOGIN: {"saved": False}}, [])
+    [row] = [row for row in missing["settings"] if row["label"] == "Claude Code sign-in for the box"]
+    assert row["effect"].startswith("The box keeps your Keychain closed")
+    words = " ".join(missing["words"])
+    assert "Not set" in words and "Paste the token here." in words and "Save" in missing["words"]
+    saved = render(app_module, "/settings", "en", "macos", {**base, LOGIN: {"saved": True}}, [])
+    words = " ".join(saved["words"])
+    assert "Saved in your Keychain" in words and "Replace token…" in words and "Remove token" in words
+    assert "Paste the token here." not in words
+    replacing = render(app_module, "/settings", "en", "macos", {**base, LOGIN: {"saved": True}}, [], [{"click": "Replace token…"}])
+    assert "Paste the token here." in " ".join(replacing["words"]) and "Keep the saved token" in " ".join(replacing["words"])
+    removed = render(app_module, "/settings", "en", "macos", {**base, LOGIN: {"saved": True}}, [], [{"click": "Remove token"}])
+    assert removed["posted"] == [LOGIN + "/remove"]
+    assert "Removed from your Keychain." in " ".join(removed["words"]) and "Not set" in " ".join(removed["words"])
+    german = " ".join(render(app_module, "/settings", "de", "macos", {**base, LOGIN: {"saved": True}}, [])["words"])
+    assert "Anmeldung von Claude Code für die Box" in german and "Im Schlüsselbund gespeichert" in german
+    # Linux and Windows have no such row and never ask
+    for platform in ("linux", "windows"):
+        page = render(app_module, "/settings", "en", platform, {**base, "/api/settings/observe-every-start": {"on": False, "folder": "/x", "changed": []}}, [])
+        assert LOGIN not in page["requested"] and "Claude Code sign-in for the box" not in " ".join(page["words"])
+
