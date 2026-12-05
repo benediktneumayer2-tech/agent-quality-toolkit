@@ -93,6 +93,7 @@ def test_connect_refuses_an_ancestor_of_aqt_state_but_accepts_a_project(env):
     ancestor = platform.state_dir().parent
     ancestor.mkdir()
     assert_connect_refused(ancestor, str(platform.state_dir()))
+    pytest.importorskip("aqt_cli", reason="connecting a project needs the aqt command package")
     project = Path.home() / ".claude-project"
     project.mkdir(parents=True)
     core = core_for()
@@ -102,6 +103,7 @@ def test_connect_refuses_an_ancestor_of_aqt_state_but_accepts_a_project(env):
 
 
 def test_connect_checks_the_git_root_of_the_selected_folder(env):
+    pytest.importorskip("aqt_cli", reason="finding the Git root needs the aqt command package")
     home = Path.home()
     project = home / "demo"
     project.mkdir(parents=True)
@@ -123,12 +125,13 @@ def test_existing_connection_still_lists_and_observed_start_names_the_overlap(en
     original = f"# existing connection\n[changes]\nprojects = [{json.dumps(str(project), ensure_ascii=False)}]\n"
     config.write_text(original, encoding="utf-8")
     core = core_for()
-    assert [row["root"] for row in get(core, "/api/projects")["projects"]] == [str(project)]
     start = post(core, "/api/sessions", {"project": str(project), "harness": "claude"})
     assert start.status == 400 and start.body["reason_code"] == "activity_grants"
     assert start.body["message_args"] == {"path": "~/.claude"}
     assert "~/.claude" in start.body["message"] and "~/.claude" in start.body["message_de"]
     assert config.read_text(encoding="utf-8") == original
+    pytest.importorskip("aqt_cli", reason="the project list needs the aqt command package")
+    assert [row["root"] for row in get(core, "/api/projects")["projects"]] == [str(project)]
 
 
 @pytest.mark.parametrize("option", ["release", "threat"])

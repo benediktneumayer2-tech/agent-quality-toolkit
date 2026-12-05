@@ -269,16 +269,19 @@ def enrol(*, name: str, role: str, signer: str, passphrase: str, human_check: Ca
 
 # -- projects ----------------------------------------------------------------------------------------------
 def _project_ctx(path: str, say=_quiet, *, config_path: Path | None = None, connecting: bool = False):
-    _checks, project = _cli()
     if not str(path or "").strip():
         raise UsageProblem("choose a folder")
     candidate = Path(str(path)).expanduser()
     if not candidate.is_absolute():
         raise UsageProblem("give the folder as a full path, for example ~/code/my-project")
+    home = Path.home().resolve()
     try:
-        if connecting:
-            home = Path.home().resolve()
+        if connecting:  # a refused folder is named even where the aqt command is not installed yet
             safe_grant(candidate, home, connecting=True)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise UsageProblem(str(error)) from error
+    _checks, project = _cli()
+    try:
         root, git = project.resolve_root(candidate)
         if connecting and root != candidate:
             safe_grant(root, home, connecting=True)
@@ -400,8 +403,8 @@ def _project_config(path: Path) -> UiConfig:
 
 def project_preview(path: str, config_path: Path) -> dict:
     """What ``aqt project init DIR`` would write, item by item, without writing anything."""
-    checks, project = _cli()
     ctx = _project_ctx(path, config_path=config_path, connecting=True)
+    checks, project = _cli()
     config = _project_config(config_path)
     ctx.change_checks = _listed(config, ctx.root) and config.change_checks_on(ctx.root)
     rows = _project_rows(checks, project, ctx, preview=True)
@@ -414,12 +417,12 @@ def project_preview(path: str, config_path: Path) -> dict:
 def project_connect(path: str, items, *, change_checks: bool, config_path: Path) -> dict:
     """Apply the chosen items of ``aqt project init`` in its order (each changed file is backed up first, nothing
     is committed), then check the project again."""
-    checks, project = _cli()
     chosen = {str(item) for item in items or []} & set(PROJECT_ITEMS)
     if not chosen:
         raise UsageProblem("choose at least one item")
     said: list[str] = []
     ctx = _project_ctx(path, say=said.append, config_path=config_path, connecting=True)
+    checks, project = _cli()
     config = _project_config(config_path)
     connected = _listed(config, ctx.root)
     already_on = connected and config.change_checks_on(ctx.root)
