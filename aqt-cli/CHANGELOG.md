@@ -11,7 +11,7 @@
 ### Known limits
 
 - On Windows, setup can say that AQT cannot observe a session even when it can.
-- pi ignores the project's `.pi/settings.json`.
+- In sessions that AQT starts, pi does not read the project's own `.pi/settings.json`.
 - On macOS, only an automated CI probe has checked pi so far. A check in a person's session is still pending.
 
 ## 0.4.0 — 2026-12-04
