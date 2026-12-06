@@ -54,11 +54,13 @@ class Model(BaseHTTPRequestHandler):
 def pi_runtime(monkeypatch):
     if extra_path := os.environ.get("PI_TEST_PATH"):
         monkeypatch.setenv("PATH", extra_path + os.pathsep + os.environ["PATH"])
+    # CI sets PI_TEST_PATH: there a missing pi or an old Node.js fails the probe instead of skipping it.
+    missing = pytest.fail if extra_path else pytest.skip
     if not shutil.which("pi") or not (node := shutil.which("node")):
-        pytest.skip("observed pi probe needs pi and Node.js on PATH (or PI_TEST_PATH)")
+        missing("observed pi probe needs pi and Node.js on PATH (or PI_TEST_PATH)")
     version = subprocess.check_output([node, "-p", "process.versions.node"], text=True).strip()
     if tuple(map(int, version.split(".")[:2])) < (22, 21):
-        pytest.skip("observed pi proxy probe needs Node.js 22.21 or later")
+        missing("observed pi proxy probe needs Node.js 22.21 or later")
     ui_src = str(Path(__file__).resolve().parents[2] / "aqt-ui" / "src")
     monkeypatch.syspath_prepend(ui_src)
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (ui_src, os.environ.get("PYTHONPATH")))))
