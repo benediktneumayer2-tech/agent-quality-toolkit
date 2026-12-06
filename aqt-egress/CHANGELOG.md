@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — unreleased
+## 0.5.0 — 2026-12-09
 
 - The macOS Activity box blocks access to Codex's background server and keeps Codex's alternate profiles, hooks, rules, skills, plugins and instructions read-only.
 

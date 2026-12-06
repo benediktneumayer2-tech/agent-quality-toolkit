@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — 2026-12-09
+
+- Version bump only, to match the other AQT packages.
+
 ## 0.4.0 — 2026-12-04
 
 - `[approval].allow_self_approval` defaults to `true`. One person can approve their own corrective action.

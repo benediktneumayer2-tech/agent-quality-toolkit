@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — unreleased
+## 0.5.0 — 2026-12-09
 
 - The bundled pi extension records tool attempts and outcomes, keeps parent call IDs, and marks commands entered by the person. Calls that name AQT's protected paths are refused and recorded.
 

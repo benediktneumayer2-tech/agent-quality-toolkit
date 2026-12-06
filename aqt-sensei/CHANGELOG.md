@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — 2026-12-09
+
+- Version bump only, to match the other AQT packages.
+
 ## 0.4.0 — 2026-12-04
 
 - Version bump only, to match the other AQT packages.

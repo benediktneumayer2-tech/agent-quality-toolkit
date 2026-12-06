@@ -15,15 +15,15 @@ One app, set up by clicking. Inspired by GMP record-keeping: who did what, when,
 
 [Start your first observed session](#quick-start) · [See platform coverage](#what-aqt-observes-on-each-platform)
 
-[![ci](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/actions/workflows/ci.yml/badge.svg)](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/actions/workflows/ci.yml) ![python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue) ![licence](https://img.shields.io/badge/licence-Apache--2.0%20%2F%20CC%20BY%204.0-green) ![status](https://img.shields.io/badge/status-0.4.0%20preview-orange) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24183902.svg)](https://doi.org/10.5281/zenodo.24183902)
+[![ci](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/actions/workflows/ci.yml/badge.svg)](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/actions/workflows/ci.yml) ![python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue) ![licence](https://img.shields.io/badge/licence-Apache--2.0%20%2F%20CC%20BY%204.0-green) ![status](https://img.shields.io/badge/status-0.5.0%20preview-orange) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24183902.svg)](https://doi.org/10.5281/zenodo.24183902)
 
 ## Quick start
 
-1. **Install the app.** Download the installer for your system. The app includes the `aqt` command and needs no separate Python install. You need Claude Code installed to follow this walkthrough. [AQT 0.4.0 downloads](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/releases/tag/v0.4.0).
+1. **Install the app.** Download the installer for your system. The app includes the `aqt` command and needs no separate Python install. You need Claude Code installed to follow this walkthrough. [AQT 0.5.0 downloads](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/releases/tag/v0.5.0).
 
-   - **Linux (x86_64).** On Debian or Ubuntu, run `sudo apt install ./aqt-desktop_0.4.0_amd64.deb`. On other distributions, make `aqt-desktop_0.4.0_amd64.AppImage` executable with `chmod +x` and open it. Install `bubblewrap` and `strace` with your package manager for observed sessions. On Ubuntu 24.04 and later, click **Allow** when AQT offers to set up session observation, then approve the one-time administrator prompt. This gives AQT's bubblewrap helper its own AppArmor rule.
-   - **macOS 12 or later.** Open `aqt-desktop_0.4.0_arm64.dmg` (Apple silicon) or `aqt-desktop_0.4.0_x86_64.dmg` (Intel) and drag **Agent Quality Toolkit** into **Applications**. The app lacks an Apple Developer ID signature. To open it after the first warning, click **Done**, then go to **System Settings → Privacy & Security → Open Anyway** and confirm. On macOS 12, use **System Preferences → Security & Privacy → General → Open Anyway**. [Apple's first-start instructions](https://support.apple.com/en-us/102445).
-   - **Windows 10 or 11 (x64).** Open `aqt-desktop_0.4.0_x64-setup.exe`. The installer is unsigned. If SmartScreen warns about an unknown publisher, click **More info** and then **Run anyway**.
+   - **Linux (x86_64).** On Debian or Ubuntu, run `sudo apt install ./aqt-desktop_0.5.0_amd64.deb`. On other distributions, make `aqt-desktop_0.5.0_amd64.AppImage` executable with `chmod +x` and open it. Install `bubblewrap` and `strace` with your package manager for observed sessions. On Ubuntu 24.04 and later, click **Allow** when AQT offers to set up session observation, then approve the one-time administrator prompt. This gives AQT's bubblewrap helper its own AppArmor rule.
+   - **macOS 12 or later.** Open `aqt-desktop_0.5.0_arm64.dmg` (Apple silicon) or `aqt-desktop_0.5.0_x86_64.dmg` (Intel) and drag **Agent Quality Toolkit** into **Applications**. The app lacks an Apple Developer ID signature. To open it after the first warning, click **Done**, then go to **System Settings → Privacy & Security → Open Anyway** and confirm. On macOS 12, use **System Preferences → Security & Privacy → General → Open Anyway**. [Apple's first-start instructions](https://support.apple.com/en-us/102445).
+   - **Windows 10 or 11 (x64).** Open `aqt-desktop_0.5.0_x64-setup.exe`. The installer is unsigned. If SmartScreen warns about an unknown publisher, click **More info** and then **Run anyway**.
 
    The release's `SHA256SUMS` file lists the checksums for the downloads.
 
@@ -34,7 +34,7 @@ One app, set up by clicking. Inspired by GMP record-keeping: who did what, when,
 
 In 0.5.0, Codex can also report from a terminal you open yourself. Connect the folder, open Codex there and trust AQT's hooks with `/hooks`. **More → Projects** shows whether AQT has received the first report. The hooks cover shell commands, file edits, MCP and other local tools.
 
-The developer uses the 0.4.0 preview on one Linux computer, automated tests cover all three platforms, and human use with a real agent is so far limited to Linux.
+The developer used the 0.4.0 preview on one Linux computer. Automated tests cover all three platforms, and human use with a real agent is so far limited to Linux.
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
@@ -45,7 +45,7 @@ The developer uses the 0.4.0 preview on one Linux computer, automated tests cove
 | Files read | All opened in the project and allowed folders. A session's own mounts can make coverage partial. | Not shown | Not shown |
 | Checked how | By a person with real Claude Code | By automated tests with a stand-in for the agent. Never with a real agent or by a person. | By automated tests with a stand-in for the agent. Never with a real agent or by a person. No person has started the packaged Windows app. |
 
-Version 0.4.0 records file reads on Linux by default. Opening a file counts as a read. If a program rearranges mounts in the box, **Files read** shows **Partly** and an amber line explains why. The session log leaves out how much of a file was read, metadata-only checks such as looking up names, sizes or dates, the contents of encrypted connections, activity on remote computers and services, and what changed files do when run later.
+Version 0.5.0 records file reads on Linux by default. Opening a file counts as a read. If a program rearranges mounts in the box, **Files read** shows **Partly** and an amber line explains why. The session log leaves out how much of a file was read, metadata-only checks such as looking up names, sizes or dates, the contents of encrypted connections, activity on remote computers and services, and what changed files do when run later.
 
 The macOS box blocks access to system services, which may affect real Claude Code sessions. A service listening on the Mac's own network address at the recorder's port is reachable. Under **Details**, AQT shows the upper bound on program starts across the Mac during the session, alongside how many it saw in the session. A program built to evade AQT can do so on Windows.
 
@@ -62,7 +62,7 @@ Use a terminal or a settings file to add another person, change policies, sign f
 Clone the release to try the offline demo, install the `aqt` command on a server or work on the source.
 
 ~~~bash
-git clone --branch v0.4.0 https://github.com/benediktneumayer2-tech/agent-quality-toolkit.git
+git clone --branch v0.5.0 https://github.com/benediktneumayer2-tech/agent-quality-toolkit.git
 cd agent-quality-toolkit
 ~~~
 
@@ -76,10 +76,10 @@ Copyright 2026 Benedikt Neumayer. The code is under Apache-2.0 ([`LICENSES/Apach
 
 Benedikt Neumayer built the toolkit with AI coding agents, under his product ownership, architecture and review.
 
-**How to cite.** Every release is archived on Zenodo with its own DOI. For version 0.3.0:
+**How to cite.** Cite the Zenodo record for all versions.
 
-> Neumayer, B. (2026). *Agent Quality Toolkit* (Version 0.3.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.24221020
+> Neumayer, B. (2026). *Agent Quality Toolkit* [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.24183902
 
-The DOI [10.5281/zenodo.24183902](https://doi.org/10.5281/zenodo.24183902) always points to the newest version. GitHub's *Cite this repository* button (from [`CITATION.cff`](CITATION.cff)) gives the same in APA and BibTeX.
+GitHub's *Cite this repository* button (from [`CITATION.cff`](CITATION.cff)) gives the same DOI in APA and BibTeX.
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).

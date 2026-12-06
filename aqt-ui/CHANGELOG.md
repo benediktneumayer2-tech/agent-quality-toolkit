@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — unreleased
+## 0.5.0 — 2026-12-09
 
 - **Start pi, observed** opens pi with AQT's extension on Linux, macOS and Windows. Sessions links reported shell steps to the programs AQT observes and shows refusals and commands entered by the person.
 - On Linux, **Sessions** matches tool calls reported by AQT-started Codex to observed programs and file changes. Calls that name AQT's protected files are refused and recorded.

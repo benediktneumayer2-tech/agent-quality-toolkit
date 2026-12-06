@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — 2026-12-09
+
+- Version bump only, to match the other AQT packages.
+
 ## 0.4.0 — 2026-12-04
 
 - `waiting_runs(records, state_dir)` lists the test runs that wait for a decision, from the evidence (the newest issued

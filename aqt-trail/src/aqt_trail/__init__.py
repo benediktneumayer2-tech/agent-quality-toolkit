@@ -1,3 +1,3 @@
 """aqt-trail: tamper-evident audit trail for AI coding agents, with ALCOA++ report and audit-trail review."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

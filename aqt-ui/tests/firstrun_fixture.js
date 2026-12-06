@@ -186,7 +186,7 @@
   function session() {
     return { mode: FR.readOnly ? { decisions: false, explicit: false, markers: ["CLAUDECODE"], harness: "claude", reason: "an AI agent started this window (CLAUDECODE)" }
       : { decisions: true, explicit: false, markers: [], reason: "" },
-    version: "0.4.0", installed: { aqt_quarantine: true, aqt_signoff: true, aqt_change: true, aqt_capa: false, aqt_validate: false }, install: {}, projects: FR.projects,
+    version: "0.5.0", installed: { aqt_quarantine: true, aqt_signoff: true, aqt_change: true, aqt_capa: false, aqt_validate: false }, install: {}, projects: FR.projects,
       ...(FR.platform ? { platform: FR.platform } : {}) };
   }
   function desktop(change) {

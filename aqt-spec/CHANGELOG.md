@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — unreleased
+## 0.5.0 — 2026-12-09
 
 - `new_record()` writes Claude Code OAuth tokens (`sk-ant-oat01-…`, `sk-ant-ort01-…`) in any field as `[hidden]`, so no record holds one even when an agent prints its token (`hide_secrets()`, `SECRET_TOKEN`).
 

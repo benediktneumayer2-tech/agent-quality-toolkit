@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — 2026-12-09
+
+- Version bump only, to match the other AQT packages.
+
 ## 0.4.0 — 2026-12-04
 
 - `[actions].distinct_from_author` and `[signoff].require_independent_role_change` default to `false`. The current key can approve its own replacement. A lost passphrase requires a new identity in the app.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — 2026-12-09
+
+- Version bump only, to match the other AQT packages.
+
 ## 0.4.0 — 2026-12-04
 
 - The app can record a person's attestation for a manual check. The receipt is bound to the displayed plan version. Attestation resolves the plan by its full path.
