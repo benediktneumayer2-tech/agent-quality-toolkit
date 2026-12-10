@@ -150,7 +150,7 @@ try {
     $cli = Join-Path $runtime 'aqt.exe'
     $quiet = Join-Path $runtime 'aqtw.exe'
     $version = & $cli --version
-    if ($LASTEXITCODE -ne 0 -or $version -ne "agent-quality-toolkit $initialVersion") {
+    if ($LASTEXITCODE -ne 0 -or $version -ne "agent-quality-toolkit $initialVersion (commands aqt and aqt-toolkit)") {
         throw "Expected the installed CLI to be $initialVersion, got $version"
     }
     $evidence.install_location = $root
