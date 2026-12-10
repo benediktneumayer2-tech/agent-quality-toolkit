@@ -10,27 +10,58 @@ if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
 
 Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
+using System;
 using Microsoft.Win32.SafeHandles;
 
 public static class AqtUpdateSmoke {
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
+
+    private delegate bool VisitWindow(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+
+    public static IntPtr RetryDialog(uint installerPid) {
+        var dialog = IntPtr.Zero;
+        EnumWindows((window, data) => {
+            GetWindowThreadProcessId(window, out uint owner);
+            if (owner != installerPid || !IsWindowVisible(window) ||
+                GetDlgItem(window, 4) == IntPtr.Zero || GetDlgItem(window, 2) == IntPtr.Zero) return true;
+            dialog = window;
+            return false;
+        }, IntPtr.Zero);
+        return dialog;
+    }
+
+    public static bool ClickRetry(IntPtr dialog) {
+        // WM_COMMAND with the IDRETRY button.
+        return PostMessageW(dialog, 0x0111, (IntPtr)4, GetDlgItem(dialog, 4));
+    }
 }
 '@
 
-function Invoke-Installer([string] $File, [string] $Arguments) {
-    $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+function Invoke-Installer([string] $File, [string] $Arguments, [scriptblock] $DuringRun, [hashtable] $Environment = @{}) {
+    $process = Start-Process -FilePath $File -ArgumentList $Arguments -Environment $Environment -PassThru
     try {
+        if ($DuringRun) { & $DuringRun $process }
         # Wait for the installer itself. /R can leave the relaunched desktop app running.
         if (!$process.WaitForExit(180000)) {
-            $process.Kill()
             throw "$Arguments did not finish in 180 seconds"
         }
         Write-Host "$Arguments exited $($process.ExitCode)"
         return $process.ExitCode
     } finally {
+        if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }
         $process.Dispose()
     }
+}
+
+function Start-SessionStandIn([string] $File) {
+    Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\ping.exe') -Destination $File
+    Start-Process -FilePath $File -ArgumentList '-t 127.0.0.1' -WindowStyle Hidden -PassThru
 }
 
 function Get-InstallEntry {
@@ -193,6 +224,7 @@ if ($LASTEXITCODE -ne 0 -or $trail.socket -notmatch '^\\\\\.\\pipe\\(aqt-trail-[
 }
 $pipeName = $Matches[1]
 $writerPid = Wait-TaskWriter $pipeName $writerExe $baselineVersion
+$launcherExe = Join-Path $runtime 'session-stand-in.exe'
 
 if ($Trial -eq 'manual-reinstall') {
     # (h) The browser install's preselected reinstall choice calls the old uninstaller in place.
@@ -209,8 +241,64 @@ if ($Trial -eq 'manual-reinstall') {
     if ((Invoke-Installer $Installer '/S') -ne 0) { throw 'Manual reinstall failed' }
     if ((Get-InstallRoot $version) -ne $root) { throw 'Manual reinstall changed the install directory' }
     Assert-SameFiles $freshFiles @(Get-InstalledFiles $root)
-    $null = Wait-TaskWriter $pipeName $writerExe $version $writerPid
+    $writerPid = Wait-TaskWriter $pipeName $writerExe $version $writerPid
     Write-Host 'PASS (h) Reinstalled over the locked runtime left by the old uninstaller'
+
+    # Verify the interactive Retry offered in passive mode as well as silent Cancel in the updater trial.
+    $launcher = Start-SessionStandIn $launcherExe
+    try {
+        $code = Invoke-Installer $Installer '/P /UPDATE' -DuringRun {
+            param($pending)
+            $deadline = (Get-Date).AddSeconds(100)
+            do {
+                $dialog = [AqtUpdateSmoke]::RetryDialog($pending.Id)
+                if ($dialog -ne [IntPtr]::Zero) { break }
+            } while (!$pending.WaitForExit(250) -and (Get-Date) -lt $deadline)
+            if ($dialog -eq [IntPtr]::Zero -or $launcher.HasExited) {
+                throw 'Expected a Retry/Cancel dialog with the session still running'
+            }
+            $launcher.Kill()
+            $launcher.WaitForExit()
+            if (![AqtUpdateSmoke]::ClickRetry($dialog)) { throw 'Could not click Retry' }
+        }
+        if ($code -ne 0) { throw 'Passive Retry did not complete the install' }
+        Assert-SameFiles $freshFiles @(Get-InstalledFiles $root)
+        $writerPid = Wait-TaskWriter $pipeName $writerExe $version $writerPid
+        Write-Host 'PASS Passive Retry resumed installation after the session closed'
+    } finally {
+        if (!$launcher.HasExited) { $launcher.Kill(); $launcher.WaitForExit() }
+        $launcher.Dispose()
+    }
+
+    # Use a child-only module path without ScheduledTasks to make both helper actions fail.
+    # Hold a file across the first removal attempt to exercise the retry before a successful copy.
+    $writer = Get-Process -Id $writerPid
+    Disable-ScheduledTask -InputObject (Get-WriterTask) | Out-Null
+    Stop-ScheduledTask -InputObject (Get-WriterTask)
+    if (!$writer.WaitForExit(10000)) { throw 'Could not stop the runner writer for the fallback trial' }
+    $writer.Dispose()
+    $lockedPath = Join-Path $runtime 'held-during-removal.txt'
+    $lock = [IO.File]::Open($lockedPath, 'CreateNew', 'ReadWrite', 'None')
+    try {
+        $code = Invoke-Installer $Installer '/S /UPDATE' -Environment @{ PSModulePath = $work } -DuringRun {
+            param($pending)
+            $deadline = (Get-Date).AddSeconds(100)
+            while (Test-Path -LiteralPath $cli) {
+                if ($pending.WaitForExit(250) -or (Get-Date) -ge $deadline) {
+                    throw 'The removal fallback did not run after the helper failed'
+                }
+            }
+            if ($pending.HasExited) { throw 'Installer did not wait for the remaining file' }
+            $lock.Dispose()
+        }
+    } finally {
+        $lock.Dispose()
+    }
+    if ($code -ne 0 -or (Get-WriterTask).Settings.Enabled) {
+        throw 'Installation did not succeed with the writer helper unavailable'
+    }
+    Assert-SameFiles $freshFiles @(Get-InstalledFiles $root)
+    Write-Host 'PASS Removal retried successfully and the post-install helper failure was nonfatal'
     exit 0
 }
 
@@ -227,9 +315,7 @@ if (!$oldStart) { throw 'The old writer did not record its start' }
 
 # (d) A running executable from the runtime stands in for a session launcher.
 # Taking this path against v0.4.0 also detects an installer that copied any v0.5.0 files before aborting.
-$launcherExe = Join-Path $runtime 'session-stand-in.exe'
-Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\ping.exe') -Destination $launcherExe
-$launcher = Start-Process -FilePath $launcherExe -ArgumentList '-t 127.0.0.1' -WindowStyle Hidden -PassThru
+$launcher = Start-SessionStandIn $launcherExe
 try {
     $beforeCancel = @(Get-InstalledFiles $root)
     if ($launcher.HasExited) { throw 'The session stand-in did not stay running' }
