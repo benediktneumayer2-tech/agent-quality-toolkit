@@ -4,7 +4,7 @@ name: desktop
 # a new platform job here is released without a change there.
 on:
   push:
-    branches: ["**"]      # not on a tag: the release workflow builds a tag's installers
+    branches: ["**", "!exp/windows-update-writer"] # the experiment runs its own Windows jobs
   pull_request:
   workflow_call:
 permissions:
