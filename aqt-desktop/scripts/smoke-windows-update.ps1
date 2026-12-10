@@ -34,8 +34,8 @@ function Invoke-Installer([string] $File, [string] $Arguments) {
 }
 
 function Get-InstallEntry {
-    Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Get-ItemProperty |
-        Where-Object { $_.DisplayName -eq 'Agent Quality Toolkit' } | Select-Object -First 1
+    $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Agent Quality Toolkit'
+    if (Test-Path -LiteralPath $path) { Get-ItemProperty -LiteralPath $path }
 }
 
 function Get-InstallRoot([string] $Version) {
@@ -204,6 +204,8 @@ if ($Trial -eq 'manual-reinstall') {
     if ((Wait-TaskWriter $pipeName $writerExe $baselineVersion) -ne $writerPid) {
         throw 'The original writer did not survive the in-place uninstall'
     }
+    # Tauri removes an in-place uninstaller once that process returns.
+    if (Test-Path -LiteralPath $oldUninstaller) { Remove-Item -LiteralPath $oldUninstaller -Force }
     if ((Invoke-Installer $Installer '/S') -ne 0) { throw 'Manual reinstall failed' }
     if ((Get-InstallRoot $version) -ne $root) { throw 'Manual reinstall changed the install directory' }
     Assert-SameFiles $freshFiles @(Get-InstalledFiles $root)
