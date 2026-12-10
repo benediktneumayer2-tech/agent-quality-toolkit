@@ -43,8 +43,8 @@ public static class AqtUpdateSmoke {
 }
 '@
 
-function Invoke-Installer([string] $File, [string] $Arguments, [scriptblock] $DuringRun, [hashtable] $Environment = @{}) {
-    $process = Start-Process -FilePath $File -ArgumentList $Arguments -Environment $Environment -PassThru
+function Invoke-Installer([string] $File, [string] $Arguments, [scriptblock] $DuringRun) {
+    $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
     try {
         if ($DuringRun) { & $DuringRun $process }
         # Wait for the installer itself. /R can leave the relaunched desktop app running.
@@ -270,7 +270,6 @@ if ($Trial -eq 'manual-reinstall') {
         $launcher.Dispose()
     }
 
-    # Use a child-only module path without ScheduledTasks to make both helper actions fail.
     # Hold a file across the first removal attempt to exercise the retry before a successful copy.
     $writer = Get-Process -Id $writerPid
     Disable-ScheduledTask -InputObject (Get-WriterTask) | Out-Null
@@ -279,8 +278,20 @@ if ($Trial -eq 'manual-reinstall') {
     $writer.Dispose()
     $lockedPath = Join-Path $runtime 'held-during-removal.txt'
     $lock = [IO.File]::Open($lockedPath, 'CreateNew', 'ReadWrite', 'None')
+    $previousMachinePolicy = [Environment]::GetEnvironmentVariable('__PSLockdownPolicy', 'Machine')
+    $previousProcessPolicy = $env:__PSLockdownPolicy
     try {
-        $code = Invoke-Installer $Installer '/S /UPDATE' -Environment @{ PSModulePath = $work } -DuringRun {
+        # PowerShell's test switch makes the helper command fail when it tries to read its script.
+        [Environment]::SetEnvironmentVariable('__PSLockdownPolicy', '4', 'Machine')
+        $env:__PSLockdownPolicy = '4'
+        foreach ($system in 'System32', 'SysWOW64') {
+            $powershell = Join-Path $env:WINDIR "$system\WindowsPowerShell\v1.0\powershell.exe"
+            $mode = & $powershell -NoProfile -NonInteractive -Command '$ExecutionContext.SessionState.LanguageMode'
+            if ($LASTEXITCODE -ne 0 -or $mode -ne 'ConstrainedLanguage') {
+                throw "$system Windows PowerShell did not enter ConstrainedLanguage"
+            }
+        }
+        $code = Invoke-Installer $Installer '/S /UPDATE' -DuringRun {
             param($pending)
             $deadline = (Get-Date).AddSeconds(100)
             while (Test-Path -LiteralPath $cli) {
@@ -293,6 +304,8 @@ if ($Trial -eq 'manual-reinstall') {
         }
     } finally {
         $lock.Dispose()
+        $env:__PSLockdownPolicy = $previousProcessPolicy
+        [Environment]::SetEnvironmentVariable('__PSLockdownPolicy', $previousMachinePolicy, 'Machine')
     }
     if ($code -ne 0 -or (Get-WriterTask).Settings.Enabled) {
         throw 'Installation did not succeed with the writer helper unavailable'
