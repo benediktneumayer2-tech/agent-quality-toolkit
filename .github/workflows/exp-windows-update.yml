@@ -3,13 +3,55 @@ on:
   push:
     branches: [exp/windows-update-writer]
   workflow_dispatch:
+    inputs:
+      use_release_artifact:
+        description: Use the original 0.5.0 dry-run installer
+        type: boolean
+        default: false
 
 permissions:
   actions: read
   contents: read
 
 jobs:
+  prototype:
+    if: ${{ !inputs.use_release_artifact }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line endings for the bundled vectors and schemas
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+      - uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/AppData/Local/tauri
+            aqt-desktop/src-tauri/target
+          key: desktop-windows-${{ hashFiles('aqt-desktop/src-tauri/Cargo.lock') }}
+          restore-keys: desktop-windows-
+      - name: Build the frozen runtime and NSIS installer with the writer hook
+        run: aqt-desktop/scripts/build-bundles.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: aqt-desktop-windows-prototype
+          path: aqt-desktop/dist/*-setup.exe
+          if-no-files-found: error
+
   windows:
+    needs: prototype
+    if: ${{ !cancelled() && (needs.prototype.result == 'success' || inputs.use_release_artifact) }}
     runs-on: windows-latest
     timeout-minutes: 12
     strategy:
@@ -21,11 +63,17 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.use_release_artifact }}
         with:
           name: aqt-desktop-windows
           path: installer
           run-id: 47674072754
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        if: ${{ !inputs.use_release_artifact }}
+        with:
+          name: aqt-desktop-windows-prototype
+          path: installer
       - name: Run the installer and collect evidence
         shell: pwsh
         run: |
@@ -40,7 +88,7 @@ jobs:
 
   compare:
     needs: windows
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.windows.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
