@@ -69,10 +69,14 @@ def user_backups(root):
 
 
 # -- the whole run -----------------------------------------------------------------------------
-def test_fresh_repo_init_then_rerun_changes_nothing(repo):
+def test_fresh_repo_init_then_rerun_changes_nothing(repo, monkeypatch):
+    which = project.shutil.which
+    monkeypatch.setattr(project.shutil, "which", lambda name, *args, **kw: None if Path(name).name == "pi" else which(name, *args, **kw))
     said = []
     assert init(repo, say=said.append) == 0
-    assert said[0] == "aqt project init: 5 step(s) to do"
+    assert said[0] == "aqt project init: 6 step(s) to do"
+    hooks = json.loads((repo / project.CODEX_HOOKS).read_text())["hooks"]
+    assert hooks["PreToolUse"][0]["hooks"] == [{"type": "command", "command": "aqt trail hook codex"}]
     data = settings(repo)
     assert {"command": "aqt trail hook claude-code", "type": "command"} in data["hooks"]["SessionStart"][0]["hooks"]
     assert [group.get("matcher") for group in data["hooks"]["PostToolUse"]] == ["*", "WebFetch|WebSearch|mcp__.*"]
@@ -98,10 +102,11 @@ def test_fresh_repo_init_then_rerun_changes_nothing(repo):
     assert "aqt_change.cli hook commit-msg" in hook.read_text() and os.access(hook, os.X_OK)
     results = status(repo)
     assert {key: r.result for key, r in results.items()} == {
-        "project": "ok", "claude.hooks": "ok", "claude.deny": "ok", "instructions": "ok", "change.settings": "warn",
-        "ui.project": "ok", "git.hook": "ok", "committed": "warn"}
+        "project": "ok", "claude.hooks": "ok", "claude.deny": "ok", "codex.hooks": "ok",
+        "instructions": "ok", "change.settings": "warn",
+        "ui.project": "ok", "pi.extension": "skip", "git.hook": "ok", "committed": "warn"}
     assert results["committed"].fix.endswith(
-        'git add .claude/settings.json CLAUDE.md .aqt/change.toml && git commit -m "AQT project setup"')
+        f'git add .claude/settings.json {project.CODEX_HOOKS} CLAUDE.md .aqt/change.toml && git commit -m "AQT project setup"')
     assert backups(repo) == []                                    # only new files: nothing to back up
 
     files = {**tree(repo), ui_toml(): ui_toml().read_bytes(), hook: hook.read_bytes()}
@@ -217,7 +222,7 @@ def test_local_writes_settings_local_json_and_asks_for_a_gitignore_rule(repo):
     assert len(settings(repo, "settings.local.json")["permissions"]["deny"]) == len(project.deny_rules())
     committed = status(repo)["committed"]
     assert committed.result == "warn" and committed.data["local_settings_unignored"] is True
-    assert "echo .claude/settings.local.json >> .gitignore && git add CLAUDE.md .aqt/change.toml .gitignore" in committed.fix
+    assert f"echo .claude/settings.local.json >> .gitignore && git add {project.CODEX_HOOKS} CLAUDE.md .aqt/change.toml .gitignore" in committed.fix
     (repo / ".gitignore").write_text(".claude/settings.local.json\n")
     commit(repo, ".")
     assert status(repo)["committed"].result == "ok" and status(repo)["claude.hooks"].result == "ok"

@@ -129,3 +129,24 @@ jobs:
           name: aqt-desktop-windows
           path: aqt-desktop/dist/*-setup.exe
           if-no-files-found: error
+  windows-update:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [updater, manual-reinstall]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: aqt-desktop-windows
+          path: installer
+      - name: Compare a fresh install and an update from v0.4.0 with the trail writer running
+        shell: pwsh
+        run: |
+          aqt-desktop/scripts/smoke-windows-update.ps1 -Installer (Get-Item installer/*-setup.exe).FullName `
+            -Trial '${{ matrix.trial }}'

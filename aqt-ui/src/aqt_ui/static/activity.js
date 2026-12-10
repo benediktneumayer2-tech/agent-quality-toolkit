@@ -60,7 +60,8 @@ export const WORDS = {
 };
 const W = WORDS;
 
-export const HARNESSES = { claude: "Claude Code", codex: "Codex" };
+export const HARNESSES = { claude: "Claude Code", codex: "Codex", pi: "pi" };
+export const START_KEYS = { claude: "Start Claude Code, observed", codex: "Start Codex, observed", pi: "Start pi, observed" };
 export const SOURCES = ["program", "connection", "file", "reads", "session"];
 const LAMPS = ["programs", "connections", "files"];
 const COVERAGE = ["all", "limited", "sampled", "off"];
@@ -369,7 +370,7 @@ Object.assign(WORDS, {
   keyUnlinked: "AQT saw it, but the agent reported no step for it.",
   noLane: "The agent reported no steps for this session. Only what AQT saw is shown.",
   noneRows: "Reported by the agent's hooks. AQT did not observe this session.",
-  toolOk: "done", toolError: "error", toolNone: "no result",
+  toolOk: "done", toolError: "error", toolNone: "no result", toolRefused: "refused and recorded",
   startedOutside: "Started outside AQT; known only from the agent's hook records.",
   toolFrom: "From the agent's hook records, not observed by AQT.",
   toolPending: "A step of the agent further down the log.",
@@ -415,6 +416,7 @@ Object.assign(WORDS, {
   n_local_sockets_inside: "Programs in the box can talk to each other over local sockets. Sockets of outside programs found at the start were blocked. If one appears later in a folder the agent can reach, this header says so.",
   n_no_ssh_or_git_login: "The agent can commit. Pulling from and pushing to remotes that need a login stays with you.",
   n_macos_lan_same_port: "Another program listening at one of this Mac's network addresses on the same port number as AQT's recorder would be reachable from the box.",
+  n_claude_box_login: "Claude Code signed in with the token from your Keychain, passed in CLAUDE_CODE_OAUTH_TOKEN. Programs in the box can read it. Where it would appear in this log, AQT writes [hidden].",
   n_files_checked_every_n: "Files are checked every {n} seconds; a file created and removed between two checks is not shown.",
   // Allow folder…: why a folder was refused
   r_home_folder: "This is your whole home folder. Choose a folder inside it.",
@@ -640,10 +642,11 @@ export function laneRows(events, session) {
 export function toolWords(unit, session) {
   const tool = unit.tool || {};
   const result = tool.result === "ok" ? { word: W.toolOk, tone: "ok" } : tool.result === "error" ? { word: W.toolError, tone: "error" }
+    : tool.result === "refused" ? { word: W.toolRefused, tone: "error" }
     : { word: W.toolNone, tone: "none" };
   const none = observedLevel(session) === "none";
   let saw = null;
-  if (!none && !unit.count) {
+  if (!none && !unit.count && tool.result !== "refused") {
     const coverage = coverageOf(session);
     const kind = PROGRAM_TOOLS.has(tool.tool) ? "programs" : FILE_TOOLS.has(tool.tool) ? "files" : null;
     // macOS samples programs: a command with no program seen is expected there, not a finding (never the amber flag)
@@ -898,9 +901,7 @@ function platformWords(session, level, coverage) {
     limit, notShown: W.winNotShown, boxTitle: W.boxWatched, contained: false, watched: watchedFolders(session), services: [] };
 }
 
-// Start keys and Settings per platform (the core says which one it runs on): Codex and Observe every start stay
-// Linux only for now.
-export function harnessesOn(platform) { return platform === "macos" || platform === "windows" ? ["claude"] : Object.keys(HARNESSES); }
+export function harnessesOn(platform) { return platform === "windows" ? ["claude", "pi"] : Object.keys(HARNESSES); }
 export function observesEveryStart(platform) { return !platform || platform === "linux"; }
 Object.assign(WORDS, {
   startLinux: "Opens a terminal with the agent in {project}. It runs in a closed box; AQT records from outside what it starts, which connections it opens and which files change.",

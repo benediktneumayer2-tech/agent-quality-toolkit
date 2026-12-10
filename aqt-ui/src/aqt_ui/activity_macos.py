@@ -1,4 +1,4 @@
-"""Observed Claude Code sessions on macOS, using the egress Seatbelt launcher."""
+"""Observed Claude Code and Codex sessions on macOS, using the egress Seatbelt launcher."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
@@ -23,7 +24,7 @@ from aqt_evidence import platform, seatbelt, state_dir
 from .activity import ActivityProblem, SessionLog, control_address, control_listener, folder, system_env, words
 from .activity_events import file_changes, interim_baseline, manifest, stamp
 from .activity_grants import DEV_TOOLS, MACOS_PRIVATE_HOME, Mounts, project_grants, safe_grant
-from .activity_hooks import serve_hooks, write_shim
+from .activity_hooks import codex_hook_args, serve_hooks, write_shim
 from .activity_macos_process import PID_READ_SECONDS, POLL_SECONDS, PidCounter, Programs, session_members, watchdog
 from .activity_reports import ToolReports
 
@@ -101,20 +102,49 @@ def _hook_commands(mounts: Mounts, root: Path) -> Path:
     return hook_bin
 
 
-def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, read_only_marker: Path,
+def _codex_command(binary: Path, path: str, state: Path, mounts: Mounts) -> list[str]:
+    command = [str(binary)]
+    if binary.parts[-4:] == ("@openai", "codex", "bin", "codex.js"):
+        if not (node := shutil.which("node", path=path)):
+            raise ActivityProblem("activity_harness")
+        node_path = Path(node).absolute()
+        package = binary.parent.parent
+        # npm can hoist the native macOS package next to @openai/codex.
+        native_packages = [package.with_name(name) for name in ("codex-darwin-arm64", "codex-darwin-x64")]
+        for root in (node_path, package, *(part for part in native_packages if part.is_dir())):
+            mounts.add(root, root, "read", "harness_program")
+        command.insert(0, str(node_path.resolve()))
+    command += ["--no-daemon", "-c", 'cli_auth_credentials_store="file"',
+                "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "--dangerously-bypass-hook-trust"]
+    try:
+        with (state / "config.toml").open("rb") as handle:
+            config = tomllib.load(handle)
+    except (OSError, ValueError):
+        config = {}
+    if "web_search" not in config:
+        command += ["-c", 'web_search="cached"']
+    return command
+
+
+def prepare(log: SessionLog, project: Path, harness: str, temp: Path, hook: Path, read_only_marker: Path,
             port: int) -> tuple:
     import certifi
 
-    from aqt_egress.box import CA_VARIABLES, SeatbeltAccess
+    from aqt_egress.box import CA_VARIABLES, MACOS_CODEX_READ_ONLY, SeatbeltAccess
     from .activity_box import CLAUDE_RO, LOCAL_ENV, RUNNING_RESCAN, _git, _paths, harness_path
+    from .activity_pi import PI_EXTENSION, READ_ONLY, boxed_command, pi_agent_dir
 
     home = Path.home().resolve()
     safe_grant(project, home)
-    command_path = harness_path("claude")
+    shell_path = system_env().get("PATH", os.defpath)
+    if harness in ("codex", "pi"):
+        shell_path = os.pathsep.join((shell_path, "/opt/homebrew/bin", "/usr/local/bin"))
+    command_path = harness_path(harness, path=shell_path)
     binary = command_path.resolve()
-    harness_state = (home / ".claude").resolve()
-    safe_grant(harness_state, home, harness=".claude")
-    harness_state.mkdir(mode=0o700, exist_ok=True)
+    state_name = {"codex": ".codex", "claude": ".claude", "pi": ".pi"}[harness]
+    harness_state = pi_agent_dir(project) if harness == "pi" else (home / state_name).resolve()
+    safe_grant(harness_state, home, harness=state_name)
+    harness_state.mkdir(mode=0o700, parents=harness == "pi", exist_ok=True)
     cache = platform.ensure_private_dir(state_dir() / "activity-downloads").resolve()
 
     mounts = Mounts()
@@ -139,17 +169,39 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, read_only_ma
             if name != "Homebrew":
                 safe_grant(path.resolve(), home)
             mounts.add(path, path, "read", "dev_tools", name=name)
-    mounts.add(harness_state, harness_state, "write", "harness_state_mac")
-    for part in CLAUDE_RO:
-        path = harness_state / part
+    version = next((part for part in reversed(binary.parts) if re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", part)), None)
+    pi_read_only = []
+    if harness == "codex":
+        state_code = "harness_state"
+        settings = [harness_state / part for part in MACOS_CODEX_READ_ONLY]
+        settings.extend(sorted(harness_state.glob("*.config.toml")))
+        command = _codex_command(binary, shell_path, harness_state, mounts)
+    elif harness == "pi":
+        state_code = "harness_state"
+        settings = [harness_state / part for part in READ_ONLY]
+        extra_settings = project / ".pi"
+        pi_read_only = [*settings, extra_settings]
+        if extra_settings.is_dir() and extra_settings.resolve().is_relative_to(project):
+            mounts.add(extra_settings, extra_settings, "read", "project")
+        extension = PI_EXTENSION.resolve()
+        mounts.add(extension, extension, "read", "aqt_parts")
+        command, version = boxed_command(command_path, shell_path, mounts, extension)
+    else:
+        state_code = "harness_state_mac"
+        settings = [harness_state / part for part in CLAUDE_RO]
+        command = [str(binary), "--strict-mcp-config", "--settings", '{"sandbox":{"enabled":false}}']
+    mounts.add(harness_state, harness_state, "write", state_code)
+    for path in settings:
         if path.exists() and path.resolve().is_relative_to(harness_state):
-            mounts.add(path, path, "read", "harness_state_mac")
+            mounts.add(path, path, "read", state_code)
     for path in (command_path, binary):
         mounts.add(path, path, "read", "harness_program")
     mounts.add(cache, cache, "write", "aqt_cache")
     mounts.add(temp, temp, "write_temp", "box_home_tmp")
     mounts.add(read_only_marker, read_only_marker, "read", "aqt_parts")
     hook_bin = _hook_commands(mounts, temp.parent)
+    if harness == "codex":
+        command += codex_hook_args([str(hook_bin / "aqt-trail")])
     # Use the recorder's public CA bundle for TLS passthrough. It works without
     # a keychain service and stays current when the recorder is updated.
     bundle = temp.parent / "ca-bundle.pem"
@@ -161,16 +213,15 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, read_only_ma
     hidden = [home / name for names in MACOS_PRIVATE_HOME.values() for name in names]
     hidden += [home / ".ssh", home / ".gnupg", Path("/Library/Keychains"), log.directory]
     terminal = Path(os.ttyname(0)) if os.isatty(0) else None
-    access = SeatbeltAccess(read_only, writable, read_only, hidden, temp, hook, SERVICES, terminal)
+    access = SeatbeltAccess(read_only, writable, [*read_only, *pi_read_only], hidden, temp, hook, SERVICES, terminal,
+                            codex_home=harness_state if harness == "codex" else None)
 
     env = {key: os.environ[key] for key in LOCAL_ENV if key in os.environ}
     proxy = f"http://127.0.0.1:{port}"
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         env[key] = env[key.lower()] = proxy
-    path = _paths(mounts, system_env().get("PATH", os.defpath))
-    # Claude Code puts its own temp folder in /tmp/claude-<uid> unless told otherwise; the box only lets it
-    # write its session temp folder, so point it there.
-    env.update(HOME=str(home), TMPDIR=str(temp), CLAUDE_CODE_TMPDIR=str(temp), SHELL="/bin/bash", PATH=str(hook_bin) + os.pathsep + path,
+    path = _paths(mounts, shell_path)
+    env.update(HOME=str(home), TMPDIR=str(temp), SHELL="/bin/bash", PATH=str(hook_bin) + os.pathsep + path,
                XDG_CACHE_HOME=str(cache / "xdg"), npm_config_cache=str(cache / "npm"), UV_CACHE_DIR=str(cache / "uv"),
                CARGO_HOME=str(cache / "cargo"), UV_LINK_MODE="copy",
                AQT_ACTIVITY_HOOK_SOCKET=str(hook), AQT_AGENT_SESSION=log.directory.name,
@@ -180,9 +231,15 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, read_only_ma
                GIT_CONFIG_KEY_0="credential.helper", GIT_CONFIG_VALUE_0="",
                GIT_CONFIG_KEY_1="commit.gpgSign", GIT_CONFIG_VALUE_1="false")
     env.update(dict.fromkeys(CA_VARIABLES, str(bundle)))
+    if harness == "codex":
+        env["CODEX_HOME"] = str(harness_state)
+    elif harness == "pi":
+        env.update(PI_CODING_AGENT_DIR=str(harness_state), AQT_PI_EXPLICIT="1", PI_SKIP_VERSION_CHECK="1",
+                   NODE_EXTRA_CA_CERTS=str(bundle))
+    else:
+        # Claude Code otherwise tries to create its own folder in the shared /tmp.
+        env["CLAUDE_CODE_TMPDIR"] = str(temp)
 
-    version = next((part for part in reversed(binary.parts) if re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", part)), None)
-    command = [str(binary), "--strict-mcp-config", "--settings", '{"sandbox":{"enabled":false}}']
     mounts.notes.extend(["local_sockets_inside", "no_ssh_or_git_login",
                          {"code": "macos_lan_same_port",
                           "text": "The box can reach another program listening on one of this Mac's IPv4 network "
@@ -190,6 +247,23 @@ def prepare(log: SessionLog, project: Path, temp: Path, hook: Path, read_only_ma
                          {"code": "files_checked_every_n", "args": {"n": int(RUNNING_RESCAN)}},
                          "cache_dependencies_checked_at_start_end"])
     return command, access, env, mounts, version
+
+
+def claude_sign_in(log: SessionLog, env: dict, mounts: Mounts) -> None:
+    """The box sign-in saved in the Keychain, read here, outside the box, right before the start: it goes into the
+    boxed Claude Code's environment only (in memory), and the session log writes [hidden] wherever it would appear."""
+    from .claude_login import VARIABLE, read
+
+    try:
+        token = read()
+    except ActivityProblem as error:
+        problem = words(error.code)
+        print(problem["message"], problem["message_de"], sep="\n", file=sys.stderr, flush=True)
+        return
+    if token:
+        log.hide(token)
+        env[VARIABLE] = token
+        mounts.notes.append("claude_box_login")
 
 
 class Files:
@@ -239,8 +313,10 @@ async def observe(log, project, harness, control, markers, root, proxy_listener,
     from .activity_box import RUNNING_RESCAN, Connections
 
     port = proxy_listener.getsockname()[1]
-    command, access, env, mounts, version = prepare(log, project, root / "tmp", Path(hook_listener.getsockname()),
-                                                   markers[1], port)
+    command, access, env, mounts, version = prepare(
+        log, project, harness, root / "tmp", Path(hook_listener.getsockname()), markers[1], port)
+    if harness == "claude":
+        claude_sign_in(log, env, mounts)
     coverage = {"programs": "sampled", "connections": "all", "files": "all"}
     files = Files(log, mounts.roots(), coverage)
     reports = ToolReports(log)

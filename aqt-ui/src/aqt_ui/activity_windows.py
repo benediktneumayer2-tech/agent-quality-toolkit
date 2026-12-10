@@ -14,7 +14,8 @@ import time
 
 from aqt_evidence import SinkError, pipes, platform
 
-from .activity import ActivityProblem, SessionLog, _dump, _write_private, folder, LAUNCHED_ID, new_session, system_env
+from .activity import (LAUNCHED_ID, ActivityProblem, SessionLog, _dump, _write_private, folder, new_session,
+                       startup_failure, system_env)
 from .activity_events import FileRoot, _aqt_hook, file_changes, interim_baseline, stamp
 from .activity_grants import project_grants, safe_grant
 from .activity_hooks import MAX_REQUEST, hook_input, record_hook
@@ -28,9 +29,9 @@ READY = "launcher.json"
 STOP = "stop.request"
 
 
-def start(project: Path, *, observe: bool) -> str:
+def start(project: Path, *, observe: bool, harness: str = "claude") -> str:
     session, directory = new_session()
-    command = [sys.executable, "-m", "aqt_ui.activity_windows", session, str(project)]
+    command = [sys.executable, "-m", "aqt_ui.activity_windows", session, str(project), harness]
     env = dict(os.environ)
     if getattr(sys, "frozen", False):
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
@@ -52,7 +53,7 @@ def start(project: Path, *, observe: bool) -> str:
         except (OSError, ValueError) as error:
             raise ActivityProblem("activity_start") from error
         if not result.get("ready"):
-            raise ActivityProblem(result.get("code") or "activity_start")
+            raise ActivityProblem(result.get("code") or "activity_start", path=result.get("path"))
     except BaseException:
         if process.poll() is None:
             process.kill()
@@ -76,7 +77,19 @@ def _reply(directory: Path, **fields) -> None:
     os.replace(temp, directory / READY)
 
 
-def _command(env: dict) -> tuple[list[str], str | None]:
+def _command(env: dict, harness: str = "claude") -> tuple[list[str], str | None]:
+    if harness == "pi":
+        from .activity_pi import PI_EXTENSION, pi_executable, runtime
+
+        path = env.get("PATH", os.defpath)
+        if not (pi := pi_executable(path)):
+            raise ActivityProblem("activity_harness")
+        command, _, _ = runtime(Path(pi), path)
+        if Path(command[0]).suffix.lower() not in (".cmd", ".bat"):
+            return [*command, "-e", str(PI_EXTENSION)], None
+        cmd = str(Path(env["SYSTEMROOT"]) / "System32" / "cmd.exe")
+        env.update(AQT_PI_SHIM=command[0], AQT_PI_EXTENSION=str(PI_EXTENSION))
+        return [cmd], f'{subprocess.list2cmdline([cmd])} /d /v:off /s /c ""%AQT_PI_SHIM%" -e "%AQT_PI_EXTENSION%""'
     preferred = Path.home() / ".local" / "bin" / "claude.exe"
     binary = preferred if preferred.is_file() else None
     if binary is None:
@@ -95,16 +108,17 @@ def _command(env: dict) -> tuple[list[str], str | None]:
     return [cmd], f'{subprocess.list2cmdline([cmd])} /d /v:off /s /c ""%AQT_CLAUDE_COMMAND%""'
 
 
-def _watched(project: Path, env: dict) -> dict[str, FileRoot]:
+def _watched(project: Path, env: dict, harness: str = "claude") -> dict[str, FileRoot]:
     home = Path.home().resolve()
     safe_grant(project, home)
     roots = {str(project): FileRoot(project, "project")}
     claude = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser()
     if not claude.is_absolute():
         claude = project / claude
-    for path in (claude, home / ".claude.json"):
+    paths = (Path(env["PI_CODING_AGENT_DIR"]),) if harness == "pi" else (claude, home / ".claude.json")
+    for path in paths:
         real = path.resolve()
-        safe_grant(real, home, harness=path.name if real == path else None)
+        safe_grant(real, home, harness=".pi" if harness == "pi" else path.name if real == path else None)
         roots.setdefault(str(real), FileRoot(real, "harness"))
     for grant in project_grants(project):
         path = Path(grant["path"])
@@ -114,7 +128,7 @@ def _watched(project: Path, env: dict) -> dict[str, FileRoot]:
     return roots
 
 
-def _hook_client(conn, job: Job, session: str) -> dict | None:
+def _hook_client(conn, job: Job, session: str) -> tuple[dict, str | None] | None:
     conn.settimeout(2)
     peer = platform.peer_credentials(conn)
     if peer.pid is None or not job.contains(peer.pid):
@@ -125,16 +139,20 @@ def _hook_client(conn, job: Job, session: str) -> dict | None:
     if not line.endswith(b"\n"):
         return None
     data = json.loads(line)
-    if not isinstance(data, dict) or data.keys() != {"input"}:
+    if not isinstance(data, dict):
         return None
-    event = hook_input({"argv": ["trail", "hook", "claude-code"], **data}, session)
-    record_hook(event, session)
-    return event
+    if data.keys() == {"input"}:
+        event = hook_input({"argv": ["trail", "hook", "claude-code"], **data}, session)
+    elif data.keys() == {"argv", "input"} and data["argv"] == ["trail", "hook", "pi"]:
+        event = hook_input(data, session, "pi")
+    else:
+        return None
+    return event, record_hook(event, session)
 
 
-def _hook_reply(conn, ok: bool) -> None:
+def _hook_reply(conn, ok: bool, stdout: str) -> None:
     try:
-        conn.sendall(_dump({"ok": ok}))
+        conn.sendall(_dump({"ok": ok, "exit": 0 if ok else 1, "stdout": stdout}))
     except OSError:
         pass
     finally:
@@ -142,19 +160,25 @@ def _hook_reply(conn, ok: bool) -> None:
 
 
 async def _hooks(pipe, job: Job, log: SessionLog, reports: ToolReports, done: asyncio.Event) -> None:
+    from aqt_trail.hooks import pi_hook_output
+
     while not done.is_set():
         conn = await asyncio.to_thread(pipe.accept, REFRESH)
         if conn is None:
             continue
-        event = None
+        accepted, stdout = False, ""
         try:
-            event = await asyncio.to_thread(_hook_client, conn, job, log.directory.name)
-            if event is not None:
-                reports.hook(event)
+            received_at = stamp()
+            if result := await asyncio.to_thread(_hook_client, conn, job, log.directory.name):
+                event, refusal = result
+                reports.hook(event, received_at=received_at, refusal=refusal)
+                accepted = True
+                if event["harness"] == "pi":
+                    stdout = pi_hook_output(event, refusal)
         except (OSError, SinkError, ValueError, TypeError):
             pass
         finally:
-            await asyncio.to_thread(_hook_reply, conn, event is not None)
+            await asyncio.to_thread(_hook_reply, conn, accepted, stdout)
 
 
 class Observation:
@@ -247,14 +271,22 @@ class Observation:
             await self.scan("rescan")
 
 
-async def run(log: SessionLog, project: Path, *, observed: bool) -> None:
+async def run(log: SessionLog, project: Path, *, observed: bool, harness: str = "claude") -> None:
     env = system_env()
-    command, command_line = _command(env)
+    command, command_line = _command(env, harness) if harness == "pi" else _command(env)
+    if harness == "pi":
+        from .activity_pi import git_bash, pi_agent_dir, unobserved_env
+
+        if not git_bash(env, project):
+            raise ActivityProblem("activity_pi_git_bash")
+        env.update(PI_CODING_AGENT_DIR=str(pi_agent_dir(project, env)), AQT_PI_EXPLICIT="1", PI_SKIP_VERSION_CHECK="1")
+        if not observed:
+            env.update(unobserved_env())
     with log.claim() as claimed, Job() as job:
         if not claimed or log.header.exists():
             raise ActivityProblem("activity_start")
-        roots = _watched(project, env) if observed else {}
-        session = {"id": log.directory.name, "project": str(project), "harness": "claude", "harness_version": None,
+        roots = _watched(project, env, harness) if observed else {}
+        session = {"id": log.directory.name, "project": str(project), "harness": harness, "harness_version": None,
                    "platform": "windows", "contained": False, "started": None, "ended": None, "state": "running",
                    "observed": "partial" if observed else "none", "end_reason": None, "log_hash": None,
                    "coverage": dict(programs="all", connections="limited", files="limited") if observed
@@ -296,6 +328,10 @@ async def run(log: SessionLog, project: Path, *, observed: bool) -> None:
                 proxy = f"http://127.0.0.1:{addr[1]}"
                 env.update(HTTP_PROXY=proxy, HTTPS_PROXY=proxy, ALL_PROXY=proxy, NO_PROXY="localhost,127.0.0.1,::1",
                            NODE_USE_ENV_PROXY="1", AQT_EGRESS_SESSION=session["id"])
+                if harness == "pi":
+                    import certifi
+
+                    env["NODE_EXTRA_CA_CERTS"] = Path(certifi.where()).as_posix()
                 pipe = pipes.PipeListener(f"{platform.PIPE_PREFIX}aqt-activity-{session['id']}")
                 env["AQT_ACTIVITY_HOOK_PIPE"] = pipe.name
                 hook_task = asyncio.create_task(_hooks(pipe, job, log, observer.reports, hooks_done))
@@ -377,15 +413,19 @@ async def run(log: SessionLog, project: Path, *, observed: bool) -> None:
 
 def main() -> int:
     args = sys.argv[1:]
-    if len(args) not in (2, 3) or not LAUNCHED_ID.fullmatch(args[0]) or args[2:] not in ([], ["--unobserved"]):
+    if len(args) < 2 or not LAUNCHED_ID.fullmatch(args[0]):
+        return 2
+    options = args[2:]
+    harness = options.pop(0) if options and options[0] in ("claude", "pi") else "claude"
+    if options not in ([], ["--unobserved"]):
         return 2
     log = SessionLog(folder() / args[0])
     try:
-        asyncio.run(run(log, Path(args[1]).resolve(), observed=len(args) == 2))
+        asyncio.run(run(log, Path(args[1]).resolve(), observed=not options, harness=harness))
         return 0
     except Exception as error:
         if not (log.directory / READY).is_file():
-            _reply(log.directory, ready=False, code=error.code if isinstance(error, ActivityProblem) else "activity_start")
+            _reply(log.directory, ready=False, **startup_failure(error))
         raise
 
 

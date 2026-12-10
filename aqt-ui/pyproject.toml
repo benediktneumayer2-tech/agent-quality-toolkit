@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aqt-ui"
-version = "0.4.0"
+version = "0.5.0"
 description = "Local web page for the person supervising AI coding agents: trail, quarantine, changes, signatures, CAPA and qualifications (Agent Quality Toolkit)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,12 +30,12 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Quality Assurance",
 ]
-dependencies = ["aqt-spec>=0.4,<0.5", "aqt-trail>=0.4,<0.5", "tomlkit>=0.12,<1"]
+dependencies = ["aqt-spec>=0.5,<0.6", "aqt-trail>=0.5,<0.6", "tomlkit>=0.12,<1"]
 
 [project.optional-dependencies]
 # Every view imports its package lazily; a missing one shows "not installed".
-all = ["aqt-quarantine>=0.4,<0.5", "aqt-signoff>=0.4,<0.5", "aqt-change>=0.4,<0.5", "aqt-capa>=0.4,<0.5",
-       "aqt-validate>=0.4,<0.5"]
+all = ["aqt-quarantine>=0.5,<0.6", "aqt-signoff>=0.5,<0.6", "aqt-change>=0.5,<0.6", "aqt-capa>=0.5,<0.6",
+       "aqt-validate>=0.5,<0.6"]
 test = ["pytest>=8"]
 
 [project.urls]

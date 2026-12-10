@@ -29,7 +29,7 @@ PRIVATE_HOME = {
                         ".var/app/org.chromium.Chromium", "snap/firefox", "snap/chromium"),
     "login_folder": (".aws", ".kube", ".docker", ".config/gh", ".npmrc", ".netrc", ".git-credentials",
                      ".cargo/credentials", ".cargo/credentials.toml"),
-    "contains_secrets": (".config", ".gitconfig", ".claude", ".claude.json", ".codex", ".local/share/claude", *CACHE_PATHS),
+    "contains_secrets": (".config", ".gitconfig", ".claude", ".claude.json", ".codex", ".pi", ".local/share/claude", *CACHE_PATHS),
 }
 MACOS_PRIVATE_HOME = {
     "keyring": ("Library/Keychains",),
@@ -62,23 +62,30 @@ def _overlaps(a: Path, b: Path) -> bool:
     return a.is_relative_to(b) or b.is_relative_to(a)
 
 
-def _grant_refusal(path: Path, home: Path, *, harness: str | None = None) -> str | None:
+def _path_key(path: Path) -> Path:
+    return Path(str(path).casefold()) if platform.IS_MACOS or platform.IS_WINDOWS else path
+
+
+def _grant_refusal(path: Path, home: Path, *, harness: str | None = None) -> tuple[str, Path] | None:
     from aqt_trail.config import load_config
 
-    if path == home or path in home.parents:
-        return "home_folder"
-    contains_private = False
+    path = _path_key(path)
+    if _path_key(home).is_relative_to(path):
+        return "home_folder", home
+    contained = None
     for reason, names in (*PRIVATE_HOME.items(), *(MACOS_PRIVATE_HOME.items() if platform.IS_MACOS else ())):
         for name in names:
             if name == harness:
                 continue
             item = home / name
             for target in (item, item.resolve()):
+                target = _path_key(target)
                 if path.is_relative_to(target):
-                    return reason
-                contains_private |= target.is_relative_to(path)
-    if contains_private or path == Path("/tmp"):
-        return "contains_secrets"
+                    return reason, item
+                if contained is None and target.is_relative_to(path):
+                    contained = item
+    if contained is not None or path == Path("/tmp"):
+        return "contains_secrets", contained or path
     trail = load_config()
     protected = [*(Path(p) for p in (*SYSTEM_FOLDERS, *SYSTEM_LINKS, "/dev", "/proc", "/sys", "/run")),
                  state_dir(), platform.config_dir(), trail.state.absolute()]
@@ -87,7 +94,7 @@ def _grant_refusal(path: Path, home: Path, *, harness: str | None = None) -> str
         protected.append(trail.socket_path.absolute())
     if platform.IS_MACOS:
         if path == Path("/private/tmp"):
-            return "contains_secrets"
+            return "contains_secrets", path
         protected += [Path(name) for name in ("/System", "/Library/Keychains", "/private/etc", "/private/var/run")]
     sink, _, location = os.environ.get("AQT_SINK", "").partition(":")
     if location and sink in ("file", "unix") and not platform.is_pipe(location):
@@ -96,14 +103,24 @@ def _grant_refusal(path: Path, home: Path, *, harness: str | None = None) -> str
         if location := os.environ.get(name):
             protected.append(Path(location).expanduser().absolute())
     for item in protected:
-        if _overlaps(path, item) or _overlaps(path, item.resolve()):
-            return "contains_secrets"
+        if _overlaps(path, _path_key(item)) or _overlaps(path, _path_key(item.resolve())):
+            return "contains_secrets", item
     return None
 
 
-def safe_grant(path: Path, home: Path, *, harness: str | None = None) -> None:
-    if _grant_refusal(path, home, harness=harness):
-        raise ActivityProblem("activity_grants", 400)
+def safe_grant(path: Path, home: Path, *, harness: str | None = None, connecting: bool = False) -> None:
+    real = path.resolve()
+    refused = _grant_refusal(real, home, harness=harness)
+    if refused is None and real != path:
+        refused = _grant_refusal(path, home, harness=harness)
+    if refused:
+        _, item = refused
+        label = str(item)
+        for base in (home, Path.home()):
+            if _path_key(item).is_relative_to(_path_key(base)):
+                label = "/".join(("~", *item.parts[len(base.parts):]))
+                break
+        raise ActivityProblem("activity_project_overlap" if connecting else "activity_grants", 400, path=label)
 
 
 def _grants_file() -> Path:
@@ -131,7 +148,8 @@ def set_grant(project: Path, value, mode, *, remove: bool = False) -> dict:
             raise ActivityProblem("activity_grant_input", 400)
         path = candidate.resolve()
         if not remove:
-            if reason := _grant_refusal(candidate, home) or _grant_refusal(path, home):
+            if refused := _grant_refusal(candidate, home) or _grant_refusal(path, home):
+                reason, _ = refused
                 raise ActivityProblem(reason, 400)
             try:
                 info = path.stat()

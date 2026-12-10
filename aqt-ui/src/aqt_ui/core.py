@@ -201,7 +201,7 @@ class Core:
                             for name in views if not installed(name)},
                 "projects": [str(p) for p in self.config.projects],
                 "features": {"quality_module": self.config.quality_module},
-                "platform": platform.SYSTEM}          # the UI shows Codex and Observe every start on Linux only
+                "platform": platform.SYSTEM}
 
     def handle(self, method: str, path: str, query: dict, body=None, *,
                human_check: Callable[[], Callable] | None = None, shown: dict | None = None) -> Response:
@@ -217,7 +217,8 @@ class Core:
         except ActivityProblem as error:
             fields = {"reason_text": str(error)} if request.path.rstrip("/") in (
                 "/api/projects/grants", "/api/projects/grants/remove") else {}
-            response = Response(error.status, {"ok": False, "reason_code": error.code, **fields, **activity_words(error.code)})
+            response = Response(error.status, {"ok": False, "reason_code": error.code, **fields,
+                                               **activity_words(error.code, error.path)})
         except ViewProblem as error:
             response = problem(error.status, str(error),
                                **({"install": error.install} if isinstance(error, NotInstalled) else {}),
@@ -257,7 +258,10 @@ class Core:
         if route == ("GET", "sessions"):
             if not (platform.IS_LINUX or platform.IS_WINDOWS or platform.IS_MACOS):
                 raise ActivityProblem("activity_linux", 501)
-            return Response(200, {"sessions": self.activity.list()})
+            state = {"sessions": self.activity.list()}
+            if platform.IS_MACOS:
+                state["codex_file_login_missing"] = not (Path.home() / ".codex" / "auth.json").is_file()
+            return Response(200, state)
         if req.method == "GET" and len(parts) in (2, 3) and parts[0] == "sessions":
             if len(parts) == 2:
                 return Response(200, self.activity.view(parts[1]))
@@ -449,7 +453,15 @@ class Core:
             return self._setup_step(req, lambda _body: self.quarantine().practice())
         if route in (("GET", "setup", "box"), ("POST", "setup", "box", "fix")):
             from .box_setup import box_status, fix_box
-            return Response(200, box_status()) if req.method == "GET" else self._setup_step(req, fix_box)
+            if req.method != "GET":
+                return self._setup_step(req, fix_box)
+            status = box_status()
+            if platform.IS_WINDOWS:
+                from .activity import system_env
+                from .activity_pi import git_bash
+
+                status["pi_git_bash_missing"] = not git_bash(system_env(), Path.home())
+            return Response(200, status)
         if route == ("GET", "setup", "signer-id"):
             return Response(200, setup.signer_id(str(query.get("name") or ""), str(query.get("id") or "")))
         if route == ("POST", "setup", "apply"):
@@ -493,7 +505,7 @@ class Core:
             return self._session_change(req, grant)
         if route == ("GET", "projects"):
             self.reload_config()
-            return Response(200, setup.projects(self.config))
+            return Response(200, setup.projects(self.config, self.trail.index))
         if route == ("GET", "projects", "preview"):
             return Response(200, setup.project_preview(str(query.get("path") or ""), self.config.path or ui_config_path()))
         if route == ("POST", "projects", "connect"):
@@ -566,6 +578,22 @@ class Core:
             return self._setup_step(req, lambda _body: _desktop_only(), status=501)
         if route == ("POST", "settings", "autostart", "authorize"):
             return self._setup_step(req, _authorize_autostart)
+        # macOS: Claude Code's sign-in for the box, a token kept in the Keychain (claude_login.py); never echoed
+        if route == ("GET", "settings", "claude-login"):
+            from .claude_login import status
+            return Response(200, status())
+        if route[:3] == ("POST", "settings", "claude-login") and route[3:] in ((), ("remove",), ("terminal",)):
+            from . import claude_login
+
+            def claude_sign_in(body):
+                if route[3:] == ("remove",):
+                    return claude_login.remove()
+                if route[3:] == ("terminal",):
+                    return claude_login.open_terminal()
+                token = body.get("token")
+                req.secret = "".join(token.split()) if isinstance(token, str) else None  # kept out of answers, logs
+                return claude_login.save(token)
+            return self._session_change(req, claude_sign_in)
         return problem(404, "not found")
 
     def _disconnect(self, body: dict) -> dict:

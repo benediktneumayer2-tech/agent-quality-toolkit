@@ -1,7 +1,7 @@
 """The Activity view on macOS and Windows (s6 contract): the header says what each platform observes and never more,
 "Fully observed" needs all three sources complete (so never without a box), "limited" has its lamp and words, Mac
 program rows without an exit code say so instead of "all exit 0", Windows direct connections are rows of their own,
-and Codex and Observe every start stay on Linux. After CP-E (s6 contract addendum): the Mac programs line names the
+and Observe every start stays on Linux. After CP-E (s6 contract addendum): the Mac programs line names the
 longest gap between two of the watcher's looks (Details: how often it looked), a Mac command with no program seen is not
 a finding, the Mac box lists Claude Code's settings and history and hides the keychain (no claim where the login is),
 and a session whose programs were found by the process tree says so. The page parts are rendered by the real router in Node, in English
@@ -148,9 +148,9 @@ def test_windows_direct_connections_are_rows_of_their_own():
     assert burst["count"] == 200 and act("m.burstOutcome(input)", burst)["word"] == "all exit 0"
 
 
-def test_codex_and_observe_every_start_stay_on_linux():
+def test_codex_starts_on_linux_and_macos_and_observe_every_start_stays_on_linux():
     got = act("['linux', 'macos', 'windows', null].map((p) => [m.harnessesOn(p), m.observesEveryStart(p), m.startWords(p).slice(0, 60)])")
-    assert [g[0] for g in got] == [["claude", "codex"], ["claude"], ["claude"], ["claude", "codex"]]
+    assert [g[0] for g in got] == [["claude", "codex", "pi"], ["claude", "codex", "pi"], ["claude", "pi"], ["claude", "codex", "pi"]]
     assert [g[1] for g in got] == [True, False, False, True]
     assert "does not run in a closed box" in act("m.startWords('windows')")
     lines = act("['linux', 'macos', 'windows'].map((p) => m.defaultGrants(p).map(([id, label, glyph, items]) => [id, items]))")
@@ -180,9 +180,10 @@ OVERVIEW = {"status": {"state": "intact", "writer": {"running": True, "spooled":
             "needs": [], "setup": {"needed": False}, "alcoa": [], "refusals": [], "tools": [], "project_count": 1}
 
 
-def render(app_module, path, lang, platform, responses, sessions):
+def render(app_module, path, lang, platform, responses, sessions, steps=None):
     request = {"path": path, "responses": responses, "overview": OVERVIEW, "setup": {"checks": [], "service": True, "command": {}},
-               "sessions": sessions, "lang": lang, "platform": platform, "projects": ["/home/you/code/shop-api"]}
+               "sessions": sessions, "lang": lang, "platform": platform, "projects": ["/home/you/code/shop-api"],
+               "steps": steps or []}
     proc = subprocess.run([NODE, str(HERE / "render_page.mjs"), str(app_module)], input=json.dumps(request), text=True,
                           encoding="utf-8", capture_output=True, timeout=20)
     assert proc.returncode == 0, proc.stderr
@@ -226,7 +227,7 @@ def test_the_session_page_says_what_the_platform_observed_in_both_languages(app_
 
 
 @pytest.mark.parametrize("platform", ["linux", "macos", "windows"])
-def test_observe_every_start_and_codex_show_on_linux_only(app_module, platform):
+def test_start_keys_and_observe_every_start_match_the_platform(app_module, platform):
     responses = {"/api/settings/observe-every-start": {"on": False, "folder": "/x", "changed": []},
                  "/api/settings/timestamp": {"url": None}, "/api/signatures": {"signers": []},
                  "/api/projects": {"projects": [], "config": "x"}}
@@ -239,7 +240,30 @@ def test_observe_every_start_and_codex_show_on_linux_only(app_module, platform):
         assert "What AQT watches" in words and "On Windows an observed session does not run in a closed box." in words
     activity = " ".join(render(app_module, "/activity", "en", platform, responses, [])["words"])
     assert "Start Claude Code, observed" in activity
-    assert ("Start Codex, observed" in activity) == (platform == "linux")
+    assert "Start pi, observed" in activity
+    assert ("Start Codex, observed" in activity) == (platform != "windows")
+
+
+@pytest.mark.parametrize("lang, heading, key", [
+    ("en", "AQT's box hides the Keychain.", "Start Codex, observed"),
+    ("de", "Die Box von AQT verbirgt den Schlüsselbund.", "Codex beobachtet starten"),
+])
+def test_macos_shows_the_file_login_hint_before_starting_codex(app_module, lang, heading, key):
+    command = "codex -c cli_auth_credentials_store=file login"
+    for missing in (True, False):
+        response = {"/api/sessions": {"sessions": [], "codex_file_login_missing": missing}}
+        words = " ".join(render(app_module, "/sessions", lang, "macos", response, [])["words"])
+        if missing:
+            assert words.index(heading) < words.index(command) < words.index(key)
+        else:
+            assert key in words and command not in words
+
+
+def test_macos_codex_grants_include_its_file_login():
+    session = {"platform": "macos", "harness": "codex",
+               "grants": [{"mode": "write", "code": "harness_state", "path": "/home/user/.codex"}]}
+    item = act("m.grantLines(input).find((line) => line.id === 'write').items[0]", session)
+    assert item["words"].replace("{agent}", item["vars"]["agent"]) == "Codex's own settings, login and history"
 
 
 # -- after CP-E: the Mac programs line, Details, tool calls without a program, the keychain, the process tree -------------
@@ -363,3 +387,112 @@ def test_settings_on_macos_hide_the_keychain(app_module):
         assert keychain in words
     assert KEYCHAIN not in " ".join(render(app_module, "/settings", "en", "linux", {**responses,
                                     "/api/settings/observe-every-start": {"on": False, "folder": "/x", "changed": []}}, [])["words"])
+
+
+# -- macOS: Claude Code's sign-in for the box (a token from claude setup-token, kept in the Keychain) ---------------------
+LOGIN = "/api/settings/claude-login"
+TOKEN = "sk-ant-oat01-" + "standin" * 12
+START = {"en": "Start Claude Code, observed", "de": "Claude Code beobachtet starten"}
+
+
+def start_claude(app_module, saved, steps=(), *, lang="en", platform="macos", login=None):
+    """The Sessions page; the first step presses Start Claude Code, observed. The fake core answers GET and POST of a
+    path alike: /api/sessions has the list and the started session's id, the sign-in route its state."""
+    sessions, events = fixture()
+    mac = sessions["s-mac-kl56"]
+    responses = {"/api/sessions": {"sessions": [], "id": mac["id"]}, **session_responses(mac, events[mac["id"]]),
+                 LOGIN: login or {"saved": saved, "command": "claude setup-token"}}
+    return render(app_module, "/sessions", lang, platform, responses, [], [{"click": START[lang]}, *steps])
+
+
+def test_a_mac_without_the_box_sign_in_shows_its_steps_before_claude_code_starts(app_module):
+    page = start_claude(app_module, False)
+    words = " ".join(page["words"])
+    assert LOGIN in page["requested"] and page["posted"] == []
+    for sentence in ("First, sign Claude Code in for the box", "The box keeps your Keychain closed, so Claude Code cannot log in there.",
+                     "Run this command in Terminal. It opens your browser to sign in, then shows a token. Copy it.",
+                     "Open Terminal", "Paste the token here.", "Save and start", "Start without it",
+                     "AQT keeps it in your Keychain and gives it only to Claude Code in the box."):
+        assert sentence in words, sentence
+    assert words.index("Run this command") < words.index("Paste the token here.") < words.index("Start without it")
+    # pasted and saved: the token goes once to the sign-in route, then Claude Code starts
+    wrapped = f" {TOKEN[:24]}\n{TOKEN[24:60]}\r\n {TOKEN[60:]}\n"           # a terminal may wrap it
+    page = start_claude(app_module, False, [{"set": "claude-token-", "value": wrapped}, {"click": "Save and start"}])
+    assert page["posted"] == [LOGIN, "/api/sessions"] and page["bodies"][0] == {"token": TOKEN}
+    assert page["bodies"][1] == {"project": "/home/you/code/shop-api", "harness": "claude"}
+    assert page["location"] == "/activity/s-mac-kl56"
+    # or started without it
+    page = start_claude(app_module, False, [{"click": "Start without it"}])
+    assert page["posted"] == ["/api/sessions"] and page["location"] == "/activity/s-mac-kl56"
+    # Open Terminal asks the core to open it with claude setup-token
+    page = start_claude(app_module, False, [{"click": "Open Terminal"}])
+    assert page["posted"] == [LOGIN + "/terminal"]
+
+
+def test_a_refused_token_is_not_kept_in_the_field(app_module):
+    refusal = {"ok": False, "saved": False, "reason_code": "claude_login_input",
+               "message": "Paste the whole token that claude setup-token showed. It starts with sk-ant-."}
+    page = start_claude(app_module, False, [{"set": "claude-token-", "value": "sk-ant-oops"}, {"click": "Save and start"},
+                                            {"read": "claude-token-"}], login=refusal)
+    assert page["posted"] == [LOGIN] and page["reads"] == [{"value": "", "hidden": False}]
+    assert "Not saved: Paste the whole token that claude setup-token showed." in " ".join(page["words"])
+
+
+KEYCHAIN_DOWN = {"__status": 503, "ok": False, "reason_code": "claude_login_keychain", "message_code": "claude_login_keychain",
+                 "message": "AQT could not use your Keychain. Unlock it in Keychain Access, then try again.",
+                 "message_de": "AQT konnte deinen Schlüsselbund nicht verwenden."}
+
+
+@pytest.mark.parametrize("saved, platform", [(True, "macos"), (None, "macos"), ("down", "macos"), (False, "linux"),
+                                             (False, "windows")])
+def test_claude_code_starts_at_once_with_a_saved_sign_in_and_off_the_mac(app_module, saved, platform):
+    """Saved, unknown (an older answer) or a Keychain that does not answer: the start goes on, never to the paste step."""
+    login = {"command": "x"} if saved is None else KEYCHAIN_DOWN if saved == "down" else None
+    page = start_claude(app_module, saved, platform=platform, login=login)
+    assert page["posted"] == ["/api/sessions"] and page["location"] == "/activity/s-mac-kl56"
+    assert (LOGIN in page["requested"]) == (platform == "macos")
+    assert "First, sign Claude Code in for the box" not in " ".join(page["words"])
+
+
+def test_the_box_sign_in_steps_in_german(app_module):
+    words = " ".join(start_claude(app_module, False, lang="de")["words"])
+    for sentence in ("Melde Claude Code zuerst für die Box an", "Führe diesen Befehl im Terminal aus.", "Terminal öffnen",
+                     "Füge das Token hier ein.", "Speichern und starten", "Ohne starten"):
+        assert sentence in words, sentence
+    assert "Keychain" not in words and "Paste" not in words
+
+
+def test_settings_on_macos_save_replace_and_remove_the_box_sign_in(app_module):
+    base = {"/api/settings/timestamp": {"url": None}, "/api/signatures": {"signers": []}, "/api/projects": {"projects": [], "config": "x"},
+            LOGIN + "/remove": {"ok": True, "saved": False}}
+    missing = render(app_module, "/settings", "en", "macos", {**base, LOGIN: {"saved": False}}, [])
+    [row] = [row for row in missing["settings"] if row["label"] == "Claude Code sign-in for the box"]
+    assert row["effect"].startswith("The box keeps your Keychain closed")
+    words = " ".join(missing["words"])
+    assert "Not set" in words and "Paste the token here." in words and "Save" in missing["words"]
+    when = {"saved": True, "saved_at": "2026-12-05T08:04:26Z"}
+    saved = render(app_module, "/settings", "en", "macos", {**base, LOGIN: when}, [])
+    words = " ".join(saved["words"])
+    assert "Saved in your Keychain" in words and "Replace token…" in words and "Remove token" in words
+    assert "Paste the token here." not in words
+    assert "Saved on 5 December 2026. A token from claude setup-token lasts one year." in words
+    assert "replace it here, then start a new session. /login in the box cannot save a sign-in." in words
+    assert "Remote Control and claude.ai connectors are not available in the box." in words
+    replacing = render(app_module, "/settings", "en", "macos", {**base, LOGIN: {"saved": True}}, [], [{"click": "Replace token…"}])
+    assert "Paste the token here." in " ".join(replacing["words"]) and "Keep the saved token" in " ".join(replacing["words"])
+    removed = render(app_module, "/settings", "en", "macos", {**base, LOGIN: {"saved": True}}, [], [{"click": "Remove token"}])
+    assert removed["posted"] == [LOGIN + "/remove"]
+    assert "Removed from your Keychain." in " ".join(removed["words"]) and "Not set" in " ".join(removed["words"])
+    german = " ".join(render(app_module, "/settings", "de", "macos", {**base, LOGIN: when}, [])["words"])
+    assert "Anmeldung von Claude Code für die Box" in german and "Im Schlüsselbund gespeichert" in german
+    assert "Gespeichert am 5. Dezember 2026." in german and "/login kann in der Box keine Anmeldung speichern." in german
+    # a Keychain that does not answer: said so, with Try again, and no paste field as if nothing were saved
+    down = render(app_module, "/settings", "en", "macos", {**base, LOGIN: KEYCHAIN_DOWN}, [])
+    words = " ".join(down["words"])
+    assert "Keychain not available" in words and "Unlock it in Keychain Access" in words and "Try again" in words
+    assert "Paste the token here." not in words and "Not set" not in words
+    # Linux and Windows have no such row and never ask
+    for platform in ("linux", "windows"):
+        page = render(app_module, "/settings", "en", platform, {**base, "/api/settings/observe-every-start": {"on": False, "folder": "/x", "changed": []}}, [])
+        assert LOGIN not in page["requested"] and "Claude Code sign-in for the box" not in " ".join(page["words"])
+

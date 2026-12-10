@@ -38,7 +38,7 @@ FAKE = r"""
     can_close_without_action: C.state === "investigated", choices, signers, project_root: "/home/you/agents" });
   const needs = () => C.accepted ? [] : [{ id: "capa:candidates", key: "capa_candidates", lane: "later", state: "pending", severity: "medium", view: "capa",
     since: now(), title: "1 CAPA candidate to accept or dismiss", detail: "", args: { n: 1 } }];
-  const session = { mode: { decisions: true }, version: "0.4.0", installed: { aqt_signoff: true, aqt_capa: true }, install: {}, projects: [],
+  const session = { mode: { decisions: true }, version: "0.5.0", installed: { aqt_signoff: true, aqt_capa: true }, install: {}, projects: [],
     features: { quality_module: true } };      // deviations belong to the quality process, off by default
   const ok = (body) => ({ status: 200, content_type: "application/json", body });
   function answer(method, url, body) {

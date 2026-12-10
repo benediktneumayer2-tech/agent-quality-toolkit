@@ -23,6 +23,12 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install pi for the observed-session probe
+        if: matrix.python != '3.11'
+        run: npm install --prefix "$RUNNER_TEMP/aqt-pi" --ignore-scripts @earendil-works/pi-coding-agent@1.8.0
       - name: Install bubblewrap, strace, tmux, nftables and ripgrep for the observation box and tests
         if: matrix.os != 'ubuntu-24.04'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap strace tmux nftables ripgrep
@@ -56,9 +62,13 @@ jobs:
         run: sudo sysctl -w dev.tty.legacy_tiocsti=1
       - name: All package suites and the integration demo (aqt-egress on Python 3.12+ only; its observed sessions fail here instead of skipping)
         if: matrix.os != 'ubuntu-24.04-arm'
+        env:
+          PI_TEST_PATH: ${{ runner.temp }}/aqt-pi/node_modules/.bin
         run: scripts/test_all.sh
       - name: Egress and UI suites on native ARM64
         if: matrix.os == 'ubuntu-24.04-arm'
+        env:
+          PI_TEST_PATH: ${{ runner.temp }}/aqt-pi/node_modules/.bin
         run: |
           test "$(uname -m)" = aarch64
           PYTEST_ADDOPTS=--junitxml=ci-results.xml scripts/test_all.sh aqt-egress aqt-ui
@@ -83,9 +93,15 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install pi for the observed-session probe
+        run: npm install --prefix "$RUNNER_TEMP/aqt-pi" --ignore-scripts @earendil-works/pi-coding-agent@1.8.0
       - name: All package suites, including the observed-session acceptance in the real Seatbelt box
         env:
           S6_MAC_EVIDENCE: ${{ runner.temp }}/s6-session-mac.jsonl
+          PI_TEST_PATH: ${{ runner.temp }}/aqt-pi/node_modules/.bin
         run: scripts/test_all.sh
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -105,10 +121,16 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install pi for the observed-session probe
+        run: npm install --prefix "$env:RUNNER_TEMP/aqt-pi" --ignore-scripts @earendil-works/pi-coding-agent@1.8.0
       - name: All package suites and the integration demo in Git Bash, including Windows Activity
         shell: bash
         env:
           S6_WINDOWS_SESSION_ARTIFACT: ${{ runner.temp }}/s6-session-win.jsonl
+          PI_TEST_PATH: ${{ runner.temp }}/aqt-pi/node_modules/.bin
         run: scripts/test_all.sh
       - uses: actions/upload-artifact@v7.0.2
         with:

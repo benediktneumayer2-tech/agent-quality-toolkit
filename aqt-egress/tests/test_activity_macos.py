@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,94 @@ from aqt_evidence import platform, read_jsonl
 
 from test_box_macos import trail
 
-pytestmark = pytest.mark.skipif(not platform.IS_MACOS, reason="this acceptance runs the real macOS Seatbelt box")
+MACOS = pytest.mark.skipif(not platform.IS_MACOS, reason="this acceptance runs the real macOS Seatbelt box")
+# the box sign-in a person saved with `claude setup-token`; the Keychain is faked in the launcher
+TOKEN = "sk-ant-oat01-" + "acceptance" * 8
+
+
+@pytest.fixture
+def ui_src(monkeypatch):
+    source = Path(__file__).resolve().parents[2] / "aqt-ui" / "src"
+    monkeypatch.syspath_prepend(str(source))
+    return source
+
+
+@pytest.mark.skipif(platform.IS_WINDOWS, reason="POSIX launcher paths and permissions")
+@pytest.mark.parametrize("npm, web_search", [(False, None), (True, "disabled")])
+def test_prepare_codex_in_the_macos_box(env, monkeypatch, ui_src, npm, web_search):
+    from aqt_egress import box
+    from aqt_ui.activity import SessionLog
+    from aqt_ui.activity_macos import prepare
+
+    env = env.resolve()
+    home = Path.home().resolve()
+    state = home / ".codex"
+    project = env / "project"
+    bin_dir = env / "bin"
+    temp = env / "with spaces" / "tmp"
+    for path in (state, project, bin_dir, temp):
+        path.mkdir(parents=True)
+    if web_search:
+        (state / "config.toml").write_text(f'web_search = "{web_search}"\n')
+    (state / "work.config.toml").touch()
+    (state / "skills").mkdir()
+    marker = temp / "read-only"
+    marker.touch()
+    launcher = bin_dir / "codex"
+    if npm:
+        package = env / "lib" / "node_modules" / "@openai" / "codex"
+        binary = package / "bin" / "codex.js"
+        binary.parent.mkdir(parents=True)
+        binary.touch(mode=0o700)
+        launcher.symlink_to(binary)
+        native_package = package.with_name("codex-darwin-arm64")
+        native_package.mkdir()
+        node = env / "lib" / "node"
+        node.touch(mode=0o700)
+        (bin_dir / "node").symlink_to(node)
+        prefix = [str(node), str(binary)]
+    else:
+        launcher.touch(mode=0o700)
+        prefix = [str(launcher)]
+    monkeypatch.setenv("PATH", os.pathsep.join((str(bin_dir), os.defpath)))
+    monkeypatch.setenv("CODEX_HOME", str(env / "ignored-codex-home"))
+
+    command, access, launch_env, mounts, _ = prepare(SessionLog(env / "log"), project, "codex", temp,
+                                                    temp.parent / "hook.sock", marker, 40123)
+    flags = ["--no-daemon", "-c", 'cli_auth_credentials_store="file"',
+             "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "--dangerously-bypass-hook-trust"]
+    expected = prefix + flags + ([] if web_search else ["-c", 'web_search="cached"'])
+    assert command[:len(expected)] == expected
+    overrides = command[len(expected):]
+    assert overrides[::2] == ["-c", "-c", "-c"]
+    hooks = {}
+    for override in overrides[1::2]:
+        hooks.update(tomllib.loads(override)["hooks"])
+    assert list(hooks) == ["SessionStart", "PreToolUse", "PostToolUse"]
+    hook_bin = temp.parent / "bin"
+    for [group] in hooks.values():
+        [handler] = group["hooks"]
+        assert handler["type"] == "command"
+        assert shlex.split(handler["command"]) == [str(hook_bin / "aqt-trail"), "hook", "codex", "--activity"]
+    assert (hook_bin / "aqt-trail").is_file() and hook_bin in access.read_only
+    assert launch_env["PATH"].split(os.pathsep)[0] == str(hook_bin)
+    assert launch_env["AQT_ACTIVITY_HOOK_SOCKET"] == str(temp.parent / "hook.sock")
+    assert launch_env["CODEX_HOME"] == str(state)
+    assert launch_env["TMPDIR"] == str(temp)
+    assert launch_env["SSL_CERT_FILE"] == str(temp.parent / "ca-bundle.pem")
+    assert launch_env["HTTPS_PROXY"] == "http://127.0.0.1:40123"
+    assert "CLAUDE_CODE_TMPDIR" not in launch_env
+    assert state in access.writable and state / "config.toml" not in access.read_only
+    assert {state / "skills", state / "work.config.toml"} <= set(access.read_only)
+    assert access.services == () and home / "Library" / "Keychains" in access.hidden
+    assert {"mode": "write", "code": "harness_state", "path": str(state), "by_user": False} in mounts.grants()
+    profile = "\n".join(box._seatbelt_grants(access, 40123))
+    assert f'(subpath "{state / "hooks.json"}")' in profile and '[.]config[.]toml$' in profile
+    assert f'(subpath "{state / "config.toml"}")' not in profile
+    if npm:
+        for root in (node, package, native_package):
+            assert f'(subpath "{root}")' in profile
+        assert {package, native_package, bin_dir / "node"} <= set(access.read_only)
 
 HARNESS = r"""
 import errno
@@ -34,6 +122,7 @@ tmp = Path(os.environ["TMPDIR"])
 assert Path.home() == Path(test["home"])
 assert tmp.is_dir() and tmp != Path(test["shared_tmp"])
 assert os.environ.get("CLAUDE_CODE_TMPDIR") == str(tmp)  # else Claude Code tries /tmp/claude-<uid>
+assert os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == test["token"]  # the box sign-in, read outside the box
 for name, value in os.environ.items():
     assert name not in ("PYTHONHOME", "PYTHONPATH", "GTK_THEME", "GI_TYPELIB_PATH"), name
     assert not name.startswith(("_PYI_", "DYLD_")), name
@@ -123,6 +212,8 @@ fallback = Path("fallback").exists()
 if not crash:
     subprocess.run(["/usr/bin/curl", "--fail", "--silent", "--show-error", "--limit-rate", "160", "--max-time", "25",
                     "--output", "example.html", "https://example.com/"], check=True)
+    # a program with the sign-in on its command line: the session log writes [hidden]
+    subprocess.run(["/bin/sh", "-c", "/bin/sleep 1; /usr/bin/true", "sh", os.environ["CLAUDE_CODE_OAUTH_TOKEN"]], check=True)
 
 # The usual detached job clears its environment. In tree mode it keeps the session marker.
 if (child := os.fork()) == 0:
@@ -157,9 +248,61 @@ raise SystemExit(7)
 """
 
 
-def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
-    ui_src = Path(__file__).resolve().parents[2] / "aqt-ui" / "src"
-    monkeypatch.syspath_prepend(str(ui_src))
+CODEX = """
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+flags = [
+    "--no-daemon", "-c", 'cli_auth_credentials_store="file"',
+    "--sandbox", "danger-full-access", "--ask-for-approval", "on-request",
+    "--dangerously-bypass-hook-trust", "-c", 'web_search="cached"',
+]
+assert sys.argv[1:1 + len(flags)] == flags
+hooks = {}
+for override in sys.argv[len(flags) + 2::2]:
+    hooks.update(tomllib.loads(override)["hooks"])
+
+def report(event, **fields):
+    payload = {"hook_event_name": event, "session_id": "codex-stand-in", "cwd": os.getcwd(), **fields}
+    subprocess.run(["/bin/sh", "-c", hooks[event][0]["hooks"][0]["command"]],
+                   input=json.dumps(payload), text=True, check=True, timeout=10)
+
+report("SessionStart")
+command = "/bin/sleep 1; /usr/bin/true"
+tool = {"tool_name": "Bash", "tool_use_id": "codex-tool", "tool_input": {"command": command}}
+report("PreToolUse", **tool)
+subprocess.run(["/bin/sh", "-c", command], check=True)
+report("PostToolUse", **tool)
+
+state = Path(os.environ["CODEX_HOME"])
+assert state == Path.home() / ".codex"
+assert (state / "hooks.json").read_text() == "{}"
+for name in ("hooks.json", "new.config.toml", "skills/example.md", "rules", "plugins", "AGENTS.md"):
+    try:
+        (state / name).write_text("protected")
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError(f"{name} must be read-only")
+for name in ("sessions", "log"):
+    (state / name).mkdir()
+    (state / name / "example").touch()
+(state / "state.sqlite").touch()
+for name, text in (("auth.json", "{}"), ("config.toml", "# folder trusted")):
+    pending = state / "pending"
+    pending.write_text(text)
+    pending.replace(state / name)
+(Path(os.environ["TMPDIR"]) / "work").touch()
+Path("codex-edit.txt").write_text("observed Codex file")
+"""
+
+
+@MACOS
+def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src):
     from aqt_ui import activity
     from aqt_ui.activity_macos_process import Members
     from aqt_ui.box_setup import box_status
@@ -198,13 +341,15 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             assert not set(poison).intersection(environ)
         environ["PYTHONPATH"] = str(ui_src)
         environ["GTK_THEME"] = "mock-bundle-theme"
+        # The launcher reads the box sign-in from a faked Keychain (the token comes in its environment, not argv).
+        environ["AQT_TEST_BOX_TOKEN"] = TOKEN
+        patches = ("import os; from aqt_ui import claude_login; token = os.environ.pop('AQT_TEST_BOX_TOKEN'); "
+                   "claude_login.read = lambda: token; ")
         if (project / "fallback").exists():
-            force_self_test_failure = (
-                "import runpy, sys; from aqt_ui import activity_macos_process as mac; "
-                "mac.Members.self_test = lambda *_: False; mac._pid_marker = lambda: 41234; sys.argv = sys.argv[1:]; "
-                "runpy.run_module(sys.argv[0], run_name='__main__')"
-            )
-            command = [command[0], "-c", force_self_test_failure, *command[2:]]
+            patches += ("from aqt_ui import activity_macos_process as mac; "
+                        "mac.Members.self_test = lambda *_: False; mac._pid_marker = lambda: 41234; ")
+        command = [command[0], "-c", "import runpy, sys; " + patches
+                   + "sys.argv = sys.argv[1:]; runpy.run_module(sys.argv[0], run_name='__main__')", *command[2:]]
         with output.open("wb") as stream:
             launcher = subprocess.Popen(command, cwd=project, env=environ, start_new_session=True,
                                         stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
@@ -259,14 +404,14 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
         unix.listen(1)
         (project / "fixture.json").write_text(json.dumps({
             "home": str(home), "outside_port": tcp.getsockname()[1], "outside_socket": unix.getsockname(),
-            "shared_tmp": os.environ.get("TMPDIR", "/tmp"),
+            "shared_tmp": os.environ.get("TMPDIR", "/tmp"), "token": TOKEN,
         }))
         body = {"project": str(project), "harness": "claude"}
         try:
             assert box_status()["available"], box_status()
-            assert api("GET", "sessions") == {"sessions": []}
+            assert api("GET", "sessions") == {"sessions": [], "codex_file_login_missing": True}
             api("GET", "settings/observe-every-start", status=501)
-            api("POST", "sessions", body={**body, "harness": "codex"}, status=501)
+            api("POST", "sessions", body={**body, "harness": "codex", "observe": False}, status=501)
             sid = api("POST", "sessions", body=body)["id"]
             route = f"sessions/{sid}"
             info = until(ready, launcher=children[-1])
@@ -314,6 +459,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             session = api("GET", route)
             assert session["state"] == "ended" and session["observed"] == "partial"
             assert {key: session[key] for key in expected} == expected
+            assert "claude_box_login" in session["notes"]
             assert lan_note in session["notes"]
             final_sample = session["programs_sample"]
             assert final_sample["looks"] > sample["looks"]
@@ -324,6 +470,10 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
             assert harness_grant["code"] == "harness_state_mac" and harness_grant["mode"] == "write"
             rows = programs(route)
             assert final_sample["seen"] == len({row["pid"] for row in rows}) <= final_sample["total"]
+            assert any(row["argv"][-1:] == ["[hidden]"] for row in rows)
+            leaks = [path for path in [*activity.folder().rglob("*"), Path(trail)]
+                     if path.is_file() and TOKEN.encode() in path.read_bytes()]
+            assert not leaks, leaks
             assert any(row["harness"] and row["exit_known"] and row["exit"] == 7 for row in rows)
             assert all(not row["exit_known"] and row["exit"] is None for row in rows if not row["harness"])
             [job] = [row for row in rows if row["seq"] == job["seq"]]
@@ -368,6 +518,31 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch):
                 for path, replacement in sorted(paths, key=lambda pair: -len(str(pair[0]))):
                     redacted = redacted.replace(str(path), replacement).replace(str(path.resolve()), replacement)
                 Path(out).write_text(redacted, encoding="utf-8")
+
+            codex = harness.with_name("codex")
+            (project / "codex.py").write_text(CODEX, encoding="utf-8")
+            codex.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, "-S", str(project / "codex.py")]) + ' "$@"\n')
+            codex.chmod(0o700)
+            monkeypatch.setenv("PATH", str(codex.parent) + os.pathsep + os.environ["PATH"])
+            monkeypatch.delenv("SHELL", raising=False)
+            state = home / ".codex"
+            (state / "skills").mkdir(parents=True)
+            (state / "hooks.json").write_text("{}")
+            (state / "config.toml").touch()
+            codex_sid = api("POST", "sessions", body={**body, "harness": "codex"})["id"]
+            codex_route = "sessions/" + codex_sid
+            assert children[-1].wait(15) == 0, output.read_text(errors="replace")
+            session = api("GET", codex_route)
+            assert session["harness"] == "codex" and session["contained"] and session["state"] == "ended"
+            assert not api("GET", "sessions")["codex_file_login_missing"]
+            assert not any(Path(g["path"]).exists() for g in session["grants"] if g["code"] == "box_home_tmp")
+            files = api("GET", codex_route + "/events", query={"source": "file"})["events"]
+            [config] = [row for row in files if row["place"] == "harness" and row["path"] == "config.toml"]
+            assert config["runs_later"] and config["content_stored"] is False
+            assert any(row["path"] == "codex-edit.txt" and row["change"] == "added" for row in files)
+            [tool] = api("GET", codex_route + "/events", query={"source": "tool"})["events"]
+            assert tool["call_id"] == "codex-tool" and tool["result"] == "ok"
+            assert any(row.get("tool_call") == "codex-tool" for row in programs(codex_route))
 
             (project / "crash").touch()
             for membership in ("sandbox", "tree"):

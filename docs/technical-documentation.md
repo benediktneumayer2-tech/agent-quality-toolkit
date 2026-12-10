@@ -1,12 +1,16 @@
-# Agent Quality Toolkit: technical documentation
+# Agent Quality Toolkit technical documentation
 
-This document explains how the Agent Quality Toolkit (AQT) works inside. It is for developers who want to integrate or extend the suite, and for technically minded QA people who want to judge how far its evidence can be trusted. It describes version 0.3.0 (a preview, November 2026) as implemented in this repository.
+This guide describes Agent Quality Toolkit (AQT) 0.5.0, previously called
+GxP LLM toolsuite, at source revision `8878290`. It is for developers
+taking over the code or integrating it into another workflow. AQT records
+AI coding agent activity and gives a person tools to inspect evidence,
+review changes, and decide whether to release held content or approve
+an action.
 
-- For step-by-step use of the tools, read the [user manual](manual.md).
-- For the project overview and the one-command demo, read the [README](../README.md).
-- The normative record format is the [Evidence Records 0.1 specification](../aqt-spec/spec/evidence-records-0.1.md). This document explains it; the specification defines it.
-
-> Agent Quality Toolkit supports quality-management practices; it is not a validated system and does not by itself make any process compliant with GMP, GDP, 21 CFR Part 11 or EU Annex 11.
+The source of truth for the wire format is the
+[Evidence Records 0.1 specification](../aqt-spec/spec/evidence-records-0.1.md).
+For installation and operator procedures, see the [README](../README.md)
+and [user manual](manual.md).
 
 ## Contents
 
@@ -15,1239 +19,1684 @@ This document explains how the Agent Quality Toolkit (AQT) works inside. It is f
 3. [Writing and storing evidence](#3-writing-and-storing-evidence)
 4. [Identities and keys](#4-identities-and-keys)
 5. [Package internals](#5-package-internals)
-6. [Cross-tool interfaces](#6-cross-tool-interfaces)
+6. [Project connection, harnesses and observed sessions](#6-project-connection-harnesses-and-observed-sessions)
 7. [Data locations](#7-data-locations)
 8. [Security model](#8-security-model)
-9. [Testing and CI](#9-testing-and-ci)
-10. [Extending the suite](#10-extending-the-suite)
-11. [Reference: environment variables and conventions](#11-reference-environment-variables-and-conventions)
-
-Paths in this document use the XDG base directories of Linux. `$XDG_CONFIG_HOME` defaults to `~/.config`, `$XDG_STATE_HOME` to `~/.local/state`, and `$XDG_RUNTIME_DIR` is the per-login runtime directory (usually `/run/user/<uid>`). On macOS the AQT folders are `~/Library/Application Support/AQT/config` and `…/state`, on Windows `%APPDATA%\AQT` and `%LOCALAPPDATA%\AQT`; `aqt_evidence.platform` chooses them, and the `XDG_*` variables win on every system.
-
----
+9. [Testing, build and release](#9-testing-build-and-release)
+10. [Developing and extending the suite](#10-developing-and-extending-the-suite)
 
 ## 1. Overview and architecture
 
-### 1.1 The eight packages
+### 1.1 Repository layout
 
-The repository is a monorepo of eight Python packages, plus the optional local web interface `aqt-ui`, the `aqt` command (package `aqt-cli`) and the optional outbound checkpoint `aqt-egress`, each described in its README. Each of the eight packages has its own `pyproject.toml`, `README.md`, `CHANGELOG.md`, `docs/`, `examples/` and an offline test suite; aqt-ui, aqt-cli and aqt-egress have their own `pyproject.toml`, `README.md`, `CHANGELOG.md` and test suite too. All need Python 3.11 or later (aqt-egress 3.12 or later). They run on Linux and macOS with every function; on Windows the advisor sandbox and the egress box are not available (section 8.4). The desktop app `aqt-desktop` ships all of them as one frozen runtime (section 5.11).
+The repository contains eleven Python packages and one Tauri desktop
+application. Each Python package has a `pyproject.toml`, a `src/` tree
+and a `tests/` directory. The umbrella distribution is
+`agent-quality-toolkit` in `aqt-cli/`. The core packages require Python
+3.11 or later. The Egress extra requires 3.12 or later and supplies
+network recording for observed sessions. The frozen desktop runtime
+ships all eleven packages with Python 3.12.
+[Umbrella metadata](../aqt-cli/pyproject.toml),
+[Egress metadata](../aqt-egress/pyproject.toml),
+[desktop core build](../aqt-desktop/core/build.sh).
 
-| Package | Import name | Command | Role | Runtime dependencies |
-|---|---|---|---|---|
-| `aqt-spec` | `aqt_evidence` | `aqt-evidence` | Record specification, JSON Schemas, test vectors, GxP catalogues and the reference library every other package uses | `cryptography`; optional `jsonschema` (`[schema]` extra) |
-| `aqt-trail` | `aqt_trail` | `aqt-trail` | Audit-trail writer service, verification, anchors, importers, ALCOA++ report, audit-trail review | `aqt-spec`, `cryptography` |
-| `aqt-signoff` | `aqt_signoff` | `aqt-signoff` | Signer registry, signatures with meaning, approved actions | `aqt-spec`, `cryptography` |
-| `aqt-change` | `aqt_change` | `aqt-change` | Plan reconciliation, verification receipts, reviews, finish, gate, hooks | `aqt-spec`, `cryptography`; uses `aqt-signoff` if installed |
-| `aqt-sensei` | `aqt_sensei` | `aqt-sensei` (and `sensei` inside the sandbox) | Read-only advisor agent in a bubblewrap sandbox, bridge daemon, advice ledger | `aqt-spec`; external programs `bwrap`, `tmux` or Herdr |
-| `aqt-quarantine` | `aqt_quarantine` | `aqt-quarantine` | Detectors, quarantine bands, signed release decisions, Claude Code hooks | `aqt-spec`, `cryptography`; optional ONNX stack (`[hf]` extra) |
-| `aqt-validate` | `aqt_validate` | `aqt-validate` | Detector validation and AI-reviewer qualification with exact confidence bounds | `aqt-spec`; detector plug-ins via the `[quarantine]` extra |
-| `aqt-capa` | `aqt_capa` | `aqt-capa` | Deviations, investigations, corrective actions, effectiveness checks, trends | `aqt-spec`, `cryptography`; uses `aqt-signoff` if installed |
-| `aqt-egress` (optional) | `aqt_egress` | `aqt-egress` (also `aqt egress`) | Outbound checkpoint: a bubblewrap box whose only way out is a proxy; every outbound request recorded with the process that sent it (section 5.10) | `aqt-spec`, `mitmproxy` 12.x; external programs `bwrap`, `nft`, `ip` |
+| Directory and Python import | Entry point | Responsibility and dependencies |
+| --- | --- | --- |
+| [aqt-spec](../aqt-spec/pyproject.toml), `aqt_evidence` | `aqt-evidence` | Record specification, schemas and catalogues. Reference code for canonical JSON, hashes, signatures, evidence I/O and platform support. Uses `cryptography`. `[schema]` adds `jsonschema`. |
+| [aqt-trail](../aqt-trail/pyproject.toml), `aqt_trail` | `aqt-trail` | Writer, verification, imports, checkpoints, review and export. Uses spec and `cryptography`. Can ask Signoff to reconcile enrolments. |
+| [aqt-signoff](../aqt-signoff/pyproject.toml), `aqt_signoff` | `aqt-signoff` | Signers, statements over exact content and approved actions. Uses spec and `cryptography`. |
+| [aqt-change](../aqt-change/pyproject.toml), `aqt_change` | `aqt-change` | Git-backed plans, check receipts, reviews and gates. Uses spec and `cryptography`. Can use Signoff to check approvals. |
+| [aqt-quarantine](../aqt-quarantine/pyproject.toml), `aqt_quarantine` | `aqt-quarantine` | Scores untrusted input, withholds content and records release decisions. Uses spec and `cryptography`. Can use Signoff enrolment checks. `[hf]` adds ONNX Runtime, tokenizers and NumPy. |
+| [aqt-sensei](../aqt-sensei/pyproject.toml), `aqt_sensei` | `aqt-sensei` | Bridge between a worker and a confined advisor. Uses spec and external terminal hosts and sandbox tools. |
+| [aqt-validate](../aqt-validate/pyproject.toml), `aqt_validate` | `aqt-validate` | Measures detector and reviewer performance under a locked protocol. Uses spec. `[quarantine]` adds detector plug-ins from Quarantine. |
+| [aqt-capa](../aqt-capa/pyproject.toml), `aqt_capa` | `aqt-capa` | Tracks deviations, corrective and preventive action (CAPA), and later effectiveness. Uses spec and `cryptography`. Can check approvals through Signoff. |
+| [aqt-egress](../aqt-egress/pyproject.toml), `aqt_egress` | `aqt-egress`, `aqt egress` | Starts a command with a network recorder and writes outbound evidence. Uses spec and mitmproxy 12.x. UI Activity reuses its networking code. |
+| [aqt-ui](../aqt-ui/pyproject.toml), `aqt_ui` | `aqt-ui`, `aqt-ui core --stdio` | Browser and desktop API, shared frontend, observed-session launchers and recorder supervision. Uses spec, Trail and `tomlkit`. Other tool views load on demand. |
+| [aqt-cli](../aqt-cli/pyproject.toml), `aqt_cli` | `aqt`, `aqt-toolkit` | Machine setup, project integration, and command dispatch. Installs all the packages above except optional Egress. |
+| [aqt-desktop](../aqt-desktop/src-tauri/Cargo.toml) | Desktop app and bundled `aqt` | Rust/Tauri shell around the UI assets and frozen Python core. |
 
-Every package depends on `aqt-spec`. The other packages do not import each other, with optional exceptions: aqt-change and aqt-capa call `aqt_signoff.is_approved` when aqt-signoff is installed; aqt-trail and aqt-quarantine check registry keys with aqt-signoff's enrolment rules when it is installed (section 4.1); and aqt-validate loads detector plug-ins that aqt-quarantine registers. Everything else between the tools is data: evidence records in JSONL files, the signer registry, and the thresholds file.
+Package metadata describes install dependencies. Several integrations
+work by reading a shared file, looking up an optional module or invoking
+a command. For example, the UI setup views import CLI checks lazily,
+and Egress imports quarantine settings when resolving which folder to
+hide from the box. Trail, Signoff and the umbrella use `tzdata` on
+Windows. [Setup views](../aqt-ui/src/aqt_ui/views/setup.py),
+[Egress box](../aqt-egress/src/aqt_egress/box.py),
+[Trail metadata](../aqt-trail/pyproject.toml),
+[Signoff metadata](../aqt-signoff/pyproject.toml).
 
 ### 1.2 Data flow
 
 ```mermaid
 flowchart LR
-    subgraph Producers["Producers"]
-        Q["aqt-quarantine"]
-        S["aqt-sensei"]
-        C["aqt-change"]
-        G["aqt-signoff"]
-        V["aqt-validate"]
-        K["aqt-capa"]
-        H["aqt-trail hook / import<br/>(agent sessions)"]
-        E["aqt-egress<br/>(own spool, section 5.10)"]
-    end
-    Producers -->|"open_sink().append(record)"| SINK{"AQT_SINK"}
-    SINK -->|"unix:"| W["aqt-trail writer<br/>restamp, observe, chain, sign"]
-    SINK -.->|"socket down"| SP[("spool.jsonl")]
-    SP -.->|"drain behind trail.gap"| W
-    SINK -->|"file: or default"| J[("evidence.jsonl<br/>not chained")]
-    W --> L[("trail.jsonl<br/>chained and signed")]
-    W --> CP[("checkpoints.jsonl")]
-    TSA["RFC 3161 TSA"] -->|"token in trail.anchor"| W
-    W -->|"head --export"| X[("head copies<br/>kept elsewhere")]
-    L --> VER["verify / conform"]
-    X --> VER
-    L --> AL["alcoa report"]
-    L --> RV["review run → worksheet"]
-    RV -->|"review sign: trail.review"| W
-    L & J -->|"iter_evidence"| R["readers: aqt-capa scan,<br/>aqt-signoff verify, aqt-change gate,<br/>aqt-validate check"]
+    H["Harness hooks and importers"] --> P["Evidence producers"]
+    A["Observed session launcher"] --> J["Session journal"]
+    A -->|"Journal hashes"| P
+    P --> S{"Evidence sink"}
+    S -->|"Socket or named pipe"| W["Trail writer"]
+    S -->|"Writer unavailable"| Q["Spool"]
+    Q -->|"Drain with gap record"| W
+    S -->|"File"| F["Plain JSONL"]
+    W --> L["Chained and signed JSONL"]
+    L --> V["Verify, review and export"]
+    E["External heads and TSA trust"] --> V
+    L --> R["Workflow readers and UI"]
+    F --> R
+    J --> R
 ```
 
-In words: every tool builds records with `aqt_evidence.new_record` and hands them to `aqt_evidence.open_sink()`. The environment variable `AQT_SINK` decides where they go. With `unix:` they go to the aqt-trail writer, which is the only process that chains and signs the stored log. Tools that need other tools' records read JSONL files (the trail log, a sink file, or an export); there is no query service. Verification, the ALCOA++ report and the audit-trail review all work on the stored log, plus copies of its head kept outside the writer's reach.
+The tools create evidence with `aqt_evidence.new_record`. Most send it
+through `open_sink`. The trail writer supplies its own time and sender
+observation, then chains and signs the record. A reader can index JSONL
+locally, including evidence from another tool. The Session journal is a
+separate file whose final digest is referenced by an `activity.session`
+record. [Evidence sinks](../aqt-spec/src/aqt_evidence/sink.py),
+[writer](../aqt-trail/src/aqt_trail/writer.py),
+[session journal](../aqt-ui/src/aqt_ui/activity.py).
 
-### 1.3 Design principles that shape the code
-
-- **One record format.** All tools write the same envelope; tool-specific fields go into `data`.
-- **The writer is not the actor.** Tools claim an actor; only the trail writer adds `observed`, the attribution it saw itself.
-- **Humans sign, agents propose.** Decisions that need a person carry a detached Ed25519 statement made with a passphrase-protected key. Agents can prepare, run and report, but are refused when they try to decide.
-- **Files, not services.** Apart from the trail writer and the aqt-sensei bridge, the tools are plain command-line programs. They read and write files under the XDG directories.
-- **Standard library first and offline.** No network calls happen unless the user configures one (an RFC 3161 time-stamp authority, a model download for the optional ONNX detector); aqt-egress forwards only what the command in its box sends. Tests never use the network.
-
----
+The Python UI core is shared by the browser server and desktop sidecar.
+Its views call the package logic to read or decide a case. Change owns
+its plan ledger, Quarantine owns its case journal, and Signoff and CAPA
+own their SQLite indexes. Where a view offers a decision, the backend
+checks the version or hash shown in the UI before it applies the
+decision. [API routing](../aqt-ui/src/aqt_ui/core.py),
+[Change ledger](../aqt-change/src/aqt_change/ledger.py),
+[quarantine store](../aqt-quarantine/src/aqt_quarantine/store.py),
+[Signoff store](../aqt-signoff/src/aqt_signoff/store.py),
+[CAPA store](../aqt-capa/src/aqt_capa/store.py).
 
 ## 2. The evidence record
 
-### 2.1 Fields
+### 2.1 Envelope and canonical JSON
 
-A record is one JSON object. Only the members below may appear at the top level; anything else goes into `data`. Required members are marked ●. Source of truth: `aqt-spec/src/aqt_evidence/record.py` and `aqt-spec/schemas/envelope.schema.json`.
+A record is one JSON object. The envelope permits the fields below.
+Specific record types define their own `data` payloads. Version `0.1`
+in an envelope is the evidence format version. Package versioning
+is separate. [Record implementation](../aqt-spec/src/aqt_evidence/record.py),
+[envelope schema](../aqt-spec/schemas/envelope.schema.json),
+[payload registry](../aqt-spec/schemas/registry.json).
 
-| Member | | Content |
-|---|---|---|
-| `aqt` | ● | Spec version, exactly `"0.1"` |
-| `id` | ● | `rec_` + 12 hex digits of milliseconds since the Unix epoch + 16 random hex digits. Unique and time-ordered |
-| `type` | ● | `<tool>.<kind>` in lower case, for example `change.receipt` (pattern `^[a-z0-9-]+\.[a-z0-9_.-]+$`) |
-| `time` | ● | RFC 3339 UTC with `Z` and up to 6 fractional digits. In a trail log this is the writer's clock |
-| `tz` | | IANA zone of the actor's local time, for display (for example `Europe/Vienna`) |
-| `actor` | ● | `{kind, id, role?, display?, agent?}`; `kind` is `human`, `agent` or `service`; `agent` holds `{harness, model, version, session}` |
-| `observed` | | Process attribution, set only by the trail writer (section 3.4) |
-| `action` | ● | Non-empty step name; steps inside one type are told apart by `action` |
-| `subject` | | `{kind, ref, sha256?}`: what was acted on |
-| `before`, `after` | | `{sha256?, value?}`: old and new state; `value` only for short, non-sensitive values |
-| `reason` | | Non-blank text: why. A human decision must carry one |
-| `meaning` | | One of `authored`, `reviewed`, `approved`, `released`, `rejected`, `verified`, `waived`, `acknowledged` |
-| `links` | | `[{rel, ref}]` to other records, for example `{"rel": "case", "ref": "rec_…"}` |
-| `data` | | Type-specific payload (an object) |
-| `chain` | | `{seq, prev}`, set only by the writer that chains the log |
-| `sig` | | `[{alg: "ed25519", key, value}]`, signatures of the stored record by its writer |
+| Fields | Meaning |
+| --- | --- |
+| `aqt`, `id`, `type`, `time`, `actor`, `action` | Required. `id` is `rec_` followed by 12 hex digits of Unix milliseconds and 16 random hex digits for normal new records. `type` is a lower-case namespaced label such as `change.receipt`. `time` is UTC with a `Z` suffix and up to six fractional digits. |
+| `actor`, optional `observed` | Claimed identity and writer-observed sender, respectively. The actor has `kind` and `id`, and can carry role, display name, harness, model, version and session. Kinds are `human`, `agent` and `service`. |
+| `tz`, `subject`, `before`, `after` | Local time zone for display, the target of an action and the changed values or hashes. A subject has `kind`, `ref` and optionally `sha256`. |
+| `reason`, `meaning`, `links`, `data` | Reason for the action, a defined decision term such as `approved`, references to other records, and a type-specific object. The writer requires a reason for a human record with a meaning. |
+| `chain`, `sig` | Sequence and previous hash, then zero or more envelope signatures as applicable. A trail record has its writer's signature. |
 
-Actor IDs follow conventions: `human:<configured id>`, `agent:<harness>:<session id>`, `service:<tool>`. An actor ID is a claim made by the producing tool. Section 3.4 explains what the trail writer observes instead, and how claim and observation are compared.
+Canonical JSON uses UTF-8, sorted ASCII object keys and compact
+separators. Non-ASCII text is allowed in string values. Numbers must
+be integers within ±(2^53 − 1). The strict parser rejects duplicate
+keys, decimal or exponent syntax, unpaired surrogates and invalid UTF-8.
+Verification of the log reads the stored JSONL in canonical form.
+A general-purpose JCS implementation needs the same input restrictions
+to interoperate. Use integer milliseconds, byte counts and parts per
+million for evidence quantities. Working files and API replies have
+their own formats. [Canonical encoder and parser](../aqt-spec/src/aqt_evidence/canonical.py),
+[strict readers](../aqt-spec/src/aqt_evidence/sink.py),
+[trail line verification](../aqt-trail/src/aqt_trail/verify.py).
 
-### 2.2 An annotated example
+### 2.2 Hashes, chain and signatures
 
-This `change.receipt` comes from a run of the integration demo (`examples/demo/run_demo.py`). The demo was started from inside a Claude Code session, so the writer saw that harness in the process ancestry. Hashes and the process chain are shortened, and some `data` fields are left out. The comments are not part of the format.
+| Value | Bytes covered | Consumers |
+| --- | --- | --- |
+| `bytes_hash` | Raw bytes, such as a file | Content binding, stored objects and exports |
+| `content_hash` | Canonical JSON of a value | Action specifications, profiles and signed statement identity |
+| `record_hash` | Canonical record excluding `sig` | Chain links and checkpoints |
+| `record_content_hash` | Canonical record excluding `sig`, `chain`, `observed` and `time` | Signatures over records, retry identity and corroborating a local receipt with the trail |
 
-```jsonc
-{
-  "aqt": "0.1",
-  "id": "rec_01a163bac4dd3653008e2906c653",        // time-ordered: 0x01a163bac4dd ms since 1970
-  "type": "change.receipt",                        // registered type, payload schema data/change.receipt.schema.json
-  "time": "2026-10-22T13:09:06.910229Z",           // the writer's clock, not the client's
-  "actor": {"kind": "agent", "id": "agent:demo-agent:worker-1",
-            "agent": {"harness": "aqt"}},           // claimed by aqt-change: an agent session
-  "action": "run",                                 // change.receipt has actions run | attest
-  "subject": {"kind": "plan-item", "ref": "s01#V01"},
-  "data": {                                        // fields other tools rely on: argv, exit_code, passed,
-    "argv": ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"],   // plan_basis_hash, tree_fingerprint, counts
-    "exit_code": 0,
-    "passed": true,
-    "counts": {"source": "pytest", "passed": 2, "total": 2},
-    "duration_ms": 213,                            // durations are integer milliseconds
-    "stdout": {"bytes": 98, "sha256": "sha256:fcd4…", "tail": "…2 passed in 0.01s"},
-    "plan_basis_hash": "sha256:e18a…",
-    "tree_fingerprint": "sha256:4e68…",
-    "git": {"head": "9f8c0382…", "dirty": true}
-  },
-  "observed": {                                    // added by aqt-trail; a client may never send it
-    "via": "socket",
-    "pid": 3370337, "uid": 1000, "gid": 1000,      // from SO_PEERCRED
-    "process_chain": ["aqt-change", "python", "bash", "claude", "…", "systemd"],
-    "processes": [{"pid": 3370337, "comm": "aqt-change", "start_time": 14714110}, "…"],
-    "harness": "claude-code",                      // an agent harness was found in the ancestry
-    "client_time": "2026-10-22T13:09:06.909722Z"   // the "time" the client had sent
-  },
-  "chain": {"seq": 23, "prev": "sha256:0639…"},    // hash of record seq 22
-  "sig": [{"alg": "ed25519", "key": "ed25519:9d30779001df1456", "value": "ZaPI…Cg=="}]  // writer's signature
-}
-```
+Hashes have the form `sha256:<hex>`. The writer can restamp and sign a
+record while leaving its content hash stable. It assigns `chain.seq`
+from zero. The first `chain.prev` is a zero SHA-256 digest and later
+entries point to the preceding record hash. Check the sequence and each
+link in storage order. An unsigned chain alone leaves changes to its
+last record and removal of a tail undetectable.
+[Hash definitions](../aqt-spec/src/aqt_evidence/record.py),
+[chain functions](../aqt-spec/src/aqt_evidence/chain.py),
+[verification vectors](../aqt-spec/vectors/README.md).
 
-Note what is *not* in the record: the test output itself. Large or sensitive texts are stored as a SHA-256 hash plus, where useful, a short excerpt (the spec recommends at most 280 characters). Secrets, credentials and raw prompts must not be stored.
+- Envelope signatures in `sig` cover the canonical record without the
+  signature list. A writer signs one envelope for each accepted trail
+  record.
+- A detached `data.signature` contains a canonical statement and its
+  Ed25519 signature. A statement binds the record type, signer and
+  key ID, subject kind and hash, decision meaning, reason and signing
+  time. Tool-specific fields can bind further details, such as a case
+  ID and content hash or an action expiry. Readers must check that the
+  signed subject agrees with the operation they are authorizing.
+- A signed checkpoint names a log, sequence, head hash and time.
+  It is useful for detecting missing tail records if a trustworthy copy
+  survives. The verifier checks the checkpoint signature and the hash
+  at its sequence.
 
-### 2.3 Canonical JSON
+[Crypto primitives](../aqt-spec/src/aqt_evidence/crypto.py),
+[statement schema](../aqt-spec/schemas/signature.schema.json),
+[Signoff binding](../aqt-signoff/src/aqt_signoff/statements.py),
+[checkpoint schema](../aqt-spec/schemas/checkpoint.schema.json).
 
-Hashes and signatures need one exact byte form of a record. AQT canonical JSON (`aqt_evidence.canonical_json`) is:
+### 2.3 Schema checks and conformance levels
 
-1. UTF-8, object keys sorted, no whitespace outside strings;
-2. **keys must be ASCII**, so that simple code-point sorting equals the UTF-16 sorting of RFC 8785;
-3. strings escaped as in RFC 8785; non-ASCII characters are written as they are;
-4. **numbers must be integers** within ±(2^53 − 1); floats, exponents, `NaN` and `Infinity` are not allowed;
-5. `true`, `false`, `null` as literals.
-
-For every valid record this is byte-identical to RFC 8785 (the JSON Canonicalization Scheme), so a JCS library in another language produces the same hash.
-
-Strict parsing (`parse_record`, `parse_json`) rejects what could make two parsers see two different records under one hash: duplicate keys, any number with a fraction or exponent (also `1.0`), out-of-range integers, unpaired surrogates and invalid UTF-8. JSON Schema cannot express these rules (it treats `1.0` as an integer), so the canonicaliser checks them. `read_jsonl` stays lenient for everyday reading. Verifiers read strictly (spec §4): `aqt-evidence verify` and `aqt-trail verify` parse every line with the strict parser and require it to be exactly the canonical form of its record (`read_jsonl(path, strict=True)`, `parse_canonical_line`), so the stored bytes are the record; `aqt-evidence validate` and `conform` parse strictly as well. Deeply nested input is a parse problem, not a crash.
-
-```text
->>> canonical_json({"b": 1, "a": [True, None, "Grüße"]})
-b'{"a":[true,null,"Grüße"],"b":1}'
->>> parse_record('{"a":1.0}')        → CanonicalError: floats are not allowed: 1.0
->>> parse_record('{"a":1,"a":2}')    → CanonicalError: duplicate object key 'a'
->>> parse_record('{"ä":1}')          → CanonicalError: $: object keys must be ASCII strings
-```
-
-### 2.4 `record_hash` and `record_content_hash`
-
-There are two hashes of a record, and they answer different questions.
-
-| Function | Covers | Identifies | Used by |
-|---|---|---|---|
-| `record_hash(record)` | Everything except `sig` | The record **as stored**, including the writer's `time`, `observed` and `chain` | The hash chain, checkpoints |
-| `record_content_hash(record)` | Everything except `sig`, `chain`, `observed` and `time` | What the record **says**, independent of where and when it was stored | Signatures over records (`subject.sha256`), idempotent appends |
-
-Both are `sha256:` plus the hex SHA-256 of the canonical JSON. The difference matters because the trail writer changes the record when it stores it: it restamps `time` and adds `observed`, `chain` and `sig`. A person who signs a record must be able to sign it before or after it was stored, and the signature must still match. Output from a real run (a client record sent to a running writer):
-
-```text
-client  record_hash         sha256:ab415e96b86d09a2ce298bff7eda847b7d9fad050e957575dfc6314c78291a12
-stored  record_hash         sha256:3940f8e44c07b94c80136e4a0b00d6fb5d523300cca9148d2660d6d373b593a1
-client  record_content_hash sha256:546e0bba960d365d54a95dd524dede30c1cc48573d6dc545663ac56c65c16d41
-stored  record_content_hash sha256:546e0bba960d365d54a95dd524dede30c1cc48573d6dc545663ac56c65c16d41
-```
-
-Other subjects: a file is `{"kind": "file", "ref": "<path relative to the project>", "sha256": bytes_hash(content)}`; the hash, not the path, is binding. A JSON value is hashed in canonical form (`content_hash`).
-
-### 2.5 The hash chain
-
-A writer that chains its log (only aqt-trail does) sets `chain = {seq, prev}` on each stored record. `seq` starts at 0 and increases by one. `prev` is the `record_hash` of the previous record, and for `seq` 0 it is the genesis value `GENESIS` = `sha256:` followed by 64 zeros.
-
-Because `record_hash` covers `chain`, editing, inserting, deleting or reordering a record breaks verification from that point on. `aqt_evidence.verify_chain` reports either *intact* (count, head seq, head hash) or *broken from seq N* with the reason. The chain alone has two blind spots, both shown by the test vectors:
-
-- editing the **last** record of an unsigned chain is not detectable, because nothing points to it yet;
-- **truncation** (cutting records off the end) leaves a valid shorter chain.
-
-Writer signatures close the first gap; checkpoints kept elsewhere close the second.
-
-Real output from a trail where one `reason` was edited after the fact:
-
-```text
-$ aqt-evidence verify edited.jsonl          # chain only, no keys
-broken from seq 2: prev does not match the previous record hash
-$ aqt-trail verify --trail edited.jsonl     # chain plus the writer's signatures
-broken from seq 1: invalid signature
-```
-
-### 2.6 Signatures
-
-Signatures use Ed25519 (RFC 8032). A key ID is `ed25519:` plus the first 16 hex digits of the SHA-256 of the raw 32-byte public key. Private key files have mode 0600; a key directory that `generate_key` creates gets 0700. Unattended service keys are unencrypted PKCS#8 PEM. Human keys use the **AQT key format**, version 1: an ASCII-armoured block (`-----BEGIN AQT ENCRYPTED PRIVATE KEY-----`) around the base64 of the canonical JSON `{format: "aqt-key", version: 1, key_id, kdf: {name: "scrypt", n: 131072, r: 8, p: 1, salt}, cipher: {name: "aes-256-gcm", nonce}, ciphertext}`. The 32-byte Ed25519 seed is encrypted with AES-256-GCM under a key that scrypt derives from the passphrase (about 128 MiB of memory per guess); every field except `ciphertext` is authenticated as associated data. Keys from earlier versions (passphrase-encrypted PKCS#8 with PBKDF2 at 2,048 iterations) still load; `upgrade_key` re-encrypts one in place, and `key_file_format` tells the formats apart. Public keys are SubjectPublicKeyInfo PEM. There are two kinds of signatures, and they must not be confused.
-
-**Envelope signatures (`sig`) belong to the writer of the stored record.** Each entry signs the canonical record without `sig`, which are the same bytes as the record hash, so adding a co-signature does not change the hash. In a trail log the aqt-trail service key signs every record. The trail writer refuses client records that already carry `sig`, `chain` or `observed` (`invalid_record`). A tool that writes to its own JSONL file may sign the envelope (aqt-signoff does this for a file sink) but must not send `sig` to aqt-trail.
-
-**Detached signed statements (`data.signature`) carry a person's signature.** They live in the payload and survive storage, restamping and re-signing by the writer. Shape (`aqt-spec/schemas/signature.schema.json`), from a real `quarantine.released` record of the demo:
-
-```json
-"signature": {
-  "statement": {
-    "aqt_signature": "0.1",
-    "record_type": "quarantine.released",
-    "signer": {"id": "human:qm-demo", "name": "Quinn Example (DEMO)", "role": "quality-manager"},
-    "key": "ed25519:d2d3fc3d7282fb59",
-    "meaning": "released",
-    "reason": "Injection is inside an HTML comment; the visible gardening text is harmless and needed for the task",
-    "signed_at": "2026-10-22T13:09:05.896575Z",
-    "tz": "Europe/Vienna",
-    "subject": {"kind": "quarantine-decision", "ref": "case:Q7SEGGW", "sha256": "sha256:8a71…"},
-    "nonce": "d903c8bbe5481dc2"
-  },
-  "alg": "ed25519",
-  "key": "ed25519:d2d3fc3d7282fb59",
-  "value": "I1msZ12V…YND0CQ=="
-}
-```
-
-| Statement member | Required | Meaning |
-|---|---|---|
-| `aqt_signature` | yes | `"0.1"`; also separates these bytes from records and checkpoints |
-| `signer.id`, `signer.name` | yes | Who signed, with the printed name (Part 11 §11.50 manifestation) |
-| `signer.role` | recommended | The role in which the person signed |
-| `key` | yes | Key ID; must equal the block's `key` |
-| `meaning` | yes | One of the eight meanings; equals the envelope `meaning` when the record has one |
-| `signed_at` | yes | RFC 3339 UTC |
-| `subject` | yes | `{kind, ref, sha256}`; the hash binds the signature to exact content |
-| `reason`, `tz`, `record_type`, `nonce` | recommended | Why; the signer's zone for display; the type of the record that carries the statement; 16 random hex digits |
-| `expires_at`, `outcome` | optional | Expiry of an approval; outcome of a human resolution (aqt-signoff) |
-| `withdraws` | optional | In a withdrawal: the statement digest (`content_hash(statement)`) of the withdrawn statement |
-| `enrolled_at` | optional | In an enrolment request: the enrolment time it states (informational; the record's time applies) |
-| `enrolment` | optional | In an enrolment approval: `{signer, name, role, request, request_sha256}`, the approved signer and role and the request's record ID and `record_content_hash` |
-
-The value is an Ed25519 signature over `canonical_json(statement)` (`aqt_evidence.sign_statement` / `verify_statement`). Because name, role, meaning, time and reason are inside the signed bytes, the manifestation cannot be changed without breaking the signature. Because the subject hash is inside, the signature cannot be moved to other content.
-
-A verifier reports a statement as `valid`, `invalid` (does not verify), `unknown-signer` (key not pinned), `revoked`, or `invalidated` (valid, but the subject's current hash differs). `verify_statement` accepts only a statement (`aqt_signature` "0.1", `signer` and `subject` objects, `statement.key` equal to the block's `key`), so a record signature cannot pose as one. aqt-signoff adds checks on top: the key must belong to `statement.signer.id` in the signer registry and count by the enrolment evidence (its own request, and the first signer or an approval; section 4.1); `signed_at` must not be earlier than the enrolment; `signed_at` at or after the revocation counts as revoked; the role a policy uses is the signer's enrolled role in effect at `signed_at`, which must equal the signed role. A key's own enrolment request and revocation are proofs of possession and are not judged against its validity period. A statement is identified by its **statement digest** (`statement_digest`, `content_hash(statement)`): it counts once, a copy in another record is `invalid` (replay), and a withdrawal by the same signer applies to every copy. A withdrawal names its target in the signed field `withdraws`; one without it (earlier versions) applies only to the record its signed subject names, while that record's content hash still matches.
-
-**Key pinning.** A signature only proves that the holder of *some* key signed. Verifiers must check against keys obtained independently of the log (the signer registry, or `--pin-key`). A log rewritten and re-signed under a fresh key otherwise verifies (vector `tampered/rewritten-fresh-key`).
-
-### 2.7 Checkpoints and RFC 3161 anchors
-
-A checkpoint is a signed statement of a log head. Real output of `aqt-trail head --export` (signature shortened):
-
-```json
-{"aqt_checkpoint": "0.1", "head": "sha256:591ffac2018772e397c8064d252f7cf6426882ba2534dd543efee47fafca0306",
- "log": "doc-trail", "seq": 9, "sig": {"alg": "ed25519", "key": "ed25519:b961db5ffa5767dc", "value": "URDo…CA=="},
- "time": "2026-10-22T13:10:11.827340Z"}
-```
-
-The signature covers the canonical checkpoint without `sig`; here `sig` is a single object, not a list. A checkpoint *matches* a log when the record at `seq` has exactly the record hash `head`. It is only useful when a copy is kept outside the writer's reach: another machine, a file the agents cannot write, or a time stamp.
-
-An **RFC 3161 anchor** sends only the 32-byte head hash to a time-stamp authority (TSA) and stores the returned token in a `trail.anchor` record (`action: rfc3161`, `data.tsa.token_b64`). `cryptography` has no RFC 3161 verifier, so aqt-trail parses the token with a small DER module (`aqt_trail/der.py`) and checks it in `aqt_trail/tsa.py`:
-
-1. the message imprint equals the head hash;
-2. the signed `messageDigest` attribute equals the digest of the TSTInfo;
-3. the signature over the signed attributes verifies with the TSA certificate (RSA PKCS#1 v1.5, ECDSA or Ed25519);
-4. the certificate has `timeStamping` as its only extended key usage, marked critical, and the `signingCertificate` attribute names it;
-5. the certificate chains to a configured CA, each certificate valid at `genTime`, and every issuer on the path is a CA certificate (`basicConstraints cA`, `keyCertSign`, path length).
-
-Configure the TSA's own CA, not a broad root. Only anchors that the writer itself wrote (`observed.origin: writer`) count; the writer refuses `trail.anchor` records from clients. There is no revocation checking of TSA certificates. A token can also be checked independently with `openssl ts -verify`. The built-in authority `test:` (a CA under `<trail state>/test-tsa/`) is for tests and demos only; its certificates say TEST ONLY. Any client may ask the writer for such an anchor, so a TEST ONLY anchor (`tsa.url` `test:` or its test policy) counts only in **test mode**: `--test-tsa` on `verify`, `alcoa`, `status` and `review run`, or `[anchor] test_tsa = true`. Otherwise it is a `verify` warning, never a problem, and `unanchored_head`, ALCOA++ *enduring*, `status` and `anchored_seq(record)` ignore it. `review run` records test mode in the profile, as a difference from the built-in defaults.
-
-### 2.8 Conformance levels and test vectors
-
-`aqt-evidence conform FILE --level N [--key PEM]… [--checkpoint FILE]…` checks a JSONL file up to a target level.
-
-| Level | The file conforms when | Detects |
-|---|---|---|
-| **L1 valid** | Every line parses strictly; every envelope is valid; types are registered or `x-` extensions; `data` is an object; registered payloads and `observed` match their schemas (needs the `[schema]` extra, otherwise a warning); IDs are unique; human decisions of types marked *reason* carry `reason` | Malformed, ambiguous and incomplete records |
-| **L2 chained** | L1 and the chain verifies from `GENESIS` | Edits, inserts, deletes and reordering inside the file |
-| **L3 signed and anchored** | L2, every record has a valid `sig` by a pinned key and no invalid one, and at least one checkpoint signed by a pinned key verifies and matches | Truncation, rollback and a rewrite under a fresh key |
-
-The command stops at the requested level, which defaults to 1. Pass `--level 3` to check everything; the summary then says which level was reached. Real output:
-
-```text
-$ aqt-evidence conform ~/.local/state/aqt/trail/trail.jsonl --level 3 \
-    --key ~/.local/state/aqt/trail/keys/service.key.pub --checkpoint head.json
-L3 reached (target L3), 11 records
-```
-
-**Test vectors** in `aqt-spec/vectors/` are language-neutral JSON files, generated deterministically by `aqt-spec/scripts/gen_vectors.py`. There are 89 vectors in six folders: `canonical` (13), `valid` (7), `invalid` (35), `chained` (2), `tampered` (20) and `signed` (12). Since the security review of October 2026 they include a tamper corpus (wrong member types, `null` members, trailing newlines, non-ASCII digits, impossible dates; stripped, moved, re-signed and `null` signatures, duplicated and unchained records, signatures required without a key, malformed checkpoints) and the vector kind `log`, a stored JSON-lines log that must be parsed strictly before its chain is verified. Signed vectors use the published RFC 8032 TEST 1 and TEST 2 keys from `vectors/keys.json`; anyone can sign with them, so records signed with them prove nothing. An implementation in another language conforms when it agrees with every vector; [`aqt-spec/docs/implementers.md`](../aqt-spec/docs/implementers.md) describes the file format.
-
-```text
-$ aqt-evidence vectors
-89 of 89 vectors agree
-```
-
-### 2.9 Units, naming and the registry
-
-- **Units.** Floats are forbidden, so scores, rates, thresholds and confidence bounds are integers in parts per million with the suffix `_ppm` (0.898991 is written `898991`). Durations are integer milliseconds with the suffix `_ms`.
-- **Types.** `<tool>.<kind>`, with steps told apart by `action` (for example `change.plan.reconciled` with `baseline`, `begin` or `reconcile`). Every tool also has `<tool>.refused` for refused attempts, with `action: "refused"`, the claimed actor as `actor`, and `data = {attempted_action, reason_code, agent_markers}`. Third parties use `x-<org>.<kind>`; such types pass L1 without a payload check.
-- **Registry.** `aqt-spec/schemas/registry.json` lists the 51 registered types with their tool, summary, known actions and meanings, whether a human actor must give a reason, and the payload schema under `schemas/data/`. Payload schemas in 0.1 fix only the minimal fields other tools rely on and allow additional fields. The registry's action and meaning lists are the ones the 0.1 tools write (for example `validate.qualification` with `approve`/`reject`, `quarantine.source.trusted` revocations with meaning `rejected`, `capa.action implemented` with `authored`); `trail.event` and `trail.import` leave their actions open. The spec allows further actions. A meaning outside a type's list produces a conformance *warning*, not a failure. The integration demo checks that every type, action and meaning in its trail is registered, and a test in aqt-spec keeps the spec's table and `registry.json` in step.
-
----
+The ordinary writer checks the envelope, its own reserved record types
+and selected payloads. A log can contain extension records. The
+`aqt-evidence conform` command applies the specification's stricter
+levels. L1 checks the format and type registration, with schema checks
+when the `schema` extra is installed. L2 also checks the chain. L3
+requires signatures checked against pinned public keys and at least one
+matching signed checkpoint supplied separately. It reports records
+beyond that checkpoint. The registered extension naming pattern is
+`x-<organization>.<kind>`. In this revision `activity.session` and
+UI-specific types such as `ui.session.seen` are written by the UI and
+absent from the registry. Such a log can pass `aqt-trail verify` and
+still fail the type check in `aqt-evidence conform`.
+[Conformance](../aqt-spec/src/aqt_evidence/conformance.py),
+[registry lookup](../aqt-spec/src/aqt_evidence/schemas.py),
+[payload registry](../aqt-spec/schemas/registry.json),
+[Activity record producer](../aqt-ui/src/aqt_ui/activity.py),
+[writer checks](../aqt-trail/src/aqt_trail/writer.py).
 
 ## 3. Writing and storing evidence
 
-### 3.1 Sinks
+### 3.1 Routing and local protocol
 
-`aqt_evidence.open_sink(spec=None)` returns the destination for records. The spec comes from the argument, a tool's configuration, or the environment variable `AQT_SINK`:
+`open_sink(spec)` takes an explicit sink or uses discovery. Package
+settings can supply an explicit sink. A `file:<path>` sink appends
+one canonical JSONL line under a file lock and synchronizes the file.
+It supplies neither chain links nor writer attribution. A
+`unix:<address>` sink speaks the writer protocol over a Unix socket or,
+on Windows, a named pipe. With `AQT_SINK` unset, discovery uses the
+writer if it answers or if its `trail.json` exists. With neither, it
+writes the plain evidence file. An initialized trail with an unavailable
+writer uses the spool. [Sink resolution and transport](../aqt-spec/src/aqt_evidence/sink.py),
+[writer config](../aqt-trail/src/aqt_trail/config.py).
 
-| `AQT_SINK` | Sink | Behaviour |
-|---|---|---|
-| unset | Discovered (`resolve_sink()`): the aqt-trail writer's socket (`[writer] socket` in `trail.toml`, else `$XDG_RUNTIME_DIR/aqt/trail.sock`) when a writer answers or a trail exists (a trail whose writer is down gets the records through the spool); otherwise `JsonlSink($XDG_STATE_HOME/aqt/evidence.jsonl)` | As `unix:` or `file:` below |
-| `file:/path.jsonl` | `JsonlSink(/path.jsonl)` | Validates the envelope, appends one canonical line under an exclusive `flock`, `fsync`s, file mode 0600. Does not chain |
-| `unix:/path.sock` | `SocketSink(/path.sock)` | Sends the record to an aqt-trail writer and returns the stored record (with the writer's `time`, `observed`, `chain` and `sig`) |
+A connection carries one JSON request and one canonical JSON response.
+The stream client finishes sending its request before reading the reply.
+The default request limit is 16 MiB. The writer accepts peers with the
+same user identity or a configured allowed identity. Unix permissions
+or Windows pipe access control also apply. A reply is `{"ok":true,...}`
+or an error with `ok`, `code` and `message`. The server and client
+share these operations.
 
-```python
-from aqt_evidence import actor, new_record, open_sink, subject, bytes_hash
+| Request `op` | Input and result |
+| --- | --- |
+| `ping` | Returns the writer package version. |
+| `head` | Returns `log_id`, `seq` and `head`. |
+| `append` | Sends `record` and returns the stored record and `created`. |
+| `drain` | Sends `records` and a source label. Returns appended, previously stored and refused counts, plus the gap record ID if one was written. |
+| `checkpoint` | Returns a signed head. `anchor` requests a timestamp using the configured TSA or the designated test authority. `export` also records an export note. |
 
-record = new_record("change.finish", actor("agent", "agent:claude-code:s-0001"), "finish",
-                    subject=subject("file", "docs/report.md", sha256=bytes_hash(b"...")),
-                    data={"plan_ref": "plan-0001", "receipts": [], "waivers": [], "gate": "GO"})
-stored = open_sink().append(record)
-```
+[Protocol dispatch](../aqt-trail/src/aqt_trail/server.py),
+[Trail client](../aqt-trail/src/aqt_trail/client.py),
+[Windows pipe transport](../aqt-spec/src/aqt_evidence/pipes.py).
 
-`new_record` validates the envelope and raises `ValueError` for an invalid record. `SocketSink.append` raises `SinkError` when the writer refuses a record (`ok: false`), and refusals are never spooled.
+### 3.2 Writer lifecycle and retries
 
-### 3.2 The trail writer
+`aqt-trail serve` opens `TrailWriter` behind the protocol. It takes
+`trail.lock`, walks the existing links and builds an ID index.
+At startup it can trim a torn final line and append `log.repaired`.
+A broken link stops startup. Use the independent verifier to check
+signatures, canonical bytes and anchors. `service.start` and
+`service.stop` records mark writer lifecycle events.
+[Writer open and recovery](../aqt-trail/src/aqt_trail/writer.py),
+[service runner](../aqt-trail/src/aqt_trail/server.py).
 
-`aqt-trail serve` runs `TrailWriter` (`aqt-trail/src/aqt_trail/writer.py`) behind a Unix socket (`server.py`). It is the only process that appends to `trail.jsonl`. A file lock (`trail.lock`, mode 0600, non-blocking `flock`) ensures one writer per trail. For each client record it:
+For a new append, the writer rejects client-supplied `sig`, `chain`
+and `observed`, as well as attempts to impersonate its reserved
+events. It saves the client's time in `observed.client_time`, stamps
+the record with its own clock, appends the next signed line and calls
+`fsync` before acknowledging it. A large clock jump or backward step
+gets a separate event. On write failure it tries to truncate the file
+to the last acknowledged offset. If that rollback fails, the writer
+reports itself unavailable until restart. Record-level refusals produce
+`trail.refused` when the writer can record them.
+[Append, refuse and rollback](../aqt-trail/src/aqt_trail/writer.py).
 
-1. checks that the client did not send `sig`, `chain` or `observed`, that the envelope is valid, and that a human actor who sets `meaning` also gives `reason`; it refuses records that would pass for its own (the actor `service:aqt-trail`, the types `trail.anchor` and `trail.gap`, the actions `service.start`, `service.stop`, `clock.jump` and `log.repaired`), and client `trail.review` and `trail.refused` records without their payload shape;
-2. checks idempotence by `id` (section 3.5);
-3. reads the clock and records a `trail.event` `clock.jump` first when the wall clock moved more than `clock_jump_ms` (default 2000) away from the monotonic clock, or went backwards;
-4. moves the client's `time` to `observed.client_time` and sets `time` to its own clock;
-5. adds `observed` (section 3.4);
-6. links the record into the chain and signs it with the service key;
-7. writes one canonical JSON line (completing short writes) and `fsync`s, then answers the client. A failed write or `fsync` is cut back to the last acknowledged record; if that fails too, the writer answers `unavailable` until it is restarted.
+Retry an append with the same record ID and content. The writer returns
+its stored copy. It rejects the same ID with different content as
+`duplicate_id`. When the socket is unavailable, the normal client can
+spool the original record. An explicit writer rejection is returned to
+the caller. The local writer can drain the shared spool on its interval
+or via `aqt trail drain`. Draining new records makes a `trail.gap`
+marker first. The gap carries the source, count and time span of delayed
+records. Egress has its own spool, and some workflow packages store
+undelivered records in their own outboxes.
+[Idempotence and gap markers](../aqt-trail/src/aqt_trail/writer.py),
+[spool locks and client behavior](../aqt-trail/src/aqt_trail/client.py),
+[Egress spool](../aqt-egress/src/aqt_egress/records.py).
 
-Every refusal is itself a record: `trail.refused` with `data` = `{attempted_action, reason_code, agent_markers, message, attempted_sha256, attempted_id?, attempted_type?, attempted_record_action?}` and the claimed actor. The writer also records its own life: `trail.event` with `service.start` (version, log ID, key ID, pid, socket, configuration hash), `service.stop` (signal), and `log.repaired` when it removed an incomplete last line that was never acknowledged at start. The writer refuses to continue a log that no longer links (`LogBroken`); run `aqt-trail verify` and decide.
+### 3.3 Sender attribution and readers
 
-Socket location, in this order: `[writer] socket` in `$XDG_CONFIG_HOME/aqt/trail.toml`, the path in `AQT_SINK=unix:…`, `$XDG_RUNTIME_DIR/aqt/trail.sock`, `<state>/aqt-trail.sock`. The socket is created with mode 0600 (0660 with a group in separate-user mode). AF_UNIX paths are limited to about 104 bytes, and the server refuses longer paths. Only the writer's own uid and `[writer] allowed_uids` may use it; others get `unauthorized`.
+The writer records the process that submitted the evidence. On Linux
+it uses Unix peer credentials and `/proc`. macOS uses local peer
+credentials and process APIs. Windows uses the pipe client process and
+the user SID. The ancestry is bounded to 16 processes and marked
+`complete`, `partial` or `unavailable`. Command names, process
+start times and recognized harnesses help a reader interpret the chain.
+Spool records carry `via: spool`. When a client drains them, the
+writer can attach `drained_by`. Original peer attribution is
+unavailable for an offline spool. Audit queries can flag a discrepancy between a
+human claim and a harness observed in its ancestry.
+[Platform APIs](../aqt-spec/src/aqt_evidence/platform.py),
+[Trail observation](../aqt-trail/src/aqt_trail/observe.py),
+[review queries](../aqt-trail/src/aqt_trail/review.py).
 
-### 3.3 Socket protocol
+`iter_evidence` reads `AQT_EVIDENCE` or the default trail, sink
+file and shared spool. Files named `trail.jsonl` come first. The first
+copy of an ID wins. Identical content is deduplicated and a conflicting
+copy is reported. Use a verifier when the lookup also needs chain and
+signature guarantees. Callers with stronger requirements,
+such as Change's receipt check, add their own checks.
+[Evidence source ordering](../aqt-spec/src/aqt_evidence/sink.py),
+[receipt corroboration](../aqt-change/src/aqt_change/ledger.py).
 
-One request per connection: the client sends one JSON object followed by a newline, closes its write side, and reads one JSON response. Requests larger than `max_request_bytes` (16 MiB) are refused.
+### 3.4 Checkpoints, timestamps and exports
 
-| Request | Successful response |
-|---|---|
-| `{"op": "append", "record": {…}}` | `{"ok": true, "record": <stored record>, "created": true\|false}` |
-| `{"op": "drain", "records": […], "source": "…"}` | `{"ok": true, "appended": n, "already_stored": n, "refused": n, "gap": "<trail.gap id>"\|null}` |
-| `{"op": "checkpoint", "anchor": bool, "export": bool, "tsa_url": "…"}` | `{"ok": true, "checkpoint": {…}, "anchor": <record>\|null}`; `tsa_url` may only be empty, the configured `[anchor] tsa_url` or `test:`, anything else is `unauthorized`. A `test:` anchor or an export note that a client asked for never counts as an anchor outside test mode (section 2.7) |
-| `{"op": "head"}` | `{"ok": true, "log_id": "…", "seq": n, "head": "sha256:…"}` |
-| `{"op": "ping"}` | `{"ok": true, "version": "0.1.0"}` |
+`aqt trail checkpoint` signs the current head and appends it to
+`checkpoints.jsonl`. With `--anchor` it asks an RFC 3161 time-stamp
+authority (TSA) for a token on the head digest. The writer stores the
+checkpoint, token and timestamp metadata in a `trail.anchor` record.
+The request sends the digest and TSA protocol fields. With an active
+writer, the configured TSA is read again for each anchor request.
+A built-in TEST ONLY authority supports demos and tests. Its tokens
+provide no independent evidence of time.
+[Checkpoint and token generation](../aqt-trail/src/aqt_trail/anchors.py),
+[TSA request and verification](../aqt-trail/src/aqt_trail/tsa.py),
+[server-side TSA settings](../aqt-trail/src/aqt_trail/server.py).
 
-Errors are `{"ok": false, "code": "<code>", "message": "…"}`:
+Use `aqt trail head --export` to obtain a signed checkpoint for
+another storage location. Its in-trail export note only records that a
+head was requested. `aqt trail verify --heads <head-file>` checks
+the actual supplied copies. `--pin-key` selects a separately trusted
+service public key. `--tsa-ca` supplies the CA for checking timestamp
+tokens. The verifier also checks available detached statements,
+enrolment, scope of signed reviews and coverage of the tail. It reports
+unverified trust inputs as warnings where the evidence allows only a
+weaker check. [Trail CLI](../aqt-trail/src/aqt_trail/cli.py),
+[verification report](../aqt-trail/src/aqt_trail/verify.py).
 
-| Code | Meaning |
-|---|---|
-| `invalid_record` | Envelope invalid, the client sent `sig`, `chain` or `observed`, the request is not JSON, or the op is unknown |
-| `unauthorized` | The peer's uid may not use the writer, or a checkpoint names a TSA that is not configured |
-| `duplicate_id` | A *different* record with this `id` is already stored (also within one drain batch) |
-| `unavailable` | The writer cannot store records now, for example after a write it could not undo |
-| `internal` | Any other failure (the writer catches it and keeps running) |
-
-A real exchange, sent from Python:
-
-```text
-→ {"op":"head"}
-← {"head":"sha256:3940f8e4…","log_id":"doc-trail","ok":true,"seq":14}
-```
-
-### 3.4 `observed` attribution
-
-`observed` is the writer's own evidence about who delivered a record (`aqt-trail/src/aqt_trail/observe.py`):
-
-| Field | Source |
-|---|---|
-| `pid`, `uid`, `gid` | The kernel's peer credentials of the socket connection (`SO_PEERCRED`) |
-| `processes` | `[{pid, comm, start_time}]` walking `/proc/<pid>/stat` up the parent chain (at most 16 levels). `start_time` (clock ticks since boot) guards against PID reuse |
-| `process_chain` | The command names of `processes`, nearest first |
-| `harness` | The first agent harness found in the chain, using the process markers of `aqt_evidence.session` (`claude`, `codex`, `pi`, `pi-omni`, `aider`, `goose`, `opencode`, `gemini`, `cursor-agent`, `amp`, `crush`), or `null` |
-| `client_time` | The `time` the client sent |
-| `via` | `socket` (observed live) or `spool` (delivered later; no process attribution) |
-| `chain_status` | How far the observed chain goes: `complete` (read up to init, nothing below applies); `partial` (an ancestor exited during the walk, more than 16 ancestors, a parent started after its child, or a process was reparented to init or a subreaper such as the systemd user manager, so whoever started it is no longer visible); `unavailable` (no peer pid, the sender's own `/proc` entry unreadable, or the sender exited before the walk ended, checked with `SO_PEERPIDFD` on Linux 6.5 and later) |
-| `chain_detail` | Why a chain is not `complete` |
-| `chain_complete` | `false` when the walk did not reach init; kept for older readers |
-| `drained_by` | On records delivered through the `drain` op: the observation of the client that sent them |
-| `origin` | `writer` on records the writer creates itself (these have no `via`) |
-
-The writer does not reject a record whose claim and observation disagree. It stores both. The review query `attribution_mismatch` and the ALCOA++ check *attributable* compare them later: a record that claims `human:alice` but was sent by a process below `claude` is a major finding, and one whose chain is `partial` or `unavailable` is a minor finding (ALCOA++ warns). A human claim counts as attributed only with a `complete` chain and no agent marker. Even then this is a heuristic: a process that detaches into a new session (`setsid -f`) or is started by a service manager (`systemd-run --user`) or an existing terminal server (`tmux send-keys` into a person's shell) on an agent's request looks `complete`. A spooled record that claims a human and came through the `drain` op is judged by its drainer: an agent harness in `drained_by` is an `attribution_mismatch` (major), a `drained_by.chain_status` other than `complete` an unconfirmed claim (minor), and the gap finding names the drainer. Records written before `chain_status` existed have only `chain_complete`. A tool that observes peers on its own sockets (aqt-sensei) puts the same fields into `data.peer`, because the envelope's `observed` belongs to the trail writer.
-
-### 3.5 Idempotent appends, the spool and gap markers
-
-**Idempotence.** The writer keeps an index of `id → record_content_hash`. Re-sending an identical record returns the stored one with `ok: true, created: false`; a different record with a known `id` is refused with `duplicate_id`. This makes retries safe: a client that timed out after sending can simply send again.
-
-**Spool.** When the socket cannot be reached, `SocketSink` (and `aqt_trail.client.TrailClient`, used by the `aqt-trail` command itself) appends the record to the shared spool `$XDG_STATE_HOME/aqt/spool/spool.jsonl` (locked, mode 0600) and sets `last_spooled = True`. `SocketSink(path, spool=False)` raises `SinkUnavailable` instead.
-
-**Drain.** The writer drains the spool at start and every `drain_interval_s` (default 30 s) while it runs; `aqt-trail drain` does it on demand (through the socket when the writer runs, so that a separate-user writer can receive a user's spool). The writer first writes one `trail.gap` record, then each spooled record with `observed.via = "spool"` and no process attribution. When the records come through the socket's `drain` op, each carries `observed.drained_by`, the observation of the client that sent them, and the `trail.gap` before them carries it as its own `observed`. A drain stores each record ID once: a repeat with the same content counts as already stored, one with other content is refused (`duplicate_id`). Unparseable spool lines become `trail.refused` records instead of disappearing.
-
-A real sequence: the writer was stopped, a client wrote one record, the writer was started again.
-
-```text
-$ aqt-trail list
-     5 2026-10-22T13:10:04.082143Z trail.event      service.stop       service:aqt-trail
-     6 2026-10-22T13:10:05.034151Z trail.event      service.start      service:aqt-trail
-     7 2026-10-22T13:10:05.040661Z trail.gap        spool.drained      service:aqt-trail  — records were spooled while the writer was unavailable
-     8 2026-10-22T13:10:05.044455Z trail.event      note               agent:claude-code:unknown  — written while the writer is down
-```
-
-The `trail.gap` payload is `{reason: "writer-unavailable", count, first_time, last_time, spool_ids, source}`. Its `reason`, `first_time` and `last_time` come from the spooled records, so they are the client's account, not the writer's observation. Record 8 carries `observed = {"via": "spool", "process_chain": [], "processes": [], "harness": null, "client_time": "…"}`. The review query `gaps` and the ALCOA++ check *complete* report both.
-
-### 3.6 Reading evidence
-
-Consumers read files, never the socket. `aqt_evidence.iter_evidence(paths=None)` yields records file by file and de-duplicates them by `id`. Without `paths` it uses `evidence_sources()`:
-
-1. `AQT_EVIDENCE`, a colon-separated list of JSONL paths, when set;
-2. otherwise the trail log (`trail.jsonl` in the trail state directory: `[trail] state` in `trail.toml`, else `AQT_TRAIL_STATE`, else `$XDG_STATE_HOME/aqt/trail/`), the default sink file (the `file:` path in `AQT_SINK`, or `$XDG_STATE_HOME/aqt/evidence.jsonl`) and the spool, each only if it exists.
-
-Files named `trail.jsonl` are always read first, whatever the order of `paths`, so a record in a side file (sink file, spool) can neither hide nor replace a trail record with the same `id`. A later copy with other content is not used; it is reported (`iter_evidence(paths, conflicts=list)` collects `{id, kept, dropped}`, otherwise one warning on stderr). Copies with the same content are deduplicated silently. A separate-user log such as `/var/lib/aqt-trail/trail.jsonl` is not in the user's default places; name it in `AQT_EVIDENCE` (or `--evidence`) and keep its file name, because readers recognise trail logs by it. Records that exist only in side files are not chained or writer-signed, and consumers do not yet require trail records when a trail exists (spec §10.5). Every consuming command accepts `--evidence PATH` (repeatable), and aqt-signoff, aqt-capa and aqt-validate also accept an evidence list in their configuration files.
-
-Some tools additionally keep a local mirror of their own records as a working store: aqt-quarantine's `journal.jsonl` and aqt-change's `records.jsonl`. These mirrors are indexes for the tool; the sink is the evidence.
-
----
+`aqt trail export --out <directory> [--tar]` copies the log, checkpoints
+and available verification material into a bundle with `VERIFY.md`
+and a SHA-256 `MANIFEST.json`. `--tar` also makes a gzip archive.
+Human private keys are outside the bundle. `aqt trail verify --bundle
+<directory>` checks the manifest and the trail. The manifest is
+unsigned. Use separately trusted public keys, CA and signer registry
+when verifying handed-over evidence. The bundle copies of the TSA CA
+and signer registry are supplied for convenience. Session journals and
+quarantine originals live outside this trail bundle.
+[Export and verification](../aqt-trail/src/aqt_trail/export.py),
+[session journal paths](../aqt-ui/src/aqt_ui/activity.py),
+[quarantine store](../aqt-quarantine/src/aqt_quarantine/store.py).
 
 ## 4. Identities and keys
 
-### 4.1 The signer registry and key files
+### 4.1 Key storage and signer enrolment
 
-The signer registry `$XDG_CONFIG_HOME/aqt/signers.json` (schema `aqt-spec/schemas/signers.schema.json`) is owned by aqt-signoff. aqt-trail and aqt-quarantine read it directly and, when aqt-signoff is installed, check its keys with aqt-signoff's enrolment rules. aqt-change and aqt-capa use it indirectly through `aqt_signoff.is_approved` when aqt-signoff is installed.
+The service key signs the trail and checkpoints. It is an unencrypted
+Ed25519 PKCS#8 private key for unattended startup. The human key
+format uses scrypt and AES-256-GCM to encrypt an Ed25519 seed with
+a passphrase. The key ID is derived from the first 16 hex digits of
+the SHA-256 of the raw public key. Older encrypted PKCS#8 human keys
+still load and `aqt signoff rekey` can upgrade their encryption.
+The signer registry contains names, roles and public key information.
+[Key formats](../aqt-spec/src/aqt_evidence/crypto.py),
+[registry](../aqt-signoff/src/aqt_signoff/registry.py),
+[rekey command](../aqt-signoff/src/aqt_signoff/cli.py).
 
-```json
-{"version": 1,
- "signers": [{"id": "human:qm-demo", "name": "Quinn Example (DEMO)", "role": "quality-manager",
-              "keys": [{"key_id": "ed25519:d2d3fc3d7282fb59",
-                        "public_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA…\n-----END PUBLIC KEY-----\n",
-                        "enrolled_at": "2026-10-22T13:09:05.760588Z", "revoked_at": null}]}]}
-```
+A registry entry is reconciled with `signoff.key.enrolled` evidence.
+The first key in an empty store counts at bootstrap. A later key
+usually waits for a counting signer to approve it. A rotation can use
+the current counting key and revokes that key as part of replacement.
+Role changes require approval by another signer. The verifier uses the
+enrolled role and key state at the statement's signing time. Copies of
+the same statement count once. A conflicting enrolment stops the key
+from the conflict time. The `signers check` output shows pending keys,
+revocations, missing evidence and re-bootstrap.
+[Enrolment reconciliation](../aqt-signoff/src/aqt_signoff/enrolment.py),
+[statement checks](../aqt-signoff/src/aqt_signoff/statements.py),
+[Signoff service methods](../aqt-signoff/src/aqt_signoff/core.py).
 
-- **Signer IDs** match `human:[a-z0-9][a-z0-9._-]{0,63}` in aqt-signoff and are never reused.
-- **Key files** are `$XDG_CONFIG_HOME/aqt/keys/<slug>.key` (the AQT key format of section 2.6, mode 0600; the folder 0700) and `<slug>.key.pub`. The slug is the signer ID with `:` replaced by `-` (`human:alice` → `human-alice.key`).
-- **Revocation** sets `revoked_at` (the revocation time, or the declared start of a compromise with `--compromised-since`) and renames the key files to `<slug>.<key hex>.revoked.key`, so that a new key can take the standard name. Signatures made at or after `revoked_at` show as `revoked`.
-- **Enrolment and revocation are records** (`signoff.key.enrolled`, `signoff.key.revoked`). A failed passphrase entry is recorded as `signoff.auth.failed`.
-- **The registry is configuration; the enrolment records decide** (aqt-signoff; through `is_approved` aqt-change and aqt-capa; with aqt-signoff installed also aqt-trail, aqt-quarantine and the aqt-ui record inspector). The records come from the trail when there is one, else from every evidence source (`aqt_signoff.registry.Registry.reconcile`, rules in `aqt_signoff/enrolment.py`). A `signoff.key.enrolled` record is a **request** (signed by the new key), an **approval** (signed by an enrolled key; the statement field `enrolment` binds the request's ID and content hash) or an **import** of records written before the trail (spec §6.3). The rules, in evidence order:
-  - The first request counts at once (the **bootstrap**, `check_signers()["bootstrap"]`). Every later request counts only after an approval by another signer whose key counts and is active at the approval's record time; the key then counts from its request's record time (the trail writer's time, never a time the client states). Until then it is **pending**: listed, ignored by every check, and refused for signing (`enrolment_pending`).
-  - Nobody approves their own enrolment or role (`self_approval`). A signer's own other key approves only a **rotation** (`init --add-key` while the old key counts): same role, and the old key is revoked in the same step.
-  - A role changes only through an approval by another signer (`signers approve ID --key KEY --role ROLE`). `SignatureStatus.authorized_role` is the role in effect at `signed_at`, so earlier signatures keep their role. A registry role that differs from the current enrolled role stops the key (`registry_mismatch`).
-  - A copy of a request (the same signed statement in another record) counts once. A second, differently signed request for a key is a conflict: the key stops counting from that record's time (per key `stopped_at`), signatures made before it keep counting, and it is a `problems` entry.
-  - A request made when no earlier key counts and is active any more is a **re-bootstrap**: it counts, and `check_signers()` lists it under `rebootstrap` (`counted_before`, `confirmed_by`, `not_confirming`, `unsigned_revocations`) and keeps `ok` False until a signer whose key counted *before* it approves it. A key that counts through the re-bootstrapped key (approved by it, directly or through others) never confirms it (`not_confirming`); every key that counted before is revoked by then, so in practice a re-bootstrap stays flagged, also in `verify` (`VerifyReport.registry_warnings`). A request whose record time lies before the keys that count (backdated) is pending, never a re-bootstrap.
-  - A revocation without a signature (`revoke --lost`) is accepted from anyone, because it only takes rights away. A revocation counts as *signed* when the revoked key or another key that counts at its record time signed it; unsigned ones apply all the same and are reported (`check_signers()["unsigned_revocations"]`, per key `unsigned_revocations`, and on the re-bootstrap they made possible). Revocation records apply even when `signers.json` says the key is active, and signing with a key that a revocation or a conflict stopped is refused (`registry_mismatch`).
-  - With a trail, enrolments count only from the trail. Records written before it in the fallback evidence file count after `aqt-signoff signers import`, an import record signed by a signer whose key counts in them (or in the trail); their order and times are kept. Only the first import that counts has effect: a later one is refused (`already_imported`) and ignored if written anyway. Records outside the trail written after the trail started (the earlier of its first record's time and `trail.json` `created`) or after the import are never importable; `check_signers()` lists them under `ignored` instead of asking for an import. `import_preview()` adds `outcome` (per key: `counts`, `pending`, `in-trail` or `conflict`, and the signer's other keys) and `ignored`. Until the import, signing, `init` and adoption refuse with `import_needed`.
-  - A key that another tool created (`aqt-quarantine init`) gets its request, marked `data.adopted`, the first time its owner unlocks it in aqt-signoff (or with `rekey`); it then waits for approval unless it is the first signer's.
-- **Reports.** `aqt-signoff signers check` and `check_signers()` return `ok`, `evidence` (where the enrolment records came from: `trail`, `registry export` or `evidence`), `bootstrap`, `rebootstrap`, `pending` (with the approve command), `imports`, `problems`, `ignored` and `unsigned_revocations`, and per key `counts`, `pending`, `basis` (`bootstrap`, `rebootstrap` or `approved`), `enrolled_at`, `revoked_at`, `stopped_at`, `approvals`, `roles`, `unsigned_revocations`, `problems` and `notes`. aqt-trail checks keys with `aqt_trail.signers.check_enrolment` (`load_registry(records=...)`) and aqt-quarantine with `enrolment_view`, both through aqt-signoff's rules; without aqt-signoff installed they use `signers.json` alone, and `aqt-trail verify` (ALCOA++ *accurate*) and `aqt-quarantine doctor` warn.
-- **Overrides.** aqt-signoff, aqt-quarantine and aqt-trail honour `AQT_SIGNERS` and `AQT_KEYS_DIR`; aqt-signoff and aqt-quarantine also take the matching flags or configuration keys, and aqt-trail `--key PEM` for the reviewer key.
-- **Sharing.** `aqt-signoff signers export` (`Signoff.export_registry()`) writes the registry for verification on another machine, plus `enrolment_evidence`: `source`, `exported_at`, `records` (the enrolment and revocation records, in evidence order) and `revocations` (revocations from other sources). A registry file that carries it (`--registry FILE`) supplies the enrolment evidence when the sources hold no trail (`check_signers()["evidence"] == "registry export"`), checked like any other evidence; with a trail it is not used (a note says so), so an edited `signers.json` cannot inject enrolments. `aqt-trail verify --signers FILE` does not use it. aqt-trail's export bundle includes a copy of `signers.json`, which `verify --bundle` does not trust (pass `--signers`).
+With a trail, enrolment is checked against its records. There is a
+one-time signed import for eligible pre-trail enrolments from the plain
+evidence file. `signers export` adds enrolment evidence to the exported
+registry so Signoff can check it on a machine without the trail.
+Once a trail is present, its own records govern enrolment. Trail
+verification uses the trail's enrolments even if a supplied registry
+contains an export. [Import and export](../aqt-signoff/src/aqt_signoff/core.py),
+[enrolment sources](../aqt-signoff/src/aqt_signoff/enrolment.py),
+[Trail registry adapter](../aqt-trail/src/aqt_trail/signers.py).
 
-### 4.2 Passphrases
+### 4.2 Claimed actors, passphrases and the human check
 
-Passphrases are only read interactively from the terminal (`getpass`). There is no flag and no environment variable for them. Each signature asks again (re-authentication per signing). The libraries accept injected authenticators for tests (`aqt_signoff.StaticPassphrase`, a passphrase callback in aqt-quarantine); the integration demo uses them and marks them DEMO ONLY.
+Tools use IDs such as `agent:<harness>:<session>`,
+`human:<signer>` and `service:<tool>`. The caller or its configuration
+can supply an actor ID. The common `detect_agent_context` and
+`require_human` look for environment markers and harness processes in
+the ancestry. The CLI guard normally requires an interactive terminal.
+The tools can record a `<tool>.refused` event when a guarded operation
+is refused. A human claim on a record is separate from the writer's
+sender observation and from proof of possession of a signing key.
+[Human check](../aqt-spec/src/aqt_evidence/session.py),
+[writer observation](../aqt-trail/src/aqt_trail/observe.py).
 
-Service keys are the exception: the aqt-trail service key (`<trail state>/keys/service.key`) is unencrypted so that the writer can start unattended, which is why its protection depends on file permissions (section 8).
-
-### 4.3 The human check
-
-Human-only decisions (sign, approve, release, qualify, close a CAPA, sign a review) call `aqt_evidence.require_human()` first. It raises `HumanCheckError` unless:
-
-- no **environment marker** of an agent harness is set: `AQT_AGENT_SESSION`, `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`, `CODEX_THREAD_ID`, `PI_CODING_AGENT`, `GEMINI_CLI`, `AIDER_MODEL`, `GOOSE_SESSION_ID`, `OPENCODE`;
-- no **process marker** appears among the ancestors in `/proc` (the same names as in section 3.4);
-- standard input is a **terminal** (`require_tty=True` by default).
-
-`detect_agent_context()` returns the same analysis without raising (`is_agent`, `harness`, `markers`, `process_chain`). Each tool records a refusal as `<tool>.refused` with the markers it found. Real output when an agent tried to sign a review:
-
-```text
-$ aqt-trail review sign worksheet.json --reviewer human:dora --disposition all=ok --reason "weekly review"
-refused: refused: this command looks like it runs inside an agent session (env:CLAUDECODE, env:CLAUDE_CODE_ENTRYPOINT, process:claude); run it yourself in a terminal
-```
-
-The stored `trail.refused` record has `data = {attempted_action: "review.sign", reason_code: "agent_context", agent_markers: ["env:CLAUDECODE", "env:CLAUDE_CODE_ENTRYPOINT", "process:claude"], message: …}`.
-
-The check is a guard against an agent deciding by accident or because of an injected instruction. It is **not** a security boundary: a same-user process can clear its environment and detach from its parents. The real controls are the passphrase-protected keys and, for the trail, the separate writer.
-
-### 4.4 How actor identities are chosen
-
-Actor IDs in records are claims. The tools resolve them as follows:
-
-| Tool | Resolution |
-|---|---|
-| aqt-change | Agent context detected → `agent:<harness>:<session>` (session from `AQT_AGENT_SESSION`, `CLAUDE_SESSION_ID`, `CODEX_THREAD_ID`, `PI_SESSION_ID` or `GOOSE_SESSION_ID`). `AQT_ACTOR` can set the ID but never turns an agent context into a human |
-| aqt-signoff | Human steps use the registry entry of `--signer` or `[signoff] signer`. Non-human steps (`prepare`, `claim`, `outcome`) use `AQT_ACTOR`, else a detected agent, else the configured signer, else `service:aqt-signoff` |
-| aqt-capa, aqt-validate | `[identity] id` (aqt-capa) or `actor` (aqt-validate) in the configuration, or `AQT_ACTOR`; an agent context makes the actor `agent:<harness>:<session>`, with the session from `AQT_AGENT_SESSION` (aqt-validate also tries `CODEX_THREAD_ID`), else `unknown` |
-| aqt-trail `event` | `--actor`, else `AQT_ACTOR`, else a detected agent (`agent:<harness>:unknown`), else `human:<login name>` |
-| aqt-quarantine, aqt-sensei | Decisions are made by the configured responsible person or owner; service steps use `service:aqt-quarantine` / `service:aqt-sensei` |
-
-Because these are claims, the trail's `observed` attribution matters: it is what lets a reviewer see that a "human" record came from an agent process.
-
----
+Signing CLIs prompt for the passphrase. The UI provides a human check
+and a request-scoped passphrase. The signed statement, where the flow
+creates one, survives restamping by the writer. Some workflows use a
+human guard or an unlocked signer key and store an unsigned decision
+record. Check the package's decision function before treating its
+record as a detached human signature.
+[Signoff authenticators](../aqt-signoff/src/aqt_signoff/registry.py),
+[UI decision dispatch](../aqt-ui/src/aqt_ui/core.py),
+[qualification decisions](../aqt-ui/src/aqt_ui/views/qualifications.py).
 
 ## 5. Package internals
 
-Each subsection summarises one package. The packages' own `docs/` hold full command references.
+### 5.1 aqt-spec
 
-### 5.1 aqt-spec (`aqt_evidence`)
+The import facade `aqt_evidence` exports record creation, canonical
+parsing and hashing, signature and chain verification, sink routing
+and the agent-context check. `platform.py` and `pipes.py` provide
+the OS boundary. `schemas.py` and `catalogues.py` give code access
+to packaged data. The wheel includes schemas, vectors and a generated
+catalogue index. The regulatory and quality catalogues contain
+paraphrased items. `features.yaml` describes which toolkit features
+and record types support them.
+[Python exports](../aqt-spec/src/aqt_evidence/__init__.py),
+[API reference](../aqt-spec/docs/api.md),
+[wheel metadata](../aqt-spec/pyproject.toml),
+[catalogue features](../aqt-spec/catalogues/features.yaml).
 
-**Purpose.** The shared ground: the specification, schemas, vectors, catalogues and the reference library.
-
-**Library modules** (`aqt-spec/src/aqt_evidence/`):
-
-| Module | Content |
-|---|---|
-| `canonical.py` | `canonical_json`, `content_hash`, `bytes_hash`, strict `parse_json` / `parse_record` |
-| `record.py` | `new_record`, `actor`, `subject`, `validate_record`, `record_hash`, `record_content_hash`, `MEANINGS` |
-| `crypto.py` | `generate_key`, `load_signer`, `load_public_key`, `key_id`, `upgrade_key`, `key_file_format`, `sign_record`, `verify_record_signatures`, `sign_statement`, `verify_statement` |
-| `chain.py` | `GENESIS`, `link`, `verify_chain`, `make_checkpoint`, `verify_checkpoint`, `checkpoint_matches` |
-| `sink.py` | `open_sink`, `resolve_sink`, `JsonlSink`, `SocketSink`, `read_jsonl` (`strict=True` for verifiers), `parse_canonical_line`, `RecordLineError`, `evidence_sources`, `iter_evidence`, `state_dir`, `spool_file`, `ERROR_CODES` |
-| `session.py` | `detect_agent_context`, `require_human`, `process_chain`, the marker tables |
-| `conformance.py` | `conformance`, `read_strict` (levels L1–L3) |
-| `schemas.py` | Registry and schema access; validation with the optional `jsonschema` |
-| `catalogues.py` | Catalogue access (standard library only): `item`, `items`, `features`, `supporting` |
-| `vectors.py` | Runs the test vectors |
-
-The API is listed in [`aqt-spec/docs/api.md`](../aqt-spec/docs/api.md); it is stable since 0.1.0 and changes only additively.
-
-**CLI** `aqt-evidence`: `validate FILE`, `hash FILE`, `verify FILE [--key PEM]… [--require-signature]` (`--require-signature` without `--key` is a usage error), `keygen PATH [--passphrase]`, `conform FILE --level N …`, `vectors [DIR]`.
-
-**Generated files.** `schemas/` and `schemas/registry.json` come from `scripts/build_schemas.py`; `vectors/` from `scripts/gen_vectors.py`; `crosswalk.md` and `catalogues/catalogues.json` from `scripts/build_crosswalk.py`. The tests fail when a generated file is out of date. Wheels package the schemas, vectors and `catalogues.json` under `aqt_evidence/_data/`.
-
-**Catalogues.** `catalogues/*.yaml` hold 121 paraphrased items in 11 catalogues (ALCOA++, Annex 11 2011 and 2025 draft, Part 11, Chapter 4 draft, Annex 22 draft, GDP 2013, ISO 9001:2015, EU AI Act, ICH Q10, ICH Q9). `catalogues/features.yaml` names the AQT features each item is `supported_by`, and the record types that evidence each feature.
+`aqt-evidence` provides `validate`, `hash`, `verify`, `keygen`,
+`conform` and `vectors`. `verify --key <public-key>` can check the
+chain and signatures. `--require-signature` requires a supplied key.
+Use Trail's verifier for timestamps, enrolled signer identities, and
+the meaning and scope of signed trail reviews.
+[Evidence CLI](../aqt-spec/src/aqt_evidence/cli.py),
+[Trail verification](../aqt-trail/src/aqt_trail/verify.py).
 
 ### 5.2 aqt-trail
 
-**Purpose.** A tamper-evident audit trail written by a separate process, with verification, external anchors, importers for agent sessions, an ALCOA++ report and a signed, independent audit-trail review.
+- `init`, `serve`, `status`, `append`, `event` and `drain`
+  create and operate the writer and submit records. `TrailWriter`,
+  `TrailClient` and `verify_trail` are the relevant Python entry points.
+- `hook claude-code|codex|pi` receives live reports. `import
+  claude-code|codex|pi <file>` processes transcripts or rollouts.
+  It accepts regular, single-link files owned by the caller where the
+  platform can check ownership. It leaves out a partial final line.
+  Imported `trail.import` events carry the source hash and time.
+  The importer derives IDs from the source hash and available source
+  time. It checks hashes already in the trail and spool to avoid
+  repeated imports. Live hooks use new IDs.
+  The default excerpt limit is 160 characters and `[import]
+  excerpt_chars = 0` disables the excerpts. The adapters hash prompt
+  and tool values and apply pattern-based redaction to excerpts.
+- `checkpoint`, `head`, `verify`, `list`, `show`, `report`
+  and `export` handle integrity and inspection. `alcoa` reports
+  evidence quality findings across the ALCOA++ attributes.
+- `review run|sign|list` creates, signs and lists reviews. A review
+  builds a worksheet over a trail interval with the head, actors,
+  profile parameters and findings. The queries cover attribution,
+  gaps, time anomalies and other risks. Signing checks the pinned
+  worksheet against the trail and requires a reason and a disposition
+  for each finding. A finding marked `deviation` becomes a CAPA
+  candidate. The reviewer may also be an actor in scope with the
+  default profile. `[review].require_independent_reviewer` can
+  require a different person.
 
-**Main concepts.** The writer pipeline and protocol (sections 3.2–3.5); checkpoints and anchors (2.7); importers; review queries.
-
-**Commands** (all accept `--state DIR`, `--config FILE`, `--json`; exit 0 ok, 1 check failed or refused, 2 usage or runtime error): `init [--log-id ID]`, `serve`, `status [--test-tsa]`, `append [FILE|-]`, `event --action A …`, `hook claude-code`, `import claude-code|codex|pi PATH… [--dry-run]`, `checkpoint [--anchor] [--tsa URL]`, `head [--export]`, `drain`, `verify […]`, `list [filters]`, `show ID|SEQ`, `report --format md|html`, `export --out DIR [--tar]`, `alcoa`, `review run|sign|list`. `status` reports the last anchor (writer-written RFC 3161; TEST ONLY ones only in test mode) and the last review whose signature is valid, counting a copied statement once. See [`aqt-trail/docs/usage.md`](../aqt-trail/docs/usage.md).
-
-**Files.** State in `$AQT_TRAIL_STATE` or `$XDG_STATE_HOME/aqt/trail/`: `trail.jsonl`, `checkpoints.jsonl`, `trail.json` (`log_id`, `key_id`, `created`), `trail.lock`, `keys/service.key[.pub]`, `reviews/<rv_id>/worksheet.json|.md`, and `test-tsa/` when the test authority is used. Configuration `$XDG_CONFIG_HOME/aqt/trail.toml` (`[writer]`, `[anchor]` with `tsa_url`, `tsa_ca` and `test_tsa`, `[import]`, `[review]`; see `examples/trail.toml`). Note that the code's default review time zone is `UTC`; the example file sets `Europe/Vienna`.
-
-**Records written.** `trail.event` (`service.start`, `service.stop`, `clock.jump`, `log.repaired`, or a user action), `trail.gap`, `trail.refused`, `trail.import`, `trail.anchor` (`rfc3161`, `external-head`), `trail.review` (`review.signed`).
-
-**Verification** (`aqt-trail verify`). It recomputes every hash; checks the service signatures (all keys in `<state>/keys/*.pub`, or only `--pin-key`); checks stored checkpoints, exported heads (`--heads FILE`) and the checkpoints inside RFC 3161 anchors; verifies anchor tokens (the CA from `--tsa-ca`, `[anchor] tsa_ca`, or `--test-tsa`), counting only anchors the writer wrote and TEST ONLY anchors only in test mode; and verifies every detached statement against the signer registry (or `--signers FILE`): the key must belong to the named signer, be backed by the `signoff.key.enrolled` records in the trail as aqt-signoff counts them (section 4.1; without aqt-signoff, a warning that keys rest on `signers.json` alone), be enrolled before `signed_at` and not revoked at it, and the statement must be for the record's type and meaning. A review signed with a key that is only in `signers.json` is a problem; other such signatures are warnings. A key's own enrolment request and revocation are judged by their signature only. A `trail.review` is a problem when it is unsigned, signed by someone other than its actor, not about its own content, with a wrong head, with actors that differ from the trail or include the reviewer, or with profile parameters that do not match its `profile_sha256`; a copy of a review statement already in another record is reported and counts once (`verify.review_statuses`). Malformed anchor and review payloads are problems, never crashes. Lines must be canonical (section 2.3). Without `--pin-key` it warns that a full rewrite under a new key is only caught by external heads or anchors, and it always warns which records no external head or CA-verified anchor covers and how many follow the newest checkpoint. A truncated copy checked against exported heads:
-
-```text
-$ aqt-trail verify --trail truncated.jsonl --heads heads.jsonl
-chain intact (6 records) but: checkpoint at seq 8 is beyond the head: the trail was truncated
-problem: external head at seq 9 is beyond the head: the trail was truncated
-```
-
-**Importers** (`importers.py`). The `READERS` dictionary maps `claude-code`, `codex` and `pi` to readers for Claude Code transcripts (`~/.claude/projects/<key>/<uuid>.jsonl`), Codex rollouts (`~/.codex/sessions/YYYY/MM/DD/rollout-….jsonl`) and pi v3 session JSONL. `hook claude-code` reads one hook payload from standard input and always exits 0 so that it never blocks the agent. Import rules:
-
-- only regular files owned by the caller, not symlinks, with one hard link; a partly written last line is left for the next import;
-- records carry hashes (`input_sha256`, `prompt_sha256`, `output_sha256`) and excerpts of at most `excerpt_chars` (default 160; 0 disables them) with secrets masked: assignments, `--flag value` pairs and JSON fields whose name contains password, passphrase, secret, token, api-key, access-key, private-key or credential, `Authorization:` headers and bearer tokens, passwords in URLs and `curl -u`, PEM private keys, and token formats such as `sk-…`, `ghp_…`, `github_pat_…`, `AKIA…`, Slack tokens and JWTs. Masking is a safety net; the log cannot be redacted later;
-- record IDs are derived from the source time and the source hash (`rec_<12 hex ms><16 hex of the source hash>`), and events whose `source_hash` is already in the trail or the spool are skipped, so re-imports never duplicate.
-
-**Review** (`review.py`). `review run [--since --until --profile FILE --test-tsa]` runs risk queries over the records whose writer time falls in the scope and writes a worksheet. The worksheet shows the profile's parameters and flags those that differ from the built-in defaults (`profile_params`, `profile_differs`, signed with the review); a profile file named `default` may not change parameters. The actors in scope are every non-service actor except on records that are not activity and on a signer's records about their own key (enrolment request, rotation approval, revocation); approving someone else's enrolment, or importing enrolment records, is activity (`scope_actors`; reviews signed with the earlier rule still verify). The queries: `self_approval`, `missing_reason`, `attribution_mismatch`, `gaps`, `out_of_hours`, `repeated_failures`, `time_anomalies`, `actor_changes`, `invalidated_signatures`, `unanchored_head`. Real worksheet excerpt:
-
-```text
-- Actors in scope (may not sign this review): agent:claude-code:s-0001, agent:claude-code:unknown, human:alice
-| F1 | attribution_mismatch | major | rec_01a1… | claims human human:alice but was sent from inside claude-code (aqt-trail <- bash <- claude <- …) |
-| F2 | gaps                 | major | rec_01a1… | 1 record(s) spooled between …; their attribution was not observed |
-```
-
-`review sign` recomputes the worksheet's scope, profile, actors and findings from the trail (never from the `trail` path written in the worksheet) and signs only the recomputed values. It refuses (and records `trail.refused`) when the caller fails `require_human`, when the reviewer is not a `human:` ID, when the reviewer was an actor in scope (`not_independent`), when the trail no longer has the worksheet's head (`stale_worksheet`), does not verify up to there (`trail_broken`) or disagrees with the worksheet (`worksheet_mismatch`), and, with a signer registry, when the reviewer is not registered (`unknown_signer`), uses another signer's key (`key_mismatch`), a key that the enrolment records do not back (`unenrolled_key`), a revoked key (`revoked_key`) or one not registered for them (`unknown_key`). A UI binds the worksheet it showed with `worksheet_digest` and `expected_sha256` (`worksheet_changed`). Worksheets go to `review run --out DIR`, else `<state>/reviews`, else `$XDG_STATE_HOME/aqt/trail-reviews` when the state is not writable. Every finding needs a disposition (`ok`, `explained`, `deviation`; the last two need a note). The `trail.review` record carries `meaning: reviewed` and a detached statement whose subject hash is the content hash of `data` without `signature`; `verify` checks both. Findings with disposition `deviation` feed aqt-capa.
-
-**ALCOA++ report** (`alcoa.py`). `aqt-trail alcoa` evaluates the ten attributes (attributable, legible, contemporaneous, original, accurate, complete, consistent, enduring, available, traceable) as `pass`, `warn` or `fail`, each citing `alcoa:<attribute>` and related catalogue IDs. It exits 1 when an attribute fails. It verifies the whole trail with the trust options of `verify`; *original* and *complete* fail on chain, checkpoint, head or anchor problems, *attributable* warns on human claims whose process chain was incomplete and fails on drained human claims an agent pushed, *accurate* warns when signer keys could not be checked against enrolment records, and *enduring* counts only RFC 3161 anchors the writer wrote (TEST ONLY anchors only in test mode) and head copies matched with `verify --heads`, never an exported-head note in the trail. Real output after the spool sequence above:
-
-```text
-FAIL  alcoa:attributable       1 record(s) claim a human but came from an agent harness
-PASS  alcoa:original           hash chain and service signatures intact
-WARN  alcoa:complete           sequence continuous; 1 gap marker(s), 1 spooled record(s)
-PASS  alcoa:enduring           2 anchor(s), 1 RFC 3161 token(s) verified to a CA; newest record is 0 h after the last anchor
-```
-
-**Export.** `export --out DIR [--tar]` writes `trail.jsonl`, `checkpoints.jsonl`, the service public keys, `signers.json`, the TSA CA when configured, `VERIFY.md` and `MANIFEST.json` (SHA-256 of each file, log ID, head, key IDs). `MANIFEST.json` is not signed, and the copies are for convenience, not trust anchors: `verify --bundle DIR` uses the service key, TSA CA and signer registry the caller passes (`--pin-key`, `--tsa-ca`, `--signers`), the bundle's own keys only without `--pin-key` (with a warning), and its TEST ONLY CA only with `--test-tsa`.
-
-**Separate-user mode.** `scripts/setup-system-user.sh` (run with `sudo`, never by the tests) creates a system user `aqt-trail` and a group `aqt-trail-clients`, writes `/etc/aqt/trail.toml` (state `/var/lib/aqt-trail`, socket `/run/aqt-trail/trail.sock` mode 0660, log mode 0640, your uid in `allowed_uids`) and installs `examples/aqt-trail-system.service` as `/etc/systemd/system/aqt-trail.service`. The unit runs as user `aqt-trail` with `Group=aqt-trail-clients`, so `/run/aqt-trail` (0750), the socket and the log (0640) are reachable for the clients group, while the service key stays 0600. With `ProtectHome=true` the service cannot run an `aqt-trail` (or a Python) inside a home folder; the script refuses such a path, and any part of the installation that is not owned by root or is writable by group or others (`--check` runs only these checks), and `aqt-trail/docs/separate-user.md` shows an install under `/opt`. The aim is that agents running as you can append but can neither edit the log nor read the service key. For user mode, `examples/aqt-trail.service` is a systemd user unit.
+[Trail CLI](../aqt-trail/src/aqt_trail/cli.py),
+[importers](../aqt-trail/src/aqt_trail/importers.py),
+[ALCOA++ report](../aqt-trail/src/aqt_trail/alcoa.py),
+[review implementation](../aqt-trail/src/aqt_trail/review.py).
 
 ### 5.3 aqt-signoff
 
-**Purpose.** Signatures with a stated meaning, bound to exact content, that visibly stop applying when the content changes; and approved actions that run at most once and are never retried blindly.
+`Signoff` resolves a subject by file bytes, record content or hash.
+It verifies detached statements, evaluates signature policies and
+checks invalidations. Policies may require multiple signers, roles or
+a signer distinct from an author. Consumers call
+`verify_subject(sha256, meaning=..., sources=...)`,
+`is_approved(sha256, policy=..., authors=...)` and
+`check_signers(sources=...)`. The returned signature states include
+`valid`, `invalid`, `unknown-signer`, `revoked` and
+`invalidated`. A signature can be valid while the set of valid
+signatures falls short of a policy.
+[Public Signoff API](../aqt-signoff/src/aqt_signoff/__init__.py),
+[policies](../aqt-signoff/src/aqt_signoff/settings.py),
+[verification and invalidation](../aqt-signoff/src/aqt_signoff/core.py).
 
-**Signing.** `sign FILE | --record ID | --hash H --meaning M --reason R [--signer ID] [--author ID]` writes a `signoff.signature` record with the statement in `data.signature` and `data.meaning`. For record subjects it also adds a `signs` link. Before unlocking the key it checks the policy for that meaning (`[policy.<meaning>]`: `min_signatures`, `roles`, `distinct_from_author`); a signer who authored the content cannot approve it when `distinct_from_author` is set (`self_approval` refusal). Authors are the actor of every evidence record whose content hash is the signed hash, `authored` signatures on that hash and `--author`; `sign`, `verify` and `is_approved` use the same rule. Roles for a policy come from the registry and must equal the signed role.
+The identity and content commands are `init`,
+`signers list|check|approve|import|export`, `rekey`, `revoke`,
+`sign`, `verify`, `invalidate` and `manifest`.
+`manifest` renders signatures over a subject for reading.
+[Signoff CLI](../aqt-signoff/src/aqt_signoff/cli.py).
 
-**Verifying.** `verify FILE | --record ID | --hash H [--require MEANING]` finds every signature over the subject in the evidence, verifies each against the registry and computes a status, worst first: `invalid` (also a replayed copy of a statement already in another record) › `unknown-signer` (also a key whose enrolment is pending or not backed by the enrolment evidence) › `revoked` › `invalidated` › `valid`. The first time it sees that signed content has changed, it writes one `signoff.invalidation` record (`action: content-changed`). Signatures are never deleted; a signer can withdraw one with `invalidate SIG --reason R` (`signoff.invalidation`, `action: withdraw`, with the withdrawn statement's digest in the signed `withdraws`). `manifest` renders a signature block (Markdown or HTML) with printed name, ID, role, meaning, local time with zone and UTC, reason, status and content hash.
-
-**Enrolment** (rules in section 4.1). `init --id ID --name N --role R` creates the key and records the enrolment request; it counts at once only for the first signer. `signers approve ID --key KEY [--role ROLE] [--signer YOU]` records an approval signed by the approver, or a role change, and the registry follows it. `init --add-key` is a rotation while the active key counts, otherwise a new request that waits for approval. `signers import [--dry-run]` carries the enrolment and revocation records written before the trail into it once (refused with `sink_not_trail` when records would not reach the trail, and with `already_imported` after the first import). `signers export [FILE]` writes the registry with its enrolment evidence (section 4.1). `rekey` re-encrypts a key file from an earlier version and records a missing request, reporting whether it is `pending`. `signers check` exits 1 unless every key counts and nothing is pending, conflicting or unconfirmed. Every command here except `signers check` is human-only (`require_human` and the passphrase).
-
-**Approved actions.** An action is a command (`argv`, run without a shell), an HTTP call description, or any other effect, plus an optional payload hash.
-
-```mermaid
-stateDiagram-v2
-    [*] --> prepared: prepare (agent or script)
-    prepared --> prepared: prepare --revise (new hash, approvals dropped)
-    prepared --> approved: approve --hash H (enough valid signatures)
-    prepared --> rejected: reject --hash H
-    approved --> claimed: claim / run (atomic, re-verifies approvals)
-    claimed --> succeeded: outcome or exit 0
-    claimed --> failed: outcome or exit ≠ 0
-    claimed --> unknown: timeout, signal, or no outcome within claim_grace_ms
-    unknown --> succeeded: resolve --as succeeded (signed)
-    unknown --> failed: resolve --as not-applied (signed)
-```
-
-- The action ID is `act_` plus 24 hex digits of a hash of the request key, so `prepare` is idempotent per key; a different action under the same key is refused (`request_key_conflict`).
-- The action hash covers `{action_id, version, kind, description, spec, payload_sha256, preparer}` (and `revised_by` after a revision), so the author exclusion uses the hashed preparer. Approvals sign that exact hash; a revision changes it.
-- `claim` first hashes the stored action again; it succeeds only when `signoff.action.approved` records (subject kind `action`) verify against the registry for that hash, meet `[actions]` policy (default one approval, approver ≠ preparer), have not expired and were not withdrawn. `run` executes that verified body. The claim is an atomic SQLite update guarded by the status and the hash, and a `signoff.action.claimed` record in the evidence refuses a second claim of the same version even after the database was rolled back. With a plain JSONL sink, an agent could delete that record together with the database state; in the trail the deletion is detected. A status in the database is not authority.
-- An action that binds a payload needs exactly those bytes at `claim` and `run` (`payload_required` otherwise); `run` passes them on standard input. A command that reads its payload from a file path is not bound.
-- A claim with no outcome becomes `unknown` only after the claim grace (`claim_grace_ms`, default 11 minutes), which is never shorter than `run_timeout_ms` (default 10 minutes); `run --timeout` may not exceed it.
-- `unknown` is final for automation: nothing retries it. `resolve` records a human `signoff.action.outcome` with `meaning: verified`. A `not-applied` resolution is stored as status `failed` with `data.resolution = "not-applied"`.
-- Records: `signoff.action.prepared` (`prepare`, `revise`), `.approved`, `.rejected`, `.claimed`, `.outcome` (`outcome`, `resolve`). `run` exits 0 only for `succeeded`, 1 for failed, unknown or refused, and 2 when the record could not reach the sink (the outcome is kept; run `sync`).
-
-**Files.** Registry and keys (section 4.1). Configuration `$XDG_CONFIG_HOME/aqt/signoff.toml` (`AQT_SIGNOFF_CONFIG`). State `$XDG_STATE_HOME/aqt/signoff/signoff.db` (`AQT_SIGNOFF_STATE`, mode 0600): table `actions` (the action index with the claim lock) and table `pending` (records that could not reach the sink, delivered by `sync`).
-
-**Python API.** `Signoff.open()`, `so.sign(subject, meaning, reason)`, `so.verify_file(path)`, `so.actions.prepare(…)`, `with so.actions.claim(id, hash) as claim: …` (leaving the block without a report records `unknown`), `so.approve_enrolment(signer_id, key_id, role=None, approver_id=…)`, `so.import_preview()` and `so.import_enrolments(signer_id=…)`, `so.export_registry()`, `so.record_enrolment(signer_id, key)` for keys other tools create, plus `verify_subject`, `is_approved` and `check_signers` for other tools (section 6.2).
+`Actions` handles work that requires prior approval. `prepare` binds
+a command, HTTP description or other action to a canonical hash, with
+an optional payload hash. A request key helps a producer retry without
+creating a new action. Changing the specification calls for a new
+approval. A person uses `approve` or `reject` over the exact hash.
+`claim` records a single execution claim before a caller acts.
+`run` is the provided executor for command actions.
+`outcome` records `succeeded`, `failed` or `unknown`.
+A timeout or a lost response can leave the outcome unknown.
+`resolve` is a human decision about the observed external result.
+`show`, `status`, `list` and `sync` inspect actions and deliver
+queued records. SQLite coordinates the local claim and the evidence
+contains the claim history. Retaining that history matters if the local
+index is lost. [Actions](../aqt-signoff/src/aqt_signoff/actions.py),
+[SQLite store](../aqt-signoff/src/aqt_signoff/store.py).
 
 ### 5.4 aqt-change
 
-**Purpose.** Change control for agent work: hash-reconciled plans, verification receipts captured by the runner, reviews bound to a diff, approved-versus-actual scope checks, a crash-safe finish and a derived gate.
+`Ledger`, `parse_plan` and `basis_hash` are the public Python
+entry points. The input is a Markdown plan with Project Tracker Next
+style front matter and stable IDs under Tasks and Verification. AQT
+reads that format locally. The ledger stores accepted plan snapshots
+and compares later edits to their basis hashes. `plan new|add|status`,
+`begin` and `reconcile` manage that history. A reconcile records
+editorial or semantic changes and a reason. Rewriting prior plan
+events is refused. A semantic change can move the plan approval
+target. [Public API](../aqt-change/src/aqt_change/__init__.py),
+[plan parser](../aqt-change/src/aqt_change/plan.py),
+[plan lifecycle](../aqt-change/src/aqt_change/plans.py).
 
-**Plans.** Markdown files in the Project Tracker Next sprint format: YAML front matter (`tracker:` with `id`, `kind`, `status` …, plus an optional `aqt:` block with `paths` and `review.min_independence`), `## Tasks` and `## Verification` with stable item IDs, append-only event sections and `## Completion`. A verification item may declare a command as inline code starting with `$ `:
+`run` executes the declared check and writes a `change.receipt`.
+The receipt binds the command, exit result, elapsed time, output hashes
+and applicable counts to the plan basis and working-tree fingerprint.
+A before/after fingerprint identifies a check that changed the tested
+tree. `attest` records manual verification. `review add` binds the
+review's verdict and independence to a diff. `reconcile-diff` compares
+approved paths or changes with the actual diff.
+[Receipts](../aqt-change/src/aqt_change/receipts.py),
+[tree fingerprint](../aqt-change/src/aqt_change/gitio.py),
+[review](../aqt-change/src/aqt_change/review.py),
+[scope](../aqt-change/src/aqt_change/scope.py).
 
-```markdown
-- [ ] [V01] Unit tests pass `$ python -m pytest -q`
-```
+`finish` checks the tested tree, receipts, review and plan state.
+In the default lifecycle it completes the plan, commits named paths
+with AQT trailers and writes `change.finish`. A per-plan attempt
+file permits resuming a partial finish with the same idempotency key.
+The external lifecycle mode records the result without editing the
+plan or committing. `gate` derives `GO`, `NO-GO` or
+`MANUAL_VERIFY_REQUIRED` and their reasons. The gate can require
+a trail and pinned writer key IDs for receipt and review confirmation.
+That check compares the stored ID, content hash and live writer
+observation. It uses the project ledger for plan scope and record
+ordering. The approval target is the relevant reconciled plan record,
+and the release signature is over a finished change record.
+[Finish state machine](../aqt-change/src/aqt_change/finish.py),
+[gate](../aqt-change/src/aqt_change/gate.py),
+[ledger checks](../aqt-change/src/aqt_change/ledger.py),
+[approval lookup](../aqt-change/src/aqt_change/approval.py),
+[release decision](../aqt-ui/src/aqt_ui/views/changes.py).
 
-The command is split with `shlex` and run without a shell. The front-matter parser accepts a strict YAML subset only.
+`report` renders the state. `hooks print|install-git` exposes the
+setup, and `hook claude-code|commit-msg` checks existing evidence
+and commit trailers. Hooks use the results of existing checks. The
+project settings in `.aqt/change.toml` can require approvals and review
+independence. Gate also reads relevant historical versions of those
+settings. [Change CLI](../aqt-change/src/aqt_change/cli.py),
+[hooks](../aqt-change/src/aqt_change/hooks.py),
+[settings](../aqt-change/src/aqt_change/config.py).
 
-**Plan states** (`plan status`): `unregistered`, `clean`, `status_neutral` (only check marks or appended events changed), `unreconciled` (prose or structure changed; needs `reconcile --kind editorial|semantic --reason`), `history_rewritten` (an earlier event entry was edited; always refused), `lifecycle_changed` (status fields edited by hand). Each accepted version is stored by hash, and each acceptance is a `change.plan.reconciled` record (`baseline`, `begin`, `reconcile`) with the before and after basis hashes and an item-level diff.
+### 5.5 aqt-quarantine
 
-**Receipts.** `run [--plan P] [--item ID | --all] [--junit FILE] -- CMD…` executes the declared command itself and records `change.receipt` (example in section 2.2): argv, exit code, duration, output hashes and a tail excerpt, parsed pytest/unittest/JUnit counts, Git HEAD, an environment summary (platform, Python version, executable, a hash of the whole environment, never its values, and `python_bytecode: "fresh"`), the plan basis hash and the working-tree fingerprint. A receipt is **fresh** while both hashes match the current state. The fingerprint hashes the content of every tracked file (one `git hash-object` pass, about 0.5 s for 10,000 files; it does not trust `git status`, and Git runs with `core.fsmonitor`, `core.untrackedCache` and relaxed stat checks switched off) and of untracked files that the repository's tracked `.gitignore` files (in HEAD or the index) do not ignore, minus the plan file and the `fingerprint_exclude` globs: from `.aqt/change.toml` any matching file, from the user configuration only untracked files outside the plan's paths. Untracked files that only `.git/info/exclude`, `core.excludesFile` or an untracked `.gitignore` ignore stay in the fingerprint (MANUAL `locally_ignored_files`); the one exception is the `.gitignore` that a tool writes directly into its own `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.venv`, `.tox` or `.nox` folder (`gitio.TOOL_DIRS`). Any later edit makes the receipt stale. Commands run with `PYTHONPYCACHEPREFIX` set to a new temporary folder (removed afterwards), so Python neither reads nor writes `__pycache__/` in the tree; other ignored files that a run may load (extension modules next to the source, `.pyc` files without a source, other tools' build caches, the virtual environment) are not fingerprinted, and a command that clears its children's environment (tox) does not pass the setting on. Receipts also record `tree_fingerprint_before`: a run that changed the fingerprinted tree while it ran does not count by itself (MANUAL `command_modified_worktree`) until a later run of the same check leaves the tree unchanged. `attest --item ID --reason R` records manual evidence (`action: attest`, `meaning: verified`).
+`Engine` scores untrusted text with configured detectors.
+The built-in heuristic detector can be used without the optional ONNX
+runtime. A band can require one score or a minimum number of scores
+strictly above their thresholds. The hold band takes precedence over
+warn. A detector error, off-contract score, invalid thresholds or
+oversize input can put the content on hold. The default thresholds
+file is marked uncalibrated. A trust entry can lower the band or
+cause a pass and can expire. [Engine](../aqt-quarantine/src/aqt_quarantine/engine.py),
+[threshold reader](../aqt-quarantine/src/aqt_quarantine/thresholds.py),
+[default thresholds](../aqt-quarantine/src/aqt_quarantine/data/thresholds.uncalibrated.json).
 
-**Finish.** `finish PATH --key K --summary S [--path F…]` runs as a phase machine stored in `attempts/<plan>/<key>.json`: preflight (nothing written on failure) → `plan_written_commit_pending` → `commit_created_record_pending` → `completed`. It ticks verified items, sets `status: completed`, commits exactly the plan and the named paths with trailers `AQT-Plan`, `AQT-Task`, `AQT-Receipts`, `AQT-Finish`, verifies the trailers and writes `change.finish`. The preflight also refuses when the commit would not hold the tested tree (`finish_tested_change_not_committed`: a tracked file inside the plan's paths or covered by the fingerprint that differs from HEAD, or an untracked file inside the plan's paths, not named with `--path`), on a hidden change (`finish_hidden_changes`), without a required trail log (`finish_trail_required`), when the plan state's base commit is not one the plan's records name (`finish_plan_base_mismatch`) and when a check's latest run changed the tree (`finish_command_modified_worktree`). Re-running with the same key resumes after a hook failure or crash; the same key with different inputs fails (`idempotency_conflict`). With `lifecycle_owner = "external"`, aqt-change never writes the plan or commits; it only records.
+A pass returns wrapped untrusted content. A warning adds a case ID and
+warning. A hold returns a notice and stores the original privately in
+the case folder. The first opening record establishes the case.
+`Decider` binds a release or threat declaration to its case and
+content hash, and a trust decision to the source and its scope.
+By default the journal reader checks the detached signature, signer
+and binding before honoring the decision. For Claude Code, the
+`PostToolUse` hook replaces content fields of web or matching MCP
+output. `UserPromptSubmit` can deliver a later release or threat
+note to the originating session, once per delivery.
+[Case journal](../aqt-quarantine/src/aqt_quarantine/store.py),
+[decisions](../aqt-quarantine/src/aqt_quarantine/decisions.py),
+[Claude adapter](../aqt-quarantine/src/aqt_quarantine/adapters/claude_code.py).
 
-**Gate.** `gate PATH` derives `GO`, `NO-GO` or `MANUAL_VERIFY_REQUIRED` from the records only. NO-GO codes: `plan_unreconciled`, `receipt_missing`, `receipt_stale`, `receipt_failed`, `receipt_unverified` / `review_unverified` (the trail lacks or contradicts the record, its copy is not signed by a pinned key, or the trail is required and no log is found), `trail_required`, `plan_base_mismatch` (the trail log confirms another base commit for the plan than the plan state names), `hidden_worktree_change`, `unapproved_change`, `review_fail`, `not_finished`, and `anti_gaming_warning` when `warnings_block = true`. MANUAL codes include `waiver_present`, `manual_item_agent_attested`, `receipt_unverified` / `review_unverified` (the record came through the spool, or no trail log is readable), `sparse_checkout`, `approval_stale`, `approval_invalid`, `approval_unsigned` / `approval_unverified` (with `require_signed_approval`), `review_concerns`, `review_waived`, `review_independence_below_policy`, `scope_undeclared`, `scope_unverifiable`, `project_settings_changed`, `locally_ignored_files`, `plan_base_mismatch` (only the ledger's copy of the records names another base commit, or a log records several for the plan), `command_modified_worktree`, `allowed_by_user_config` and `tested_change_not_committed`. `--rerun` re-executes the declared commands, in the same working tree, instead of trusting stored receipts.
+`init`, `doctor`, `scan`, `hook claude-code` and
+`hooks print claude-code` set up and run the filter.
+Use `cases list|show|export`, `sources list`,
+`release`, `declare-threat`, `trust-source`, `released`
+and `flush` to inspect cases, decide, read released content or
+retry delivery of evidence. A decided-case export can feed
+aqt-validate. [Quarantine CLI](../aqt-quarantine/src/aqt_quarantine/cli.py).
 
-**Trail confirmation.** `gate`, `finish` and the hooks read receipts and reviews from the ledger's `records.jsonl`, which the agent's user can edit. When a trail is in use (a trail log exists, or `resolve_sink()` names a writer; `AQT_SINK=file:` does not switch this off), a receipt or review counts only if the trail log holds a record with the same ID and content hash that the writer received over its socket (`observed.via = socket`). The log is each `AQT_EVIDENCE` entry named `trail.jsonl`, else `trail.jsonl` in the trail state directory; the sink file and the spool never count. Because that location comes from the caller's environment, two things keep the check on: the project setting `require_trail` (no log found: NO-GO `trail_required`, `finish` refuses, the hooks block and the commit-msg hook rejects `AQT-Receipts`) and, without it, a record in the local copy that came back from a writer (it has a `chain`), which keeps a trail in use (no log found: MANUAL). With `trail_keys`, a log copy confirms a record only when it carries a valid writer signature by a pinned key (public key from `keys/*.pub` next to the log, matched by key ID; `aqt_evidence.verify_record_signatures`), else `unsigned` (NO-GO). The gate JSON reports `trail: {checked, logs, required}`, plus `keys` with `trail_keys`. The local copy still decides which records belong to the plan and in which order, and `change.finish` and the approval target are read from it. A tracked file whose content differs from the index while `git status` does not show it (index flags `skip-worktree` / `assume-unchanged`, or flag `stat-cache` for an fsmonitor hook, relaxed stat settings or edited index data) is a hidden change: NO-GO `hidden_worktree_change`. Real output of the offline quick start (`aqt-change/examples/quickstart.sh`):
+### 5.6 aqt-sensei
 
-```text
-completed: s01 record rec_01a163bc4f17… commit 1a983e55… gate GO
-AQT-Plan: s01 sha256:35b6b791…
-AQT-Task: T01
-AQT-Receipts: rec_01a163bc4e5dbbc9a20a667641f8
-AQT-Finish: s01/s01-finish
-gate: GO
-== 5. a later code change makes the receipt stale
-gate: NO-GO ['receipt_stale']
-```
+Sensei pairs a worker and an advisor in an existing terminal host. The
+owner starts or configures the bridge with `init`, `serve` and
+`doctor`. The owner commands are `pair`, `list`, `show`,
+`approve`, `discard`, `forward`, `mode`, `budget`,
+`pause`, `resume` and `end`. The worker uses `ask` and
+`status`. `launch` prepares the advisor process and `hook-state`
+reports pane state for supported hooks. The terminal host adapters and
+the bridge coordinate delivery. [Sensei CLI](../aqt-sensei/src/aqt_sensei/cli.py),
+[terminal hosts](../aqt-sensei/src/aqt_sensei/hosts.py),
+[bridge](../aqt-sensei/src/aqt_sensei/bridge.py).
 
-**Approval.** The approval target is the latest `baseline`, `begin` or semantic `reconcile` record of the plan. A person signs it with aqt-signoff (`--record <id> --meaning approved`). aqt-change asks `aqt_signoff.is_approved(record_content_hash)` when aqt-signoff is installed (`signed` or `invalid`); otherwise it finds matching `signoff.signature` records and reports them as `unverified`.
-
-**Reviews and scope.** `review add --reviewer ID --independence same-session|fresh-context|different-model|human --verdict PASS|CONCERNS|FAIL|WAIVED` records `change.review` bound to the diff hash; independence `human` requires `require_human`. `reconcile-diff` compares the plan's `aqt.paths` with the actual diff since the base commit (`change.reconciliation`). Anti-gaming heuristics flag added `skip`/`xfail`/`only`, removed asserts or tests, deselection configuration and stale JUnit files.
-
-**Hooks.** `hook claude-code` for `TaskCompleted`, `Stop` and `SubagentStop` (exit 2 blocks and shows the reason to the agent; with `stop_hook_active` it reports without blocking a second time). `hook commit-msg FILE` checks trailers; `hooks install-git` installs a shim and never overwrites an existing hook.
-
-**Files.** Ledger in `AQT_CHANGE_STATE`, else `<git-dir>/aqt-change/`, else `$XDG_STATE_HOME/aqt/change/<16 hex of the root path>/`: `plans/<id>.json`, `objects/<sha>` (accepted plan snapshots), `logs/<sha>` (full command output, 0600), `attempts/`, `records.jsonl`. Configuration `$XDG_CONFIG_HOME/aqt/change.toml` (`AQT_CHANGE_CONFIG`): `actor`, `excerpt_lines`, `timeout_seconds`, `fingerprint_exclude`, `lifecycle_owner`, `[gate]`. The library default is `require_signed_approval = false`; the example configuration sets it to `true` for QM use. Project settings `.aqt/change.toml`, committed in the repository (`config.parse_project_settings`): `require_trail`, `trail_keys`, `fingerprint_exclude` and `[gate]` (`require_signed_approval`, `min_review_independence`, `warnings_block`, `always_allowed_paths`). They can only make checks stricter. A setting counts when a copy sets it: the working-tree copy, HEAD's copy, the copy at each base commit of a plan in progress and of the plan being judged (the plan state's `base_commit` and every base commit the plan's `begin`/`baseline` records name, in `records.jsonl` and in the trail log; `Ledger.plan_bases`), and the copy at every commit since such a base that changed the file (an unreadable copy there is left out): `require_trail` and each `[gate]` value at its strictest across those copies and the user configuration (for the independence also the plan's `aqt.review.min_independence`); `trail_keys` only the keys every pinning copy names; `fingerprint_exclude` and `always_allowed_paths` only the globs every copy names. From the user configuration, `fingerprint_exclude` leaves out only untracked files outside the plan's paths and `always_allowed_paths` gives MANUAL (`allowed_by_user_config`). A change to the file inside a plan's diff, or a commit since the base that changed it (also one changed back later), gives MANUAL (`project_settings_changed`, `reconcile-diff`: `settings_changed`); an unreadable copy (except one between a base and HEAD), an unknown key or a wrong value refuses (`config_invalid`). A plan state whose base commit its records do not name gives `plan_base_mismatch` (`Ledger.base_problem`). The gate JSON's `policy` shows the values that applied.
-
-### 5.5 aqt-sensei
-
-**Purpose.** Pair a worker agent with an advisor agent of any vendor. The advisor reads the project but cannot change it, because the operating system mounts the project read-only. The owner controls what passes between them, and every step is a record.
-
-**Components.**
-
-- `aqt-sensei serve`: the bridge daemon, with one backend (`tmux`, `herdr`, or `fake` for tests). It types messages into a pane only when the receiver is idle. Herdr reports agent status directly; tmux uses hook-reported states (`aqt-sensei hook-state working|idle|blocked`) or, without hooks, a screen unchanged for `quiet_seconds` with a visible prompt. An unknown state never receives input.
-- Three kinds of Unix sockets in `$XDG_RUNTIME_DIR/aqt-sensei/` (all mode 0600): `owner.sock` for every owner operation; `agent.sock` for `ask` and `status` from workers (the pair is found from the caller's process ancestry); and `pairs/<id>/advisor.sock` for that pair's advisor only (`reply`, `send`, `status`, `worker_log`).
-- `aqt-sensei launch --pair ID`: started in the advisor pane; builds the bubblewrap command line and replaces itself with it. Inside, a stdlib-only `sensei` shim talks to the advisor socket.
-- `aqt-sensei doctor`: host checks plus a probe inside the exact sandbox.
-
-**Owner authentication.** An owner request must come from the daemon's uid, carry the owner token (`$XDG_CONFIG_HOME/aqt/sensei/owner.token`, compared in constant time), not come from a process below a paired pane, carry no agent markers (read from the caller's `/proc` environment and ancestry), have a terminal, and not share a paired pane's terminal. Refusal codes: `uid`, `token`, `paired-pane`, `agent-session`, `no-terminal`, `paired-terminal`. Every refusal is a `sensei.refused` record.
-
-**Sandbox** (`sandbox.py`, [`aqt-sensei/docs/sandbox.md`](../aqt-sensei/docs/sandbox.md)). `bwrap --unshare-all --die-with-parent` (plus `--share-net` unless `--network none`) and `--clearenv` with an allow-list. System directories and the project are read-only; `/tmp`, `/run` and `/home` are empty; only the platform's private home (`$XDG_STATE_HOME/aqt/sensei/homes/<platform>`) and the scratch folder `<project>/.sensei/<pair>/` are writable. The bridge state, other pairs, the owner token, configuration and sockets are not visible. The sandbox sets `AQT_AGENT_SESSION=1`, so the shared human check recognises the advisor as an agent. Built-in profiles exist for `claude`, `codex` and `pi`; any command line can be an advisor.
-
-**Modes and budgets.** `manual` (nothing reaches an agent until the owner forwards that message), `confirm` (every message waits for `approve`, optionally edited, or `discard`), `auto` (delivered when the receiver is idle). Budgets: `max_exchanges`, `max_messages`, `max_cost` (declared integer minor units, not metered). When auto mode reaches a limit, the pair falls back to confirm and a `sensei.budget reached` record is written. Message states: `queued`, `awaiting_approval`, `held`, `delivered`, `discarded`, `failed`.
-
-**Records.** `sensei.pair` (`attached`, `updated`, `paused`, `resumed`, `ended`, `doctor`), `sensei.message` (`enqueued`, `delivered`, `failed`, `no-reply`; text hash plus an excerpt of at most 280 characters), `sensei.decision` (`approved`, `edited`, `discarded`, `forwarded`; with meaning, reason and before/after hashes for edits), `sensei.budget` (`consumed`, `reached`, `set`, `cost-added`), `sensei.refused`. Owner decisions are record-first: if the sink refuses the record, the decision is not applied. If only the trail socket is unreachable, `SocketSink` spools and the decision proceeds. Automatic events that cannot be written wait in `ledger-spool.jsonl` in the sensei state folder and are retried.
-
-**Files.** Configuration `$XDG_CONFIG_HOME/aqt/sensei.toml` (`AQT_SENSEI_CONFIG`); token (`AQT_SENSEI_TOKEN`); state `$XDG_STATE_HOME/aqt/sensei/` (`AQT_SENSEI_STATE`): `pairs.json`, `messages/<pair>.jsonl`, `ledger-spool.jsonl`, `homes/<platform>/`; runtime `$XDG_RUNTIME_DIR/aqt-sensei/` (`AQT_SENSEI_RUNTIME`).
-
-### 5.6 aqt-quarantine
-
-**Purpose.** Score untrusted inputs to an agent (web pages, search results, MCP tool output), hold risky ones, and release them only on a signed decision by a responsible person.
-
-**Pipeline** (`engine.py`). The text is scored by the configured detectors (`[[detectors]]`, default the built-in `heuristics`), each returning `score_ppm` and evidence spans. The thresholds file decides the band:
-
-- a band fires when the number of detectors whose score is **strictly greater** than their threshold satisfies its `rule` (`"any"` or `{"at_least": k}`);
-- `hold` is checked before `warn`;
-- a trusted source lowers the band by one step (`trusted_source_policy = "downgrade"`) or passes it (`"pass"`); trusts expire and the content is still scanned and recorded;
-- **fail closed:** a detector error, an off-contract answer (float score, span out of range, exception), an unreadable thresholds file, or text above `max_scan_chars` (2,000,000 characters) holds the content. Oversize text is never partly scanned.
-
-| Band | What the agent gets | Record |
-|---|---|---|
-| pass | The content inside `<untrusted_content source=… tool=…>` with a header saying it is data; fake delimiters inside the content are neutralised | `quarantine.passed` (if `record_passes`) |
-| warn | Wrapped content plus a warning banner; a case opens | `quarantine.passed` with `case_id` |
-| hold | Only a notice with a case ID; the original goes to `cases/<CASE>/original.txt` | `quarantine.held` |
-
-Case IDs are `Q` plus six characters from a Crockford-style alphabet (`Q7SEGGW`). Case states: `held`, `warned`, `released`, `threat`. A case is what its first opening record (`quarantine.held`, or `quarantine.passed` with a case ID) says; a later opening record for the same case ID changes nothing. Malformed journal lines are skipped, not fatal; skipped lines are listed in `Store.journal_problems` and reported by the commands that read cases, the hook and `doctor`. The `quarantine.held` record (`case_id`, `band`, `score_ppm`, `scores`, `source {tool, ref, domain, …}`, evidence spans with short excerpts, detector versions, and the thresholds `{sha256, version, calibrated}`) is shown in part in section 2.6.
-
-**Decisions** (`decisions.py`). `release CASE --reason R`, `declare-threat CASE --reason R` and `trust-source DOMAIN --reason R --expires DATE [--revoke]` by a responsible person (`[policy] responsible`, empty means every registered signer). Each passes `require_human`, unlocks the person's key with a passphrase and stores a detached statement in `data.signature`. Records: `quarantine.released` (`meaning: released`), `quarantine.threat.declared` (`rejected`), `quarantine.source.trusted` (`trust` with `approved`, `revoke` with `rejected`), `quarantine.refused`. With `require_signed_decisions = true` (the default), the hooks honour only decisions whose signature verifies against the registry, made after the key's enrolment and before its revocation; a forged decision line in the journal is ignored. With aqt-signoff installed, a registry key counts only as aqt-signoff's enrolment check counts it (`enrolment_view`, `verify_decision(..., enrolment=)`), and the decider refuses to sign with a key that does not count (`unenrolled_key`); without aqt-signoff the keys rest on `signers.json` alone (`Decider.enrolment_note`, `doctor`). `release` and `declare-threat` say before the passphrase prompt that the signature covers all N characters of the content. A decision acts only through its signed `data.decision` (case ID and content hash, or domain, subdomain flag and expiry): a record whose unsigned fields differ is `mismatch` and has no effect. A signed statement counts once (a copy is a replay), and decisions take effect in signed order (`signed_at`), not in journal order. `release` refuses when the stored original no longer hashes to the case's content hash; front ends use `Decider.case_content()` and pass `expected_sha256`. Deleting a later decision from the agent-writable journal brings back the earlier one; with aqt-trail as the sink, the deleted record is still in the trail.
-
-**Claude Code adapter** (`adapters/claude_code.py`). `PostToolUse` for `WebFetch`, `WebSearch` and `mcp__.*` returns `hookSpecificOutput.updatedToolOutput`: a deep copy of `tool_response` with only its content-bearing string leaves rewritten (metadata keys such as `url`, `query`, `tool_use_id` stay), plus `additionalContext` for warn and hold. `UserPromptSubmit` delivers released content and threat notes to the session the case came from, once each (`quarantine.delivered`). `hooks print claude-code` also prints `permissions.deny` rules that stop the agent from running decision commands or reading the quarantine state. A generic filter is `aqt-quarantine scan --source URL` (stdin → stdout; exit 1 when held).
-
-**Files.** Configuration `$XDG_CONFIG_HOME/aqt/quarantine.toml` (`AQT_QUARANTINE_CONFIG`; `init` writes a starter file and, with `--id`, creates and enrols a key, or reuses an existing key file of that ID, for example from `aqt-signoff init`). State `$XDG_STATE_HOME/aqt/quarantine/` (`AQT_QUARANTINE_STATE`, mode 0700): `journal.jsonl` (every record this tool wrote; case state is folded from it), `outbox.jsonl` (records the sink did not accept; `flush` sends them), `cases/<CASE>/original.txt` (0600). Thresholds file from `AQT_QUARANTINE_THRESHOLDS` or `[paths] thresholds`, else the packaged uncalibrated defaults (warn above 350,000 ppm, hold above 750,000 ppm), which every record and `doctor` mark as *uncalibrated*.
+Owner requests use a local socket, the owner's token and local
+process and terminal checks. Each advisor gets its own socket and a
+small `sensei` shim. The advisor sees the project read-only with
+a writable private profile and scratch area. Linux uses bubblewrap.
+macOS uses a generated Seatbelt profile. Windows lacks the advisor
+sandbox. The server and ledger track messages and refusals. Manual
+mode waits for forwarding, confirm mode waits for approval, and auto
+mode can deliver when the receiver is idle. Limits on exchanges,
+messages or declared cost can move the pair from auto to confirm.
+[Bridge server](../aqt-sensei/src/aqt_sensei/server.py),
+[advisor sandbox](../aqt-sensei/src/aqt_sensei/sandbox.py),
+[ledger](../aqt-sensei/src/aqt_sensei/ledger.py).
 
 ### 5.7 aqt-validate
 
-**Purpose.** A validation report for an AI control before you trust it: intended use and acceptance criteria fixed in advance, results with exact confidence bounds, deviations, a conclusion, a validity period and requalification triggers.
+`data import|compose|stats` prepares and inspects generic JSONL test
+items. `protocol init|lock` creates and registers the intended use,
+inputs and acceptance criteria by hash. Test runs need a lock for the
+protocol in use. `detector plugins` lists entry points from
+`aqt.detectors`. `detector run` accepts a plug-in, callable,
+command or precomputed scores. It splits data deterministically,
+calibrates on benign calibration samples and reports held-out false
+positive and detection rates with Clopper–Pearson bounds. It records
+overlap and contamination indications and repeated test-set reads.
+A development run supports investigation and cannot serve as the
+qualification run. [Validation CLI](../aqt-validate/src/aqt_validate/cli.py),
+[detector run](../aqt-validate/src/aqt_validate/detector.py),
+[data split](../aqt-validate/src/aqt_validate/data.py),
+[statistics](../aqt-validate/src/aqt_validate/stats.py).
 
-**Lifecycle.**
+`reviewer build-cases|run` prepares seeded and clean cases and runs
+a reviewer command over snapshots. The runner matches findings to the
+case, measures agreement over repeated runs and reports execution
+errors separately. `report` renders a run. `qualify` records a
+human approval or rejection. `check` tests validity and configured
+requalification triggers, such as a changed configuration or
+thresholds. The UI checks the report hash and unlocks the selected
+signer's key before recording the qualification. The qualification
+record itself is unsigned by that person in the CLI and the UI.
+[Reviewer runner](../aqt-validate/src/aqt_validate/reviewer.py),
+[qualification decisions](../aqt-validate/src/aqt_validate/decisions.py),
+[UI qualification view](../aqt-ui/src/aqt_ui/views/qualifications.py).
 
-1. `protocol init --kind detector|reviewer` prints an annotated TOML protocol (intended use, data, detectors or reviewer argv, bands, criteria, `confidence`, `validity_days`, `requalify_on`).
-2. Exploratory runs on the `dev` split need no lock and cannot be qualified.
-3. `protocol lock FILE --reason R` records `validate.run` `protocol-locked` with the protocol's SHA-256. A test run requires a lock for the exact file, and each test readout of the same data is counted and reported.
-4. `detector run` or `reviewer run` writes a run directory and records `validate.run` `completed` and `validate.report` `issued` (`conclusion`: `meets`, `does-not-meet` or `inconclusive`). Exit 0 means meets.
-5. `qualify RUN_DIR --approve|--reject --reason R` is human only (`require_human`) and records `validate.qualification` (`approve`/`reject`, `meaning` approved/rejected, `configuration_hash`, `valid_until`, triggers).
-6. `check --protocol P [--thresholds F] [--observed-fp K/N]` exits 1 when a trigger fires (`configuration-changed`, `thresholds-changed`, `expired`, `drift`) and records `validate.requalification` `triggered` once per qualification and set of triggers.
-
-**Detector validation** (`detector.py`). Data are JSONL items `{id, label: benign|attack, text, group?, family?, goal?, …}`; loaders import BIPIA, InjecAgent, LLMail-Inject exports and AgentDojo from paths you provide. Benign items are split by group (session), attacks by goal, and overlaps between splits are counted. Thresholds are calibrated on calibration benign items only, per band at its FPR target; several detectors are fused by max-rank. Results include TPR and FPR with exact two-sided and one-sided Clopper–Pearson bounds, AUROC (Mann–Whitney U), per-family rates, latency and a contamination registry (results for a detector trained on a dataset are reported separately and excluded from criteria). All statistics are standard-library code in `stats.py`; integer ppm bounds are rounded outward. A criterion the sample size cannot demonstrate is *inconclusive* (FPR ≤ 1 % at 95 % confidence needs at least 299 clean items).
-
-**Detector adapters** (`adapters.py`). Exactly one of `command = [argv]` (JSONL in, JSONL `{id, score_ppm}` or `score` in [0, 1] out), `callable = "module:function"`, `plugin = "name"` (the `aqt.detectors` entry-point group, with an `options` table) or `scores = "file.jsonl"`. The configuration hash covers the effective detector versions, code hashes and `model_file` hashes.
-
-**Reviewer qualification** (`reviewer.py`). `reviewer build-cases --repo .` inverts fix commits to recreate seeded defects and adds clean diffs. The reviewer argv (placeholders `{diff}`, `{workdir}`, `{prompt}`) runs N times per case on a snapshot in a temporary directory; findings JSON is matched to the defect by file and line. Rates are per case; agreement and Fleiss' kappa measure repeatability. Failed runs are errors, excluded from rates and cached.
-
-**Files.** Configuration `$XDG_CONFIG_HOME/aqt/validate.toml` (`AQT_VALIDATE_CONFIG`): `actor`, `sink`, `state_dir`, `evidence`. State `$XDG_STATE_HOME/aqt/validate/` (`AQT_VALIDATE_STATE`): `runs/<run>/` (0700; `manifest.json`, `results.json`, `scores.jsonl`, `splits.jsonl`, `report.md`, `report.html`, and `thresholds.json` for detector runs or `outcomes.jsonl` for reviewer runs), `cache/reviewer/`, `tmp/`.
+The cross-package output is `thresholds.json`. Its bands name
+detectors, integer parts-per-million limits and their combination rules.
+The file carries data, protocol and detector information about the run.
+Quarantine reads it on its filtering path and records the threshold
+hash. `aqt validate check` can compare an in-use thresholds file against
+a past qualification.
+[Threshold schema](../aqt-spec/schemas/thresholds.schema.json),
+[threshold file output](../aqt-validate/src/aqt_validate/detector.py),
+[quarantine threshold parsing](../aqt-quarantine/src/aqt_quarantine/thresholds.py).
 
 ### 5.8 aqt-capa
 
-**Purpose.** Turn agent failures into deviations with a root cause, a corrective or preventive change to the agent's controls under approval, and an effectiveness check decided from later evidence.
+`scan` proposes deviation candidates by reading records and relevant
+Git history. Examples include held content, failed receipts, signed
+review findings marked as deviations, unknown action outcomes and
+reverts that match the project rules. `candidate list|accept|dismiss`
+lets a person triage them. `deviation new|classify` records a manual
+deviation or a classification. `investigate` records causes and
+contributing factors. The API also supports an agent's draft.
+[CAPA CLI](../aqt-capa/src/aqt_capa/cli.py),
+[candidate sources](../aqt-capa/src/aqt_capa/sources.py).
 
-**Intake.** `scan` reads the evidence and Git history and proposes **candidates**; it never opens deviations by itself. Source rules: `quarantine-held`, `quarantine-threat`, `receipt-failed`, `finish-not-go`, `review-fail`, `refused` (any `<tool>.refused`), `trail-review-finding` (disposition `deviation`), `action-outcome-unknown`, `git-revert`. A human accepts (`capa.deviation accepted`) or dismisses (`dismissed`) each candidate with a reason. `deviation new` opens one by hand (`opened`).
+`action plan|implement|approve|cancel|verify` binds a corrective
+change to a target file, hashes and an effectiveness criterion.
+Approval can be a recorded decision or a signature checked through
+Signoff. `effectiveness` checks subsequent sessions or elapsed time,
+recurrence, undecided matching candidates, trail gaps and whether the
+control still has the approved hash. `close` records closure.
+`list`, `show`, `trends` and `rebuild` inspect the state or
+reconstruct the SQLite index from `capa.*` evidence. The index is a
+working copy. Many CLI lifecycle decisions are guarded but unsigned,
+including accept, classify and close. A matching signature can count
+as `signed-unverified` when Signoff is missing.
+[CAPA API](../aqt-capa/src/aqt_capa/__init__.py),
+[lifecycle and approval](../aqt-capa/src/aqt_capa/capa.py),
+[working index](../aqt-capa/src/aqt_capa/store.py).
 
-**Lifecycle.** Deviation: `open` → `investigated` → `actions` → `closed` (final; a recurrence opens a new deviation). Investigation: `investigate DEV --why … --root-cause … --root-category K [--factor CAT:TEXT]` (`capa.investigation` `recorded`, `revised`, or `drafted` for agents). Action: `action plan` (`planned`, with the target file and the effectiveness criterion fixed now) → edit the file → `action implement` (`implemented`, `meaning: authored`, before and after hashes, diff hash and excerpt) → `action approve` (`approved`, bound to the implementation record's content hash; the implementer cannot approve unless `allow_self_approval`) or an aqt-signoff signature over the implementation record → `effectiveness` → `close`.
+### 5.9 aqt-cli
 
-**Effectiveness.** The default criterion is no recurrence within N agent sessions and/or D days (`--window-sessions`, `--window-days`). Sessions are counted from `actor.agent.session` in later records. The result is `effective` only when the window is complete, no matching deviation occurred after approval, no matching candidate is undecided, no `trail.gap` falls in the window, and the control file still has the approved hash; otherwise `pending` (with reasons) or `not-effective`. `capa.effectiveness` `evaluated` is written only when the result or reasons change.
+`aqt` and `aqt-toolkit` dispatch through the same parser. The alias
+helps when another installation supplies a command called `aqt`.
+`aqt <tool> ...` runs the target CLI in the same process, with its own
+arguments and result. The names are `spec` or `evidence`,
+`trail`, `signoff`, `change`, `quarantine`, `sensei`,
+`validate`, `capa`, `egress` and `ui`. `core` invokes the
+UI's sidecar entry point. The distribution also declares the
+standalone scripts for the default packages. `aqt-egress` comes from
+its own distribution. [Dispatch table](../aqt-cli/src/aqt_cli/tools.py),
+[entry-point metadata](../aqt-cli/pyproject.toml).
 
-**Approval states.** `recorded-unsigned` (a recorded human approval), `signed-verified` (aqt-signoff installed and the signature verifies; independence and the `approved` policy are checked on exactly the verified signatures, and an aqt-signoff error is `signature-not-valid`, never an approval), `signed-unverified` (a matching `signoff.signature` record but aqt-signoff is not installed to check it). `action verify` reports `changed-since-approval` when the control file later changes.
+`aqt status [--json] [--verify]` reports machine checks, including
+the command agents see, writer, signer, evidence route and integrity.
+`aqt setup [--yes]` runs applicable setup steps from the same
+`CHECKS` table. It can initialize the trail, start its background
+writer, enrol a signer and write missing settings. The step runner
+reports skipped, failed or manual actions and rechecks the final
+state. `--yes` answers routine prompts. The signing prompt still
+asks for a human passphrase. `aqt project status|init|change-checks|remove`
+is covered in section 6. `aqt settings quality-module|test-mode on|off`
+changes those options, and `aqt open <case-or-link>` opens a desktop view.
+[CLI parser and step runner](../aqt-cli/src/aqt_cli/cli.py),
+[machine checks](../aqt-cli/src/aqt_cli/checks.py).
 
-**Files.** Configuration `$XDG_CONFIG_HOME/aqt/capa.toml` (`[identity]`, `[evidence]`, `[project]`, `[scan]`, `[due_days]`, `[similarity]`, `[approval]`). State: the SQLite working index `$XDG_STATE_HOME/aqt/capa/capa.db` (`AQT_CAPA_DB` or `[state] db`) and `snapshots/<sha256>` of control files beside it. The index is not evidence; `aqt-capa rebuild` recreates it from the `capa.*` records. Accept, dismiss, classify, investigation, recorded approval, cancel, extend and close are unsigned records, so in a plain JSONL sink `rebuild` replays a forged closure. aqt-capa does not verify chains or signatures of the evidence it reads; run `aqt-trail verify` for that.
+### 5.10 aqt-egress
 
-### 5.9 aqt-cli (the `aqt` command)
+`aqt egress run -- <command>` starts a command with its own Egress
+recorder on Linux or macOS. `status` checks prerequisites and shows
+the most recent session. `report` groups recorded requests and
+lookups by session and destination. `prune` manages the full-mode
+body store. `drain` retries the private spool. Windows can use the
+network recorder through Activity. The standalone Egress box is
+unavailable there. [Egress CLI](../aqt-egress/src/aqt_egress/cli.py),
+[box support](../aqt-egress/src/aqt_egress/box.py),
+[Windows Activity launcher](../aqt-ui/src/aqt_ui/activity_windows.py).
 
-**Purpose.** One command on top of the packages: `aqt status` / `aqt setup` for one machine, `aqt project status` / `aqt project init` for one repository, and `aqt <tool> …`, which runs a tool's command line in the same process. It holds no state of its own; it calls the packages' APIs and command lines. The [aqt-cli README](../aqt-cli/README.md) has every check and its fix.
+**Launch and routing.** `BoxProcess` holds the command at a startup
+gate while `run.py` prepares the listeners and writes
+`egress.session started`. Linux isolates the child in a network
+namespace. The `netns.py` helper joins the namespace, prepares the
+explicit proxy, redirects eligible TCP and DNS through nftables when
+available, and returns listener descriptors to the recorder. Without
+redirect support, the child has the explicit proxy and reduced network
+coverage. Configured local inference endpoints can be forwarded. The
+macOS box uses Seatbelt and a host loopback proxy. It refuses direct
+external connections and has no namespace DNS capture or local
+endpoint listeners. A configured local endpoint can still be reached
+through the macOS proxy. The standalone Linux box exposes more of the host
+filesystem than the Activity box. The two launchers assemble their own
+mounts and environment. [Run orchestration](../aqt-egress/src/aqt_egress/run.py),
+[network namespace](../aqt-egress/src/aqt_egress/netns.py),
+[Egress box profiles](../aqt-egress/src/aqt_egress/box.py),
+[Activity box mounts](../aqt-ui/src/aqt_ui/activity_box.py).
 
-**Modules.** `checks.py`: the model (`Check`: `id`, `test`, optional `step`, `does`, `personal`, `part_of`; `Result`: `ok`/`warn`/`fail`/`skip`, explanation, fix, `data`, `can_apply`; `Context`: `yes`, `interactive`, the runners) and the machine list `CHECKS`. `project.py`: `ProjectContext` (adds `root`, `git`, `local`) and the repository list `PROJECT_CHECKS`. `cli.py`: argument parsing, the status printer and `apply_steps`. `tools.py`: the pass-through table. The status commands only run the tests; `--json` returns `{verdict, checks: [{id, result, explanation, fix, data?}]}` (`aqt project status` adds `project`). Exit codes: 0 when no check failed, 1 when one failed, 2 for a usage or runtime error.
+**Proxy and recording.** `Egress` is a mitmproxy add-on. It
+associates a connection with a process through socket ownership on
+Linux or macOS process descriptors. Attribution can be partial or
+unavailable. The proxy checks the actual upstream peer as well as
+resolution. It refuses the host's own addresses except configured
+local endpoints, and closes a connection if recording its opening fails. The current policy version is `none`. There is no
+task-specific allowlist, detector or hold decision in this path.
+`.aqt/egress.toml` can set `require` as project metadata.
+[Proxy restrictions and records](../aqt-egress/src/aqt_egress/proxy.py),
+[attribution](../aqt-egress/src/aqt_egress/attribution.py),
+[project settings](../aqt-egress/src/aqt_egress/settings.py),
+[session setup](../aqt-egress/src/aqt_egress/run.py).
 
-**The shared step runner.** `aqt setup` and `aqt project init` are both `apply_steps(ctx, checks, …)`. It runs every test, lists the steps to do (a check whose step another step already covers, `part_of`, is listed once), then goes through the checks in order: it runs each test again just before its step, because an earlier step may have done it; prints `yours to do: <fix>` for a gap the step cannot fix (`can_apply = False`); asks `[Y/n]` unless `--yes`; runs the step; and reports `done`, `skipped: …` (`StepSkipped`) or `FAILED: …` (any other exception), then continues. It ends with a fresh status of the same list, and that status gives the exit code. **Without a terminal** (stdin is not a TTY) and without `--yes`, every step that is not personal is skipped with `skipped (no terminal; --yes applies it)`, so an agent's shell changes nothing by accident. The one personal step (enrolling a signer in `aqt setup`) is not asked for and decides itself: without a terminal it is skipped unless `--id`, `--name` and `--role` are given, and it always leaves the passphrase to aqt-signoff's own prompt.
+The standalone command creates a private CA and supplies a combined CA
+bundle to the child for TLS interception. It verifies upstream
+certificates. It can pass through configured hosts and learn to pass
+through a destination after an explicit certificate rejection.
+A pass-through record can show the destination, timing and byte counts.
+For intercepted HTTP the record can show the method, masked path,
+status, body hashes and masked excerpts. A record for a recognized
+model destination uses request structure and suppresses text excerpts
+and process arguments. In full mode the private body store can still
+contain those conversations. `prune` applies retention to stored
+objects and temporary bodies. Credential header values appear only as
+keyed fingerprints. Masking is based on patterns.
+[Proxy TLS and HTTP records](../aqt-egress/src/aqt_egress/proxy.py),
+[model metadata](../aqt-egress/src/aqt_egress/llm.py),
+[masking](../aqt-egress/src/aqt_egress/mask.py),
+[body store](../aqt-egress/src/aqt_egress/store.py).
 
-**`aqt project init` / `aqt project status`** (`project.py`). `resolve_root` turns `DIR` into its git top level. Only installed tools count (`importlib.util.find_spec`).
+The records are `egress.session`, `egress.request`,
+`egress.lookup` and `egress.pruned`. `opened` records mark
+upstream connections before request data is sent. `observed` records
+link completed observations to the opening. The recorder writes
+through its own queue and spool outside the box. The ending record
+summarizes exit status and record routes. The report checks whether
+the writer saw records from the expected launcher or a qualifying
+drainer and labels evidence with insufficient provenance.
+[Record writer](../aqt-egress/src/aqt_egress/records.py),
+[report](../aqt-egress/src/aqt_egress/report.py),
+[session shutdown](../aqt-egress/src/aqt_egress/run.py).
 
-- *Hooks.* The wanted hooks are aqt-trail's six events, `aqt_quarantine.cli.CLAUDE_SNIPPET` and `aqt_change.hooks.SNIPPET`. A hook is present when any of `~/.claude/settings.json` (`CLAUDE_CONFIG_DIR`), `.claude/settings.json` and `.claude/settings.local.json` has a group for the same event and matcher (`None`, `""` and `"*"` are equal) with the same command (the first word compared by its base name, so `/path/to/aqt-trail hook claude-code` counts).
-- *Deny rules* (`deny_rules`). `Bash(aqt-<tool> <sub>:*)`, `Bash(aqt <tool> <sub>:*)` and `Bash(aqt-toolkit <tool> <sub>:*)` for each subcommand in `DECISIONS`, `Bash(aqt-ui:*)`, `Bash(aqt ui:*)` and `Bash(aqt-toolkit ui:*)`, `Read` rules for the quarantine state folder (as aqt-quarantine's configuration names it), the trail's `keys/` and aqt-sensei's owner token, and `Edit` rules for the AQT state and configuration folders plus any quarantine or trail state folder outside them. Paths come from the real `XDG_*` values: `~/…` under the home folder, else `//…` (Claude Code reads a single leading `/` as relative to the settings file). A rule present in any of the three settings files counts. The rules are a first fence, not a boundary: Claude Code matches a Bash rule against the command as written, so a full path, `sh -c`, `python -m …` or an option before the subcommand (`aqt-trail --json review sign`) is not stopped; the human check (section 4.3) and the passphrase remain the protection.
-- *Settings files.* A file that is not JSON, or whose `hooks`, an event list, a group's `hooks`, `permissions` or `permissions.deny` has another shape, fails with `can_apply = False`. Otherwise missing groups are appended per event and missing rules to `permissions.deny`; other keys keep their order; output is 2-space JSON.
-- *Instructions.* `with_block` replaces the single `<!-- aqt:begin -->` … `<!-- aqt:end -->` pair or appends one; repeated or unmatched markers fail. It edits the root `CLAUDE.md`, created when missing because Claude Code does not read `AGENTS.md`, and an existing `AGENTS.md` (one of them when both resolve to the same file).
-- *`.aqt/change.toml`.* Written only when missing (`change_settings_text`), with `trail_keys` set to the `key_id` in `trail.json` when this account has a trail, else with both trail lines as comments; refused while `aqt_change.plans.active_plans` names a plan. An existing file is parsed with `parse_project_settings` and only warned about (trail key not named, `require_trail` off).
-- *aqt-ui.* `AQT_UI_CONFIG`, else `ui.toml` in aqt-ui's configuration folder: created, `[changes]` appended, or a one-line `projects = [...]` extended and accepted only if re-parsing gives the old list plus the entry; any other shape prints the line to add.
-- *Git hook.* `aqt_change.hooks.install_git_hook` when `<hooks dir>/commit-msg` does not exist; an existing hook that does not run aqt-change is a warning with the line to add.
-- *Committed.* `git status --porcelain` for `.claude/settings.json`, `CLAUDE.md`, `AGENTS.md` and `.aqt/change.toml`, and for `.claude/settings.local.json` whether the repository's own ignore rules cover it; the fix is one `git add … && git commit` line (with `cd <root>` when run from elsewhere).
+### 5.11 aqt-ui
 
-**Writes** (`write_file`). A new file is created exclusively. An existing one is first copied (`shutil.copy2`) to `$XDG_STATE_HOME/aqt/backups/project-init/<root name>-<8 hex of the root path's SHA-256>/<name>.<UTC time>[.<n>]` (folder 0700; a file outside the repository, such as `ui.toml`, to `project-init/user/`), then replaced through a temporary file and `os.replace` on the symlink's target, keeping its mode. The backups are outside the repository because an untracked file there would make aqt-change receipts stale. Nothing is ever committed.
+The browser command is `aqt-ui` or `aqt ui`
+with `--port`, `--read-only`, `--no-browser` and `--config`
+options. `server.py` serves the static frontend on loopback.
+It exchanges a one-time login link for an in-memory session. API
+requests require the session cookie and a per-session `X-AQT-CSRF`
+header. The server checks Host and checks Origin on writes. It sets
+a strict content security policy. On Linux the decision guard looks
+up the browser peer using `/proc`. It refuses decisions if it cannot
+identify a local peer, including in browser deployments where that
+Linux lookup is unavailable. The page renders evidence as text.
+[Browser CLI](../aqt-ui/src/aqt_ui/cli.py),
+[HTTP server](../aqt-ui/src/aqt_ui/server.py),
+[request guard](../aqt-ui/src/aqt_ui/guard.py),
+[frontend](../aqt-ui/src/aqt_ui/static/app.js).
 
-### 5.10 aqt-egress (the outbound checkpoint, optional)
+The shared `Core.handle` routes `GET` and `POST` to Python views.
+It adds machine-readable problem responses and checks the caller for
+mutations. Decision routes call the same package functions as the
+CLI, passing the shown hash, basis or revision where applicable.
+The UI indexes the trail for listing and runs a separate verification
+check for the integrity status. The static app is organized around
+Overview, Sessions, Log and More. It has case and change detail routes,
+plus legacy routes for older bookmarks.
+[Core routing](../aqt-ui/src/aqt_ui/core.py),
+[trail index and verification](../aqt-ui/src/aqt_ui/views/trail.py),
+[page routes](../aqt-ui/src/aqt_ui/server.py).
 
-**Purpose.** Run a command, usually an agent, in a box whose only way out is a proxy in the launcher process, and record every outbound request with the box process that sent it. This stage (stage 6) observes and records; nothing is blocked. Python 3.12 or later; `mitmproxy` 12.x (pinned below 13, because aqt-egress serves sockets through mitmproxy's internal server classes); the external programs `bwrap`, `nft` and `ip` are taken only from `/usr/bin`, `/usr/sbin`, `/bin` or `/sbin`, and only when the file, its target and its folder belong to root and nobody else can write them (`netns.system_tool`), never from `PATH`. `aqt-egress/docs/box.md` records what was verified on which system.
+| View | Representative API under `/api` | Python ownership |
+| --- | --- | --- |
+| Overview | `GET /overview` | [overview.py](../aqt-ui/src/aqt_ui/views/overview.py) builds the Needs you queue and its lanes from the case views. |
+| Sessions | `GET /sessions`, `GET /sessions/<id>/events`, `GET /sessions/<id>/check`, `POST /sessions`, session stop and seen | [activity.py](../aqt-ui/src/aqt_ui/activity.py) lists journals and outside hook sessions, dispatches launchers and checks journal hashes. |
+| Log and export | `GET /trail/status`, `GET /trail/records`, `GET /trail/export`, `POST /trail/verify`, review and anchor routes | [trail.py](../aqt-ui/src/aqt_ui/views/trail.py) pages records, handles review and verification, and exports the log. |
+| Held pages | `GET /quarantine`, case detail, release, threat and trust routes | [quarantine.py](../aqt-ui/src/aqt_ui/views/quarantine.py) joins the case and evidence and handles the decision with Quarantine. |
+| Approvals, change and signatures | `GET /changes`, `GET /change/<project-index>/<plan>`, plan or action decisions, `GET /signatures/verify` | [changes.py](../aqt-ui/src/aqt_ui/views/changes.py) reads plans, gates and actions. [signatures.py](../aqt-ui/src/aqt_ui/views/signatures.py) provides signer and signature views. |
+| Quality process | `GET /capa`, `GET /qualifications`, CAPA and qualification decisions | [capa.py](../aqt-ui/src/aqt_ui/views/capa.py) and [qualifications.py](../aqt-ui/src/aqt_ui/views/qualifications.py) call the workflow packages. |
+| Welcome, Projects and Settings under More | `GET /setup`, `GET /projects/preview`, `POST /projects/connect`, `/settings/*` | [setup.py](../aqt-ui/src/aqt_ui/views/setup.py) reuses the CLI checks. [settings.py](../aqt-ui/src/aqt_ui/views/settings.py) handles recorded settings and passphrase checks. |
 
-**Modules.** `run.py` (one session from start to end), `box.py` (bwrap command line, mounts, environment), `netns.py` (the helper that sets up the box's network), `proxy.py` (listeners and the mitmproxy add-on `Egress`), `attribution.py` (the box process behind a socket), `resolver.py` (the box resolver), `llm.py` (LLM destinations and request structure), `mask.py` (masking and fingerprints), `store.py` (body store), `records.py` (record writer and private spool), `report.py`, `settings.py`, `cli.py`.
+To release a held page, the person opens the case, reads its paged
+text and submits the content hash, signer, reason and passphrase.
+The server tracks which pages this session was shown. It checks full
+coverage and the original's current hash before releasing it. A threat
+decision can be based on the highlighted passages and keeps the
+original withheld. The app records the decision through Quarantine.
+Relaying a released original to Claude Code is a separate adapter
+step. Held pages come from the Quarantine filter or CLI. Egress
+writes its own traffic records. [Case rendering and release](../aqt-ui/src/aqt_ui/views/quarantine.py),
+[Claude delivery](../aqt-quarantine/src/aqt_quarantine/adapters/claude_code.py),
+[Egress recorder](../aqt-egress/src/aqt_egress/proxy.py).
 
-**Start-up sequence** (`run.run`):
+The Quality process starts off. Enabling it exposes CAPA, qualifications
+and periodic trail reviews. Individual change checks are selected per
+connected project. Some operations remain CLI or configuration work,
+including adding another signer, editing policies, launching Sensei,
+scripting Egress and preparing or locking a qualification protocol.
+[Feature defaults](../aqt-ui/src/aqt_ui/config.py),
+[quality route gating](../aqt-ui/src/aqt_ui/core.py),
+[Companion scope](../aqt-cli/CHANGELOG.md#040--2026-12-04).
 
-1. A session ID `egs_…`; the state folder `$XDG_STATE_HOME/aqt/egress` (0700); the private CA, created once (`ca/`, mitmproxy's own files, 0600); the fingerprint key; the files the box will see, in `sessions/<id>/public/` (`ca.pem`, `bundle.pem` = the system bundle plus the CA, `resolv.conf` naming `127.0.0.1`); the proxy's log `sessions/<id>/proxy.log`, never the boxed command's terminal.
-2. `box.BoxProcess` starts `bwrap --die-with-parent --unshare-user --unshare-net --unshare-pid --unshare-ipc --disable-userns --bind / / --dev /dev --proc /proc --tmpfs /run …` with `--info-fd` and `--block-fd`, plus `--new-session` when `dev.tty.legacy_tiocsti` is not 0. bwrap writes the box's first process (`child-pid`) to the info pipe and waits on the block pipe before it starts the command.
-3. `netns.open_listeners` opens `/proc/<child-pid>/ns/net` and asks the kernel for the user namespace that owns it (`ioctl(NS_GET_USERNS)`): with `--disable-userns` the box's processes sit in a nested user namespace, and only the outer one can enter the network namespace. It starts the helper `python -I -m aqt_egress.netns` with only `PATH` and `LANG` in its environment and the two namespace descriptors and one end of a socket pair as its only extra file descriptors. The helper looks up `nft` and `ip` first (inside, root's files belong to nobody), joins the user namespace and then the network namespace (`setns` into a user namespace needs a single-threaded process, hence a separate one), waits until `lo` is up, loads the nftables table below, adds `192.0.2.1/32` on `lo` and default routes over `lo` (IPv4 with that source address, and IPv6), creates the listening sockets, sends them to the launcher (`SCM_RIGHTS`) with a JSON summary that includes the table as `nft list table` reports it, and exits. No aqt-egress process stays inside the box. Without `nft` or `ip`, or when the table cannot be loaded, no routes are added either (`redirect: false` in the session record, with the error).
-4. The launcher creates the record writer, drains its private spool and appends `egress.session started` synchronously, with the box facts: bwrap version, paths and SHA-256 of `bwrap`, `nft` and `ip`, kernel, hidden and read-only folders, the network summary and the box's first pid. Any failure up to here kills the box: first its first process by pid (it outlives the outer bwrap while it waits on the block pipe, and the end of that pipe would start the command), then bwrap, and only then is the pipe closed.
-5. `_serve` runs mitmproxy's `Master` without listeners of its own (`server = false`) and serves the box's sockets with `asyncio.start_server(handler, sock=…)` and mitmproxy's `regular` and `transparent` connection handlers; the resolver's UDP sockets get datagram endpoints. SIGINT is ignored (it is for the boxed command); SIGTERM and SIGHUP terminate the box. A timer every 10 seconds turns lookups unclaimed for 30 seconds into records and refreshes the host's own addresses. Then `release()` writes to the block pipe, and the command starts.
-6. When the command ends, or the proxy stops first (which terminates the box and is recorded as `proxy_stopped`), connections get two seconds to finish their hooks, the writer is flushed (records still queued after 30 seconds count as failed), `egress.session ended` is appended with the exit code, duration, counts and record routes, the private spool is drained once more, and `last-session.json` (0600) is written for `aqt egress status` and `aqt status`.
+### 5.12 aqt-desktop
 
-The table in the box's network namespace (`netns.RULES`):
+**Shell and sidecar.** Tauri 2 hosts the same frontend in the OS webview.
+`sync-frontend.mjs` copies the static files at build time. The
+main-window capability file and Rust command handlers define the
+IPC surface for API requests, dialogs and shell features. The window
+routes app pages locally and hands supported external URLs to the system
+browser. The app starts the bundled `aqt core --stdio` as a child.
+A development build can use `AQT_CORE` or the command on `PATH`.
+The core serves JSON Lines protocol 1 over stdin and stdout. It sends
+`ready` with the protocol version and session information. Requests
+carry `id`, `method`, `path` and an optional `body`. Replies carry
+the same ID, HTTP-style status and content type, with JSON, text or
+base64 content. Threaded replies can arrive out of order. The core
+publishes `queue` and `sessions` events separately. Queue polling uses the view state and is separate
+from trail verification. [Frontend synchronization](../aqt-desktop/scripts/sync-frontend.mjs),
+[main window](../aqt-desktop/src-tauri/src/main.rs),
+[capabilities](../aqt-desktop/src-tauri/capabilities/main.json),
+[sidecar transport](../aqt-desktop/src-tauri/src/core.rs),
+[stdio protocol](../aqt-ui/src/aqt_ui/core.py).
 
-```text
-table inet aqt_egress {
-    chain nat_out {
-        type nat hook output priority -100; policy accept;
-        fib daddr type local return
-        meta l4proto tcp redirect to :15001
-        udp dport 53 redirect to :53
-    }
-    chain filter_out {
-        type filter hook output priority 0; policy accept;
-        fib daddr type local accept
-        drop
-    }
-}
+The tray or menu bar reflects the queue and recorder state. The app has
+notifications, Slim and Wide window preferences, launch at login and
+`aqt://case/<id>` or `aqt://change/<project-index>/<plan>` navigation.
+Where a tray is available, closing hides the window by default.
+Otherwise it minimizes. Deep links navigate to a view. A decision
+still goes through the core. `machines.rs` can start the core on
+a selected machine over OpenSSH using the user's SSH configuration.
+The local `--mode-check` verdict can force the remote core read-only.
+An unanswered mutation is surfaced as an unknown outcome for the
+person to investigate. [Tray](../aqt-desktop/src-tauri/src/tray.rs),
+[desktop behavior](../aqt-desktop/src-tauri/src/desktop.rs),
+[window state](../aqt-desktop/src-tauri/src/window.rs),
+[remote cores](../aqt-desktop/src-tauri/src/machines.rs),
+[request handling](../aqt-desktop/src-tauri/src/core.rs).
+
+**Frozen runtime and background writer.** PyInstaller makes a single
+directory runtime with Python 3.12, an `aqt` executable, package
+metadata and resources for all eleven packages. On Windows there are
+also `aqt-toolkit.exe` and a console-less `aqtw.exe`. The app's
+start-at-login option applies to the shell. The trail writer has a
+separate lifecycle. `aqt setup` can install a user systemd unit,
+a macOS LaunchAgent, or a Windows logon task. The UI reuses a
+reachable writer. If no service manager is usable, its recorder can
+host a writer with `serve --parent-stdin`, monitor the child and
+close it with the core. The lock prevents two writers for the same
+trail. [Frozen runtime spec](../aqt-desktop/core/aqt.spec),
+[service setup](../aqt-cli/src/aqt_cli/checks.py),
+[UI recorder supervisor](../aqt-ui/src/aqt_ui/recorder.py).
+
+**Updates.** A build with an updater public key enables Tauri's update
+plugin. The app reads `latest.json` for the latest GitHub release
+about a minute after startup and then daily. A newer version appears
+in Settings. After the person agrees, the shell downloads the asset
+for the matching platform and installer type. The updater verifies its
+minisign signature against the compiled-in public key and checks that
+the signature names the advertised version. The bytes and release
+entry wait in the app cache. The next launch verifies and installs
+them before starting the core. A failed install consumes that attempt
+and surfaces the error. The updater signature is separate from
+platform installer signatures and from AQT evidence signatures.
+[Updater code](../aqt-desktop/src-tauri/src/updates.rs),
+[Tauri configuration](../aqt-desktop/src-tauri/tauri.conf.json),
+[asset signing](../scripts/desktop_release.py).
+
+## 6. Project connection, harnesses and observed sessions
+
+### 6.1 Project setup and Connect
+
+`aqt project status [<directory>] [--json]` reports the project
+checks. `aqt project init [<directory>] [--yes] [--local]
+[--change-checks]` applies available steps interactively or with
+`--yes`. The current directory is the default. Git projects resolve
+to the worktree root. Other folders can still register for observation.
+The UI folder picker or path field sends a preview request, shows
+the missing items and proposed edits, and applies the selected items.
+The CLI and UI share `PROJECT_CHECKS`. Git initialization from the UI
+is a separate action. [CLI project commands](../aqt-cli/src/aqt_cli/cli.py),
+[project checks and writes](../aqt-cli/src/aqt_cli/project.py),
+[Connect preview and apply](../aqt-ui/src/aqt_ui/views/setup.py).
+
+UI Connect checks the chosen folder and its Git root before writes.
+The rule refuses a protected folder, any of its descendants and any
+ancestor that would include it. It checks paths and resolved symlinks
+and folds case on macOS and Windows. Protected locations include the
+home directory as a whole, the usual agent profiles (`~/.claude`,
+`~/.codex`, `~/.pi` and their symlink targets), credential and
+system folders, AQT config and state, and selected custom paths such
+as the trail state, writer socket and evidence sink. The refusal
+names the overlapped location. Observed starts and extra folder grants
+also run overlap checks. In this revision, CLI `aqt project init`
+resolves the directory and runs `PROJECT_CHECKS` without the UI's
+`safe_grant` check. A folder already on the connected list can still
+be listed even when an observed start would refuse it.
+[Overlap rules](../aqt-ui/src/aqt_ui/activity_grants.py),
+[Connect path handling](../aqt-ui/src/aqt_ui/views/setup.py),
+[observed start](../aqt-ui/src/aqt_ui/activity.py),
+[CLI project path](../aqt-cli/src/aqt_cli/cli.py).
+
+A connection can make these changes.
+
+| Integration | Files and behavior |
+| --- | --- |
+| Claude Code | Adds missing hook entries and optional deny rules in `.claude/settings.json`. CLI `--local` targets `.claude/settings.local.json`. Existing user and project settings count during checks. |
+| Codex | Adds AQT's three hooks to `.codex/hooks.json`. Writes a per-project install marker in AQT state for the reporting check. |
+| pi | Registers the folder with the global pi extension if pi is installed and the step is selected or applied by the CLI. |
+| Instructions | Adds or replaces the delimited AQT block in `CLAUDE.md` and an existing `AGENTS.md`. A linked copy is edited only once. |
+| Change checks | Adds applicable Claude Code completion hooks and missing `.aqt/change.toml`. Existing change settings require manual edits. |
+| Git commit hook | Can install the optional `commit-msg` hook even if change checks are off. An existing custom hook is kept and identified in project status. |
+| Listing | Adds the root to `[changes].projects` in `ui.toml`. A per-folder value in `[changes.change_checks]` records the change-check preference. |
+
+Newly connected folders default to change checks off. An older listing
+without a per-folder setting is interpreted as on. Setup checks the
+shape of existing settings, backs up files it replaces outside the
+project and checks state again after applying steps. The hooks use
+the available `aqt` or `aqt-toolkit` command, or the bundled
+AppImage launcher if installed. Setup leaves Git staging and
+committing to the caller. [Project check and step functions](../aqt-cli/src/aqt_cli/project.py),
+[change-check defaults](../aqt-ui/src/aqt_ui/config.py),
+[executable detection](../aqt-cli/src/aqt_cli/checks.py).
+
+**Remove AQT from this folder** and `aqt project remove` use the
+same removal code. They require a reason and a passphrase. Removal
+edits AQT's hook, rule and instruction entries, unregisters the pi
+folder and removes the UI listing. The last registered pi folder
+also removes AQT's copy of the extension. The unlisting-only
+`/api/projects/disconnect` route just edits the list. Turning change
+checks off is a recorded action with a reason and passphrase. It
+removes the change instructions and Claude completion hooks. These
+operations retain the previously written evidence.
+[Removal and change toggles](../aqt-ui/src/aqt_ui/views/setup.py),
+[uninstall edits](../aqt-cli/src/aqt_cli/project.py),
+[disconnect route](../aqt-ui/src/aqt_ui/core.py).
+
+### 6.2 What counts as an observed session
+
+AQT maintains two sources of session information. Hooks supply the
+harness's own report of tool calls. Activity supplies observations
+from the OS launcher, such as a program or connection. The app can
+show both for an observed session. A session started independently
+usually appears only if a harness hook reports it. An explicit
+unobserved launch has an AQT session header and may display hook
+reports, with OS coverage off. Importing a transcript is another
+source of evidence based on the transcript's own contents.
+[Session indexing and views](../aqt-ui/src/aqt_ui/activity.py),
+[hook normalization](../aqt-trail/src/aqt_trail/importers.py).
+
+```mermaid
+flowchart TD
+    P["Connect a project"] --> D["Start observed in Sessions"]
+    P --> T["Start harness in a terminal"]
+    D --> G["Check project and launch platform recorder"]
+    G --> J["Write session journal"]
+    G --> H["Accept reports through the hook relay"]
+    H --> J
+    H --> R["Append normalized tool reports"]
+    T --> U["Installed hooks or registered pi extension"]
+    U --> R
+    J --> E["Write final journal hash to evidence"]
+    J --> S["Sessions shows coverage and events"]
+    R --> S
+    E --> S
 ```
 
-| Listener | Address in the box | Served as |
-|---|---|---|
-| `proxy` | `127.0.0.1:3128` TCP | mitmproxy's regular mode: the HTTP proxy that the proxy variables name, including `CONNECT` |
-| `redirect` | port 15001 TCP, all addresses | Transparent mode; the original destination comes from the kernel (`SO_ORIGINAL_DST`) |
-| `direct80`, `direct443` | ports 80 and 443 TCP, all addresses | Transparent mode with the destination taken from the TLS server name or the Host header (none: the connection fails); server connections open lazily here, eagerly everywhere else so that server-first protocols work |
-| `dns`, `dns6` | `127.0.0.1:53` and `::1:53` UDP | The box resolver: A → `127.0.0.1`, AAAA → `::1`, other types empty, TTL 1 s. Bound to the addresses, not a wildcard, so answers to redirected queries leave from the redirect target and the kernel turns their source back into the server the client asked |
-| `local4:PORT`, `local6:PORT` | `127.0.0.1:PORT`, `::1:PORT` TCP | Forwarded to the configured local endpoint on the host |
+`POST /api/sessions` takes the connected project, harness and
+optional `observe` flag. The platform launcher creates
+`session.json` and an append-only `events.jsonl`. Event rows
+have a sequence. Update rows add fields to an existing event.
+The launcher records start and finish hashes as `activity.session`
+evidence and clears temporary runtime data at the end. On a recovered
+interruption it closes the journal and marks observation lost.
+The session log check compares the actual journal bytes with the
+hash in the end record found by the UI. A missing end record can
+mean it is still in the spool. This check is separate from verifying
+the trail that carried the hash.
+[Session journal and check](../aqt-ui/src/aqt_ui/activity.py),
+[API](../aqt-ui/src/aqt_ui/core.py).
 
-**Mounts and environment** (`box.bwrap_argv`, `box.box_environment`). `/` is bound read-write, with a fresh `/proc`, a minimal `/dev` and an empty `/run`. Read-only binds: `$XDG_RUNTIME_DIR/aqt` (the trail writer's socket), the real path of `/etc/resolv.conf`, the system CA bundle (replaced by the combined one), `/run/aqt-egress` (the public files), `/sys/fs/cgroup`, the AQT configuration and state folders, and the installation (`sys.prefix`, `sys.base_prefix` and the folders of `aqt_egress`, `aqt_evidence` and `mitmproxy`). The shared spool folder is bound writable again. Empty tmpfs over the egress state, the quarantine state (as aqt-quarantine's configuration names it), `/tmp/.X11-unix` and `/tmp/tmux-<uid>`. `--private-tmp` adds `--tmpfs /tmp` and binds the project, the home folder and the AQT folders back where they live under `/tmp`. The environment gets the proxy variables (`http://127.0.0.1:3128`), `NO_PROXY` for the box's loopback, the CA variables, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY=1`, `AQT_EGRESS_SESSION` and `AQT_AGENT_SESSION` (both the session ID); `AQT_EGRESS_TEST*` is removed.
+The relay normalizes a bounded hook request and ties it to a session.
+Linux uses a listener in the box's namespace, macOS a scoped Unix
+socket and Windows a named pipe checked against Job Object membership.
+The host relay accepts selected adapters and appends their evidence.
+On Linux and macOS the relay gives boxed tools an indirect route
+to the writer. Activity associates some reported commands with
+shell starts and their children, and some writes with observed file
+differences. It uses call IDs, paths, command text and timestamps
+where available. Unmatched reports remain visible.
+[Relay](../aqt-ui/src/aqt_ui/activity_hooks.py),
+[matching](../aqt-ui/src/aqt_ui/activity_reports.py),
+[Windows hook receiver](../aqt-ui/src/aqt_ui/activity_windows.py).
 
-**The proxy** (`proxy.Egress`, a mitmproxy add-on). mitmproxy verifies upstream certificates (`ssl_insecure = false`) and runs without HTTP/3.
+### 6.3 Claude Code
 
-- *Attribution* (`client_connected`, `attribution.Box`). The connection is looked up in the box's `/proc/<first pid>/net/tcp` and `tcp6` by both of its ends (the client's address and the address it connected to), so another socket with the same local address cannot stand in for it. The box process that holds `socket:[inode]` is the sender, and the chain goes up its parents to the box's first process. `chain_status` is `complete`, `partial` (a process exited during the walk, or a parent started after its child), `shared` (several box processes hold the socket; `holders` lists them and the chain is the most recently started one's) or `unavailable` (no holder any more). Each entry has the host pid, the pid in the box, `comm`, `exe`, the first twelve arguments (masked; free text longer than 40 characters with spaces only as `[text N chars sha256:…]`) and the start time. Pids, start times and `exe` come from the kernel; `comm` and the arguments are what the process says about itself. Lookups are attributed the same way through the UDP tables.
-- *Before connecting* (`server_connect`). The proxy resolves the name itself; if any answer is the host's loopback or an address of one of its interfaces (`ip -j addr`, refreshed every 10 seconds), the connection is refused with `host-loopback` or `host-local`, unless it is a configured local endpoint, and the refusal is recorded as an `observed` record with `decision: refused` and `reason_code`. The destination address is left unchanged, because mitmproxy reuses server connections by address.
-- *After connecting, before sending* (`server_connected`). The connected peer is checked again (DNS rebinding); if it is the host, both sides are closed and nothing is sent. Otherwise the `opened` record is appended (awaited, in an executor thread) before mitmproxy sends anything upstream, so a proxy that dies mid-exchange still leaves the destination.
-- *Per exchange.* One `observed` record per HTTP request, WebSocket or other TCP connection, linked to its `opened` (`rel: opened`) and to the session's `started` record (`rel: session`). `destination` is where the proxy connected (`host`, `port`, `ip`, `sni`, `via` = `proxy`, `redirect`, `direct80`, `direct443` or `local`); `host_header` is added only when the client claimed another host. Bodies stream through a `Tap`: SHA-256, byte count, the first 64 KiB kept for the excerpt and the LLM structure, and in full mode a 0600 temporary file in `bodies/tmp/` that moves into the store when the exchange is complete, so nothing is held back from the agent. Excerpts are decoded (a gzip or deflate prefix is enough), masked before they are cut, and `excerpt_chars` long.
-- *TLS pass-through.* A server name listed in `passthrough`, or a (server name, destination) pair learned from the client's explicit TLS alert (`unknown ca`, `bad certificate`, `certificate unknown`) for the rest of the session, is passed through unread: `tls: {mode: passthrough, reason: configured | client-rejected-certificate}`, with the bytes counted on the box side of the connection; the failed attempt's record has `passthrough_learned`.
-- *LLM destinations* (`llm.py`): the built-in provider hosts and their subdomains, `llm_hosts` and the local endpoints. Their records have an `llm` field (`provider`, `model`, message count and roles, system prompt present, tool names, stream flag) instead of excerpts, and their process entries carry no arguments.
-- *Failing hooks* are guarded: each is counted (`hook_errors` in the `ended` record) and, where it was to write the record, leaves a minimal one with an `error`.
+`aqt trail hook claude-code` reads one JSON event from stdin.
+The project installer registers `SessionStart`, `UserPromptSubmit`,
+`PreToolUse`, `PostToolUse`, `Stop` and `SessionEnd`. The
+Trail hook records normalized events and returns success to keep the
+agent running on recording errors. Separate Quarantine hooks filter
+web and matching MCP tool output and handle subsequent delivery.
+Change hooks check task completion and stop events when enabled. The
+Claude permission deny rules cover selected decision commands and
+protected reads and edits. The harness applies those rules.
+[Installed hooks](../aqt-cli/src/aqt_cli/project.py),
+[Trail hook handling](../aqt-trail/src/aqt_trail/cli.py),
+[Quarantine hook entry point](../aqt-quarantine/src/aqt_quarantine/cli.py),
+[Change hook](../aqt-change/src/aqt_change/hooks.py).
 
-**Records and the private spool** (`records.py`). Records are built on the proxy's event loop and appended by one background thread through `EgressSink`: the route `open_sink()` chooses (3.1), but with `SocketSink(spool=False)`. While the writer does not answer, records go to aqt-egress's own spool `$XDG_STATE_HOME/aqt/egress/spool.jsonl` (opened with `O_NOFOLLOW`, locked, 0600, hidden in the box), never to the shared spool, which the box can write for its hooks. `drain_spool` sends them through the writer's `drain` op (3.5), at the start and end of every session and with `aqt egress drain`. The actor is `service:aqt-egress`; the writer observes the `aqt egress run` process as the sender, and the box process is in `data.process`. The `ended` record counts the routes (`trail`, `spooled`, `file`) and `failed`.
+AQT can launch Claude Code on all three platforms. Linux and macOS
+use the outer box and the launcher configures Claude Code to use
+that box. On Linux the launcher mounts the Claude profile and
+provides a session-local project trust config without the user
+MCP servers. In a macOS observed session the Keychain is outside
+Seatbelt's allowed resources. The app shows sign-in steps when
+there is no saved box token and offers a start without it.
+[Linux launcher](../aqt-ui/src/aqt_ui/activity_box.py),
+[macOS launcher](../aqt-ui/src/aqt_ui/activity_macos.py),
+[start UI](../aqt-ui/src/aqt_ui/static/app.js).
 
-**Masking and the body store** (`mask.py`, `store.py`). Credential headers (`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key` and other API-key and token headers) are recorded as name, scheme and `hmac-sha256:` plus 16 hex digits, keyed with the per-installation `fingerprint.key` (32 random bytes). The masking rules replace private key blocks, bearer, basic and digest credentials, JWTs, `sk-`/`rk-`/`pk-` keys, GitHub, GitLab and Slack tokens, AWS key IDs, Google API keys, Hugging Face tokens, and the values of `password`, `token`, `secret`, `api_key` and similar pairs with `[masked]`. In full mode, objects are `bodies/<2 hex>/<64 hex>.gz`: gzip of the stored bytes, named by their SHA-256; text bodies are decoded (Content-Encoding) and masked first, binary bodies stored as they passed, and the masked headers of an exchange are one JSON object. `read` checks the hash. Storing an existing object renews its time, and `prune` deletes objects not used within the retention period, plus temporary files older than a day that a crash left behind.
+The person runs `claude setup-token` in a normal terminal outside
+the box, then pastes the result into AQT. Settings → Observation can
+show the save date, replace the token or remove it. AQT stores it
+in its own login Keychain item. The launcher reads it on the host
+just before a boxed Claude Code start and supplies it to that launch
+as `CLAUDE_CODE_OAUTH_TOKEN` in memory. The Keychain save passes
+the secret to the system tool on stdin. The UI status reads metadata. The core scrubs the submitted value
+from responses and errors. Session journals and new evidence records
+mask Claude Code OAuth tokens as `[hidden]`. This flow
+is specific to launching boxed Claude Code on macOS.
+[Keychain adapter](../aqt-ui/src/aqt_ui/claude_login.py),
+[launcher handoff](../aqt-ui/src/aqt_ui/activity_macos.py),
+[API handling](../aqt-ui/src/aqt_ui/core.py),
+[journal and record redaction](../aqt-ui/src/aqt_ui/activity.py),
+[evidence redaction](../aqt-spec/src/aqt_evidence/record.py).
 
-**Report** (`report.py`). `aqt egress report` reads `egress.session`, `egress.request` and `egress.lookup` records with `iter_evidence`. A record counts only when the trail writer observed it coming from the session's launcher (the sender of the first `started` record, itself outside any box), or when it carries no observed sender and was drained by a launcher or by a process outside any box. A sender counts as outside a box only when its observed chain is complete and contains no `bwrap` (the trail keeps at most 16 ancestors). Everything else (records sent or drained from inside the box, second `started` records, spooled records without a known drainer) is listed as unverified and left out; sessions without a trail writer are shown as not checked. Destinations are grouped by where the proxy connected; `NEW` means the destination's first record in the evidence read belongs to this session; `claimed_other` counts records with a `host_header`; an `opened` record without a linked `observed` one counts as unfinished.
+### 6.4 Codex
 
-**Record types** (registry and spec §11):
+**Started from an ordinary terminal.** Connect or CLI init adds
+`SessionStart`, `PreToolUse` and `PostToolUse` to
+`.codex/hooks.json` on all three platforms. Codex uses its normal
+login. A person trusts the new project hooks in Codex with
+`/hooks`. `aqt trail hook codex` converts shell, patch, MCP and
+other local tool reports into `trail.import` records. A protected
+path refusal produces a `tool.refused` record and Codex denial
+output. If a report cannot be recorded the command returns an error
+without denial output. [Hook installer](../aqt-cli/src/aqt_cli/project.py),
+[event mapping](../aqt-trail/src/aqt_trail/importers.py),
+[Codex refusal](../aqt-trail/src/aqt_trail/hooks.py),
+[Codex quick start](../README.md#what-aqt-observes-on-each-platform).
 
-| Type | Actions | Subject | Notes |
-|---|---|---|---|
-| `egress.session` | `started`, `ended` | `egress.session` / session ID | Mode `observe`, policy version `none`; test options if `AQT_EGRESS_TEST` was set |
-| `egress.request` | `opened`, `observed` | `egress.destination` / `host:port` | Required `data`: `session`, `destination` (`{host, port}`), `mode`, `decision` |
-| `egress.lookup` | `observed` | `egress.name` / the name | Name (every byte kept, in DNS presentation form), query types, count, first and last time, process |
-| `egress.pruned` | `pruned` | `egress.store` / `bodies` | Removed objects and bytes, kept objects, retention, cutoff |
-| `egress.refused` | `refused` | — | Registered for the `<tool>.refused` convention (2.9); stage 6 writes none |
+The Projects view compares the install marker with Codex hook evidence.
+It shows when it is waiting for the first reported self-started
+session. It reads first-line metadata of later rollouts under
+`~/.codex/sessions` to flag a local session with no hook report.
+This scan covers that standard history location. The install marker
+lets the check distinguish sessions before and after the integration.
+[Reporting check](../aqt-ui/src/aqt_ui/views/codex_reporting.py),
+[project status](../aqt-ui/src/aqt_ui/views/setup.py).
 
-**Files.** Section 7. **Tests.** `tests/test_box.py` runs real boxes against local test servers (no internet; `AQT_EGRESS_TEST` maps names to them) and skips itself where bubblewrap or user namespaces are missing; records go through a real aqt-trail writer, and the trail must verify.
+**Started observed.** Linux and macOS launch Codex with
+`--no-daemon` and session-specific CLI hook overrides. The box is
+the OS boundary for the nested agent. The launcher also denies access
+to the usual Codex daemon socket location. Linux uses the usual
+profile and sign-in files. macOS selects file-backed credentials
+and the usual sessions under `~/.codex`. Where necessary, the
+start screen asks the person to run `codex -c
+cli_auth_credentials_store=file login` in a normal terminal.
+Codex can update its main `config.toml` when it trusts a folder.
+Activity highlights changes to that file. Alternate profiles,
+hooks, rules, skills, plugins and instructions in the main profile
+are read-only in the macOS Activity box. The app excludes Codex
+from its Windows launcher choices. Project hooks still record
+self-started Windows sessions. [Linux Codex arguments](../aqt-ui/src/aqt_ui/activity_box.py),
+[macOS Codex launch](../aqt-ui/src/aqt_ui/activity_macos.py),
+[Seatbelt Codex rules](../aqt-egress/src/aqt_egress/box.py),
+[file classification](../aqt-ui/src/aqt_ui/activity_events.py),
+[session dispatch](../aqt-ui/src/aqt_ui/activity.py).
 
-### 5.11 aqt-desktop (the desktop app)
+### 6.5 pi
 
-**Purpose.** The toolkit as one program for people who decide: the aqt-ui pages in a window, the AQT core and the `aqt` command inside, installers for Linux, macOS and Windows. The [aqt-desktop README](../aqt-desktop/README.md) has the details; this section gives the structure.
+The source of the pi extension is
+[`aqt-trail/src/aqt_trail/aqt-pi.js`](../aqt-trail/src/aqt_trail/aqt-pi.js).
+There are two loading paths.
 
-- **Shell.** [Tauri 2](https://tauri.app): a thin layer of Rust around the system's webview (WebKitGTK, WKWebView, WebView2). The page is aqt-ui's `static/` folder, copied at build time without a fork (`scripts/sync-frontend.mjs`, which refuses inline code). A strict Content-Security-Policy allows no inline code and no remote content; the window cannot navigate to another origin, and http(s) links open in the system browser.
-- **Core.** The window starts `aqt core --stdio` as its child process: aqt-ui's API (`aqt_ui.core.Core`, the same routes as the web server) as JSON lines on stdin and stdout. No web server, no port. The core runs the decision guard of section 4.3 itself: started from an agent session, it comes up read-only.
-- **Commands of the page.** The page may call only the commands its capability file names (`src-tauri/capabilities/main.json`): `core_session` and `core_request` (the core), `save_file`, `pick_folder`, `desktop_settings`, `show_notifications`, `machines` and `updates`. No plugin command is exposed to the page.
-- **Runtime.** Python 3.12 with all eleven packages, frozen per system and architecture with PyInstaller (one folder) in `core/build.sh`, and shipped inside the bundle. It is also the full `aqt` command: `/usr/bin/aqt` from the .deb, the AppImage called as `aqt`, `Contents/Resources/runtime/aqt/aqt` in the macOS app, and the installed folder on the user's `PATH` on Windows.
-- **In the operating system.** A tray or menu-bar icon with the count of open cases; one notification per new case (the core sends a `queue` event when the *Needs you* queue changes); `aqt://case/<id>` and `aqt://change/<project>/<plan>` links, which only open a view; one instance; start at login.
-- **Another machine.** `machines.rs` starts the core as `ssh <destination> aqt core --stdio` with the user's OpenSSH (`BatchMode=yes`, no forwarding). The protocol is the same, and the remote core's guard decides whether decisions are possible. A request that was sent and got no answer is never sent again.
-- **Updates.** `updates.rs`, with tauri-plugin-updater, and only when `plugins.updater.pubkey` in `tauri.conf.json` holds the owner's public key; without it the plugin is not loaded and nothing is asked. The app reads `latest.json` of the newest GitHub release a minute after start and then daily, and only shows a newer version (a dot at Settings). When the person agrees, it downloads the update and checks its minisign signature against the built-in public key, including the version the signature was made for (`requireSignedVersion`); it keeps the file in its cache folder and installs it at the next start, before the core starts, after checking it again. [RELEASING.md](../RELEASING.md#updates-of-the-desktop-app) has the owner's key steps.
-- **Builds.** `.github/workflows/desktop.yml` builds and smoke-tests the installers on every push (section 9.4); the release workflow calls it (section 9.5). The installers are not signed with an Apple Developer ID or a Windows code-signing certificate yet: the macOS app is ad-hoc signed, as Apple silicon requires.
+- AQT-started pi uses `-e <bundled-extension>`. The launcher sets
+  `AQT_PI_EXPLICIT` so pi can discover the global copy without
+  registering handlers twice. An observed launch sends reports through
+  the platform relay. An explicit unobserved launch sets a command
+  for invoking `aqt trail hook pi` on the host. The launcher can
+  resolve standalone, managed and npm installations. Windows needs
+  Git Bash or a configured shell. Linux and macOS protect selected
+  profile settings and extensions from writes. Section 8.3 covers
+  the project `.pi/settings.json` limit.
+- For a pi session started from a normal terminal, project setup can
+  copy the same source to
+  `<pi-agent-dir>/extensions/aqt/index.js`. The default agent
+  directory is `~/.pi/agent`. `PI_CODING_AGENT_DIR` can override
+  it. Neighboring `projects.json` contains the CLI command and a map
+  from project roots to their AQT UI settings files. The extension
+  resolves the current directory and chooses the deepest matching
+  registered root. The CLI checks that the folder is still listed in
+  that config before recording. With no match the global extension
+  returns without reporting. An explicit `-e` needs the relay or
+  a launcher command to report.
 
----
+[pi launch interface](../aqt-ui/src/aqt_ui/activity_pi.py),
+[global installation](../aqt-cli/src/aqt_cli/project.py),
+[pi agent path](../aqt-trail/src/aqt_trail/hooks.py),
+[registration check in CLI](../aqt-trail/src/aqt_trail/cli.py).
 
-## 6. Cross-tool interfaces
+| pi event | Hook payload | Trail action or result |
+| --- | --- | --- |
+| `session_start` | `SessionStart` | `session.start` |
+| `session_shutdown` | `SessionEnd` | `session.end` |
+| `tool_execution_start` | `PreToolUse` | `tool.call` with the call ID and available parent call ID |
+| `tool_call` | `ToolPolicy` | Policy query for a previously reported `read`, `write`, `edit` or `bash` call |
+| `tool_execution_end` | `PostToolUse` | `tool.result` with outcome information or `tool.refused` when pi blocked it |
+| `user_bash` | `PreToolUse` | `tool.call` marked with user origin and a generated call ID |
 
-### 6.1 Who reads what
+The extension blocks a supported tool when the policy query returns
+a refusal after the attempted call was accepted for reporting. It
+shows “refused and recorded” and marks the outcome so it becomes
+`tool.refused`. The policy checks protected read or write paths for
+file tools and recognizes protected path names in Bash text. The
+extension handles recording failures without blocking the tool on
+that basis. User-origin shell reports describe the person's command.
+The policy check applies to the reported agent tool calls.
+[pi event handlers](../aqt-trail/src/aqt_trail/aqt-pi.js),
+[pi refusal logic](../aqt-trail/src/aqt_trail/hooks.py),
+[shared hook record builder](../aqt-trail/src/aqt_trail/importers.py).
 
-| Reader | Reads | Produced by | Through |
-|---|---|---|---|
-| aqt-trail `verify`, `review sign` | `signers.json`, reviewer key `keys/<slug>.key`; the `signoff.key.enrolled` and `signoff.key.revoked` records in the trail | aqt-signoff (or `aqt-quarantine init`) | Direct file read; keys checked with aqt-signoff's enrolment rules when it is installed |
-| aqt-trail `review run` | Every record in scope (`meaning`, `reason`, `links`, `observed`, `trail.gap`, `signoff.invalidation`, failed or refused outcomes) | All tools | The trail log |
-| aqt-signoff `sign --record`, `verify` | The record to sign or verify (any type); `signoff.*` records | All tools | `iter_evidence` / `--evidence` |
-| aqt-change approval | `signoff.signature` over the content hash of `change.plan.reconciled` | aqt-signoff | `aqt_signoff.is_approved`, else evidence files |
-| aqt-change `review add --qualification REC` | A `validate.qualification` record ID, stored as a link (not checked) | aqt-validate | Argument |
-| aqt-quarantine | `thresholds.json` | aqt-validate | File path (`AQT_QUARANTINE_THRESHOLDS`, `[paths] thresholds`) |
-| aqt-quarantine | `signers.json`, key files | aqt-signoff (or its own `init`) | Direct file read; keys checked through `aqt_signoff.Signoff.trust` when aqt-signoff is installed |
-| aqt-change `gate`, `finish`, hooks | `.aqt/change.toml` (working tree, HEAD, the plan's base commits and every commit since that changed it); the trail log (receipts, reviews and the plan's `begin` records) and, with `trail_keys`, `keys/*.pub` next to it | You (committed); aqt-trail | File read, `git cat-file` and `git rev-list` |
-| aqt-validate | Detector plug-ins (`heuristics`, `onnx`) | aqt-quarantine | Entry points `aqt.detectors` (`[quarantine]` extra) |
-| aqt-validate | Benign traffic in the generic JSONL format | You (for example from `aqt-quarantine cases export`) | File |
-| aqt-validate `check`, test runs | Its own `validate.run` and `validate.qualification` records | aqt-validate | `iter_evidence` / `--evidence` |
-| aqt-capa `scan` | `quarantine.held`, `quarantine.threat.declared`, `change.receipt`, `change.finish`, `change.review`, `*.refused`, `trail.review`, `signoff.action.outcome`; Git reverts | aqt-quarantine, aqt-change, aqt-trail, aqt-signoff, all tools | Evidence files, `git log` |
-| aqt-capa `effectiveness` | Later records' `actor.agent.session`, `trail.gap`, `capa.*`, `signoff.signature` | aqt-trail imports and all tools | Evidence files; `aqt_signoff.is_approved` |
+### 6.6 Platform recorders
 
-The `data` field names that other tools rely on are fixed by spec §11 and the payload schemas:
+| Platform | AQT-started observed harnesses | Processes | File observations | Network |
+| --- | --- | --- | --- | --- |
+| Linux | Claude Code, Codex, pi | `strace` follows program execution, child processes and exits. Coverage can degrade when tracing is lost. | Snapshots of writable roots and traced file opens. Reads are on by default. | Namespaced proxy and redirected TCP when available. Connection metadata and a process hint. |
+| macOS | Claude Code, Codex, pi | Seatbelt member sampling with a process-tree fallback. Short-lived programs can be missed. | Snapshots of granted writable roots. File-read coverage is unavailable. | Seatbelt limits outbound connections to the recorder path, subject to the same-port caveat below. |
+| Windows | Claude Code, pi | Job Object notifications and process metadata. The job total helps detect missed starts. | Snapshots of watched folders and available file metadata. File-read coverage is unavailable. | Proxy and sampled direct TCP connections. Programs retain the user's normal network access. |
 
-| Type | Required `data` fields |
-|---|---|
-| `change.receipt` | `argv`, `exit_code`, `passed`, `plan_basis_hash`, `tree_fingerprint`, `counts` |
-| `change.finish` | `plan_ref`, `receipts`, `waivers`, `gate` |
-| `change.review` | `verdict`, `independence`, `diff_sha256`, `findings` |
-| `trail.review` | `findings` (`[{query, severity, record_ids, disposition}]`), `head` |
-| `signoff.signature` | `signature`, `meaning` |
-| `signoff.action.outcome` | `outcome`, `action_id` |
-| `quarantine.held`, `quarantine.threat.declared` | `case_id`, `band`, `score_ppm`, `source` |
-| `sensei.decision` | `decision`, `message_id`, `pair_id` |
-| `validate.qualification` / `.requalification` | `configuration_hash`, `valid_until` (+ `trigger`) |
-| `capa.action` | `target` (`{path, before_sha256, after_sha256}`), `effectiveness_criterion` |
-| `egress.request` | `session`, `destination` (`{host, port}`: where the proxy connected), `mode` (`observe`), `decision` (`allowed` \| `refused`) |
-| `<tool>.refused` | `attempted_action`, `reason_code`, `agent_markers` |
+[Linux](../aqt-ui/src/aqt_ui/activity_box.py),
+[macOS](../aqt-ui/src/aqt_ui/activity_macos.py),
+[Windows](../aqt-ui/src/aqt_ui/activity_windows.py).
 
-### 6.2 The aqt-signoff API for other tools
+**Linux.** The launch uses nested bubblewrap namespaces. The inner
+box gets a private home and temporary folder, mounted project and
+allowed folders, selected harness state and developer tools, and AQT
+download caches. A linked Git worktree can expose the necessary
+external Git metadata after a grant check. The box starts behind a
+gate until the observer and network listeners are ready. Seccomp
+refuses `io_uring` and the terminal input injection ioctls
+`TIOCSTI` and `TIOCLINUX`. Other restrictions limit socket
+families and namespace access. Known host sockets are masked at
+launch, and late host sockets can reduce reported coverage.
+[Linux mounts and launch](../aqt-ui/src/aqt_ui/activity_box.py),
+[grant and socket rules](../aqt-ui/src/aqt_ui/activity_grants.py),
+[seccomp filter](../aqt-egress/src/aqt_egress/box.py).
 
-```python
-from aqt_signoff import verify_subject, is_approved
+The read tracer counts successful opens as reads and can surface
+attempted opens that were refused. It lists project and allowed-folder
+paths and summarizes other locations. Byte counts and metadata-only
+access are outside the read trace. When the session changes its mount layout,
+affected paths can become ambiguous and the UI marks read coverage
+**Partly**. For file changes, the recorder compares manifests at
+startup, during the session and at the end. Transient changes
+between scans can be missed. Changes that could affect later runs
+get a pinned view entry. For network, Activity uses TLS pass-through
+and emits connection metadata. Missing
+redirect support, recorder failure or unknown attribution can
+reduce what the view shows. [Trace parser and file manifests](../aqt-ui/src/aqt_ui/activity_events.py),
+[read summary](../aqt-ui/src/aqt_ui/activity_reads.py),
+[coverage and connections](../aqt-ui/src/aqt_ui/activity_box.py).
 
-statuses = verify_subject("sha256:…", meaning=None, sources=None)
-# -> list[SignatureStatus]: record_id, record_type, status (valid | invalid | unknown-signer | revoked |
-#    invalidated), signer_id, name, role, meaning, subject, …
+Setup probes bubblewrap and strace with a representative launch.
+On supported Ubuntu systems, the **Allow** action can invoke a fixed
+administrator program through `pkexec`. It can install missing
+strace through the package manager and copy the system bubblewrap
+binary into `/usr/local/libexec/aqt/bwrap`. Its AppArmor profile in
+`/etc/apparmor.d/aqt-bwrap` permits user namespaces for that helper.
+The permissions and parent-directory checks are part of the install
+plan. The profile change is scoped to the helper. CLI Egress still
+selects the distribution's bubblewrap.
+[Admin plan and probe](../aqt-ui/src/aqt_ui/box_setup.py),
+[Egress tool lookup](../aqt-egress/src/aqt_egress/box.py).
 
-ok = is_approved("sha256:…", meaning="approved",
-                 policy={"min_signatures": 2, "distinct_from_author": True}, sources=None, authors=None)
-# -> True when valid signatures with that meaning satisfy the policy
-#    (argument, else [policy.<meaning>] in signoff.toml, else one signature);
-#    the actors of records with this content hash are always added to authors
+The separate **Observe every start** setting is a Linux opt-in for
+Claude Code and Codex. It adds wrapper commands to the shell's path
+through marked blocks in supported shell startup files. It keeps
+backups and removes its own block when disabled. It starts Activity
+from the matching connected project, the Git root or the current
+folder as applicable. Ordinary project hooks work independently of
+this setting. [Shell integration](../aqt-ui/src/aqt_ui/activity_wrappers.py),
+[wrapped start](../aqt-ui/src/aqt_ui/activity_box.py).
 
-check_signers()
-# -> {"ok", "registry", "evidence", "keys": [{signer, key_id, state, counts, pending, basis, approvals, roles,
-#     stopped_at, unsigned_revocations, problems, notes, …}], "bootstrap", "rebootstrap", "pending", "imports",
-#     "problems", "ignored", "unsigned_revocations"}
-```
+**macOS.** The launcher creates a per-session Seatbelt profile for
+`sandbox-exec` with allowed project, profile, tool and temporary
+paths and a short list of system services. It keeps the Keychain,
+the journal and private folders outside the session. A watchdog
+helps stop session processes and clean up after a launcher loss.
+Program samples report the longest measured gap. Under Details,
+the final PID counter can give an upper bound on program starts
+across the whole Mac during the measured interval, alongside the
+session's observed count. The bound can be unavailable.
+[Seatbelt launcher](../aqt-ui/src/aqt_ui/activity_macos.py),
+[membership, sampler and watchdog](../aqt-ui/src/aqt_ui/activity_macos_process.py),
+[Seatbelt access rules](../aqt-egress/src/aqt_egress/box.py).
 
-`sources` is a list of JSONL paths; the default is `iter_evidence`'s sources, with the signoff configuration's `[paths] evidence` taking precedence. To sign a record from another tool, use the subject `{"kind": "record", "ref": record["id"], "sha256": aqt_evidence.record_content_hash(record)}`. Consumers import aqt-signoff only when it is installed and otherwise report matching `signoff.signature` records as unverified.
+The recorder passes TLS through on an ephemeral loopback port.
+Seatbelt refuses other direct network connections. The OS rule can
+also allow a same-port listener on one of the Mac's IPv4 addresses.
+The hook relay is a separate, scoped Unix socket. File snapshots
+cover visible writable roots. [Network and file recorder](../aqt-ui/src/aqt_ui/activity_macos.py),
+[Seatbelt network rules](../aqt-egress/src/aqt_egress/box.py).
 
-### 6.3 The thresholds file
-
-aqt-validate writes `thresholds.json` into the run directory of a detector run; aqt-quarantine reads it. Schema: `aqt-spec/schemas/thresholds.schema.json`; details in [`aqt-validate/docs/thresholds-file.md`](../aqt-validate/docs/thresholds-file.md). A real file from the demo:
-
-```json
-{"aqt_thresholds": "0.1", "calibrated": true,
- "protocol": {"id": "aqt-demo-heuristics", "sha256": "sha256:301c5989…"}, "run": "rec_01a163bac9fad1190ff0b8e8c0af",
- "configuration_hash": "sha256:dac1df71…",
- "detectors": [{"id": "heuristics", "version": "0.1.0+9fa4d49f402b"}],
- "bands": [{"name": "warn", "fpr_target_ppm": 30000, "rule": "any", "thresholds": {"heuristics": 80000}},
-           {"name": "hold", "fpr_target_ppm": 10000, "rule": "any", "thresholds": {"heuristics": 150000}}],
- "calibration": {"n": 398, "realised_fpr_ppm": {"hold": 0, "warn": 20101}}}
-```
-
-- Thresholds are in the detector's `score_ppm` unit; a detector fires above (strictly greater than) its threshold.
-- aqt-quarantine treats the file as calibrated only when `run` is set and `calibration.n > 0`, and records the file's SHA-256 on every scan and decision. `aqt-validate check --thresholds FILE` fires `thresholds-changed` when the file in use differs from the qualified one.
-- The detector `version` is the plug-in's own version; aqt-quarantine's heuristics include a hash of their pattern table, so a pattern change changes the configuration hash.
-- The uncalibrated defaults shipped with aqt-quarantine (`src/aqt_quarantine/data/thresholds.uncalibrated.json`) have `calibrated: false` and no `protocol`, `run` or `fpr_target_ppm`; they validate against the published schema (tested). aqt-quarantine reads thresholds files with its own loader, which does not validate against the schema. The TEST ONLY `examples/thresholds.hold-everything.json` deliberately uses a threshold of -1, below the schema's range, so that a score of 0 is held too.
-
-### 6.4 Catalogue IDs
-
-Reports cite catalogue items as `<catalogue>:<item>`, where the item is the clause as numbered in the source: `part11:11.50(a)`, `annex11-2025d:12.2`, `gdp-2013:6.3`, `euaiact:12(1)`, `alcoa:attributable`. The suffix `d` marks drafts whose numbering may change. Published catalogues: `alcoa`, `annex11-2011`, `annex11-2025d`, `part11`, `ch4-2025d`, `annex22-2025d`, `gdp-2013`, `iso9001-2015`, `euaiact`, `ichq10`, `ichq9`. Look an item up in Python with `aqt_evidence.catalogues.item("part11:11.70")`; the full mapping is [`aqt-spec/crosswalk.md`](../aqt-spec/crosswalk.md).
-
-### 6.5 Harness hooks
-
-| Tool | Claude Code events | Command | Effect |
-|---|---|---|---|
-| aqt-trail | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SessionEnd` | `aqt-trail hook claude-code` | One `trail.import` per event; always exits 0; spools when the writer is down |
-| aqt-quarantine | `PostToolUse` (`WebFetch\|WebSearch\|mcp__.*`), `UserPromptSubmit` | `aqt-quarantine hook claude-code` | Replaces held output; delivers released content on the next prompt |
-| aqt-change | `TaskCompleted`, `Stop`, `SubagentStop`; Git `commit-msg` | `aqt-change hook claude-code`, `aqt-change hook commit-msg` | Exit 2 blocks "done" without fresh passing receipts; checks trailers |
-| aqt-sensei | `UserPromptSubmit`, `Stop`, `Notification` (`permission_prompt`) | `aqt-sensei hook-state working\|idle\|blocked` | Exact pane state for the tmux backend |
-
-`aqt project init` merges the first three into a repository's `.claude/settings.json` (section 5.9). Snippets: `aqt-trail/examples/claude-code-hooks.json`, `aqt-quarantine hooks print claude-code`, `aqt-change hooks print`, `aqt-sensei/examples/claude-code-hooks.json`. Hook payload shapes change with Claude Code versions; each package documents a manual check in a real session.
-
----
+**Windows.** The launcher assigns the suspended harness to a Job
+Object before letting it run. Job notifications and accounting track
+processes and support cleanup when the job closes. The session header
+sets `contained` to false. The recorder samples connections owned
+by job members and combines them with loopback proxy records.
+Windows file snapshots use metadata and bounded content checks
+where available. Observation is partial. A process using ordinary
+account access can reach files and network destinations outside the
+watched set. [Windows launcher](../aqt-ui/src/aqt_ui/activity_windows.py),
+[Job and TCP APIs](../aqt-ui/src/aqt_ui/activity_win32.py),
+[file snapshots](../aqt-ui/src/aqt_ui/activity_winfiles.py).
 
 ## 7. Data locations
 
-Everything the suite writes, with the defaults. "umask" means the file is created without an explicit mode, so the process umask applies (typically 0644 for files and 0755 for directories).
+### 7.1 Configuration, state and background services
 
-| Path | Written by | Content | Mode |
-|---|---|---|---|
-| **Configuration** `$XDG_CONFIG_HOME/aqt/` | | | |
-| `signers.json` | aqt-signoff, `aqt-quarantine init` | Signer registry (public keys only); replaced atomically | umask |
-| `keys/` | aqt-signoff, `aqt-quarantine init` | Key folder | 0700 (set by `aqt-signoff init`, and by `generate_key` when it creates the folder) |
-| `keys/<slug>.key` | aqt-signoff, `aqt-quarantine init` | Passphrase-encrypted Ed25519 private key (AQT key format, section 2.6) | 0600 |
-| `keys/<slug>.key.pub` | same | Public key | umask |
-| `keys/<slug>.<hex>.revoked.key[.pub]` | aqt-signoff `revoke` | Retired key files | as before |
-| `trail.toml`, `signoff.toml`, `change.toml`, `quarantine.toml`, `validate.toml`, `capa.toml`, `sensei.toml`, `ui.toml`, `egress.toml` | You (`aqt-quarantine init` and `aqt-sensei init` write starter files, `aqt setup` writes `trail.toml` and `signoff.toml`, `aqt project init` writes `[changes] projects` in `ui.toml`) | Per-tool configuration | umask |
-| `sensei/owner.token` | `aqt-sensei init` | Owner token for the bridge | 0600 |
-| **State** `$XDG_STATE_HOME/aqt/` | | | |
-| `evidence.jsonl` | Any tool via the default `JsonlSink` | Unchained records | 0600 |
-| `spool/spool.jsonl` | `SocketSink`, `aqt-trail` client | Records waiting for the writer | 0600 |
-| `trail/` (`AQT_TRAIL_STATE`) | aqt-trail | Trail state directory | 0700 (not changed when `log_mode` is 0640) |
-| `trail/trail.jsonl`, `trail/checkpoints.jsonl` | aqt-trail writer | The chained log; signed checkpoints | `log_mode` (0600; 0640 in separate-user mode) |
-| `trail/trail.json` | aqt-trail | Log ID, key ID, creation time | umask |
-| `trail/trail.lock` | aqt-trail writer | Writer lock | 0600 |
-| `trail/keys/service.key`, `.pub` | `aqt-trail init` | Unencrypted service key; public key | 0600; umask |
-| `trail/reviews/<rv_id>/worksheet.json`, `.md` | `aqt-trail review run` | Review worksheets (working copies; `review sign` recomputes them) | umask |
-| `trail-reviews/<rv_id>/` | `aqt-trail review run`, aqt-ui | Worksheets when the trail state is not writable (separate-user mode) | umask |
-| `trail/test-tsa/` | `--tsa test:` | TEST ONLY CA, certificate and key (`tsa.key` 0600) | umask |
-| `signoff/signoff.db` (`AQT_SIGNOFF_STATE`) | aqt-signoff | Action index and undelivered records (SQLite) | 0600 |
-| `change/<16 hex>/` | aqt-change outside a Git repository | Ledger (as below) | files 0600 |
-| `quarantine/` (`AQT_QUARANTINE_STATE`) | aqt-quarantine | `journal.jsonl`, `outbox.jsonl`, `cases/<CASE>/original.txt` | dir 0700, files 0600 |
-| `validate/` (`AQT_VALIDATE_STATE`) | aqt-validate | `runs/<run>/`, `cache/reviewer/`, `tmp/` | run and cache dirs 0700 |
-| `capa/capa.db` (`AQT_CAPA_DB`), `capa/snapshots/` | aqt-capa | Working index; snapshots of control files | umask |
-| `backups/project-init/<repository>-<hash>/` | `aqt project init` | A copy of each file before it changed it (section 5.9) | dir 0700, files as the original |
-| `sensei/` (`AQT_SENSEI_STATE`) | aqt-sensei | `pairs.json`, `messages/<pair>.jsonl`, `ledger-spool.jsonl`, `homes/<platform>/` | state dir, `messages/` and each home 0700; files 0600 |
-| `egress/` | aqt-egress | Its state folder; an empty folder inside the box | 0700 |
-| `egress/ca/` | `aqt egress run` (first run) | The private CA: mitmproxy's key and certificate files | dir 0700, files 0600 |
-| `egress/fingerprint.key` | aqt-egress | 32 random bytes keying the credential fingerprints | 0600 |
-| `egress/bodies/<2 hex>/<64 hex>.gz`, `egress/bodies/tmp/` | `aqt egress run` in full mode; `aqt egress prune` | The body store; bodies in flight | dirs 0700, files 0600 |
-| `egress/spool.jsonl` | aqt-egress | Its own spool: records waiting for the trail writer | 0600 |
-| `egress/sessions/<id>/public/` | `aqt egress run` | `ca.pem`, `bundle.pem`, `resolv.conf`, which the box sees as `/run/aqt-egress` and `/etc/resolv.conf` (not removed by `prune`) | session dir 0700, files 0644 |
-| `egress/sessions/<id>/proxy.log` | `aqt egress run` | The proxy's warnings and errors | umask |
-| `egress/last-session.json` | `aqt egress run` | Summary of the last session for `aqt egress status` and `aqt status` | 0600 |
-| **Runtime** `$XDG_RUNTIME_DIR/` | | | |
-| `aqt/trail.sock` | `aqt-trail serve` | Writer socket | 0600 (0660 in separate-user mode) |
-| `aqt-sensei/` (`AQT_SENSEI_RUNTIME`) | `aqt-sensei serve` | `owner.sock`, `agent.sock`, `pairs/<id>/advisor.sock` and shim, `panes/` | dirs 0700, sockets 0600 |
-| **Home** | | | |
-| `~/aqt-ui-login-*/login.html` | `aqt-ui` | Private page that forwards the browser to the one-time login link; deleted after a login and when the server stops (in `$XDG_RUNTIME_DIR` or the temporary directory without a usable home folder) | dir 0700, file 0600 |
-| **Project** | | | |
-| `<repository>/.aqt/change.toml` | You or `aqt project init` (committed) | aqt-change project settings (section 5.4) | as committed |
-| `<repository>/.aqt/egress.toml` | You (committed) | aqt-egress project settings: `require` (section 5.10) | as committed |
-| `<repository>/.claude/settings.json` (`settings.local.json` with `--local`), `CLAUDE.md`, `AGENTS.md` | `aqt project init` (additions only; you commit) | Claude Code hooks and deny rules; the agent-instruction block (section 5.9) | as before, or umask |
-| `<git-dir>/aqt-change/` (`AQT_CHANGE_STATE`) | aqt-change | `plans/`, `objects/`, `logs/`, `attempts/`, `records.jsonl` | files 0600 |
-| `<git-dir>/hooks/commit-msg` | `aqt-change hooks install-git`, `aqt project init` | Trailer check shim (never overwrites) | executable |
-| `<project>/.sensei/<pair>/` | aqt-sensei advisor | The advisor's writable scratch folder | inside the sandbox |
-| **Separate-user mode** | | | |
-| `/etc/aqt/trail.toml`, `/var/lib/aqt-trail/`, `/run/aqt-trail/trail.sock` | `scripts/setup-system-user.sh` | System configuration, state and socket | see section 5.2 |
+`<config>` and `<state>` below are the AQT directories themselves.
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` override the defaults on
+every OS, with an `aqt` component appended. `XDG_RUNTIME_DIR`
+overrides the Unix socket base. Individual package flags and settings
+can change individual paths. [Platform path helpers](../aqt-spec/src/aqt_evidence/platform.py),
+[writer configuration](../aqt-trail/src/aqt_trail/config.py).
 
-Record contents to keep in mind for data protection: actor IDs and display names, signer names, short excerpts (prompt and tool excerpts in `trail.import`, evidence excerpts in `quarantine.held`, message excerpts in `sensei.message`, output tails in receipts, masked excerpts of what an agent sent and received in `egress.request`), paths such as the Python executable in a receipt's environment summary, and the destinations, request paths and command lines in `egress.*` records. In full mode, `egress/bodies/` holds whole masked request and response bodies, including LLM conversations.
+| Platform | Default `<config>` and `<state>` | Writer address and logs |
+| --- | --- | --- |
+| Linux | `~/.config/aqt` and `~/.local/state/aqt` | `$XDG_RUNTIME_DIR/aqt/trail.sock`, falling back to `<trail-state>/aqt-trail.sock`. The user unit is `<config-base>/systemd/user/aqt-trail.service` and output goes through the journal for a managed writer. |
+| macOS | `~/Library/Application Support/AQT/config` and `~/Library/Application Support/AQT/state` | `aqt/trail.sock` under the per-user runtime cache when no XDG setting is present, with the same trail-state fallback. The LaunchAgent is in `~/Library/LaunchAgents/`, with its label defined in `checks.py`. It appends output to `<state>/trail-writer.log`. |
+| Windows | `%APPDATA%/AQT` and `%LOCALAPPDATA%/AQT`, with home-profile fallbacks | `\\.\pipe\aqt-trail-<hash>`, derived from the user SID and trail directory. Task Scheduler runs the `aqt-trail` logon task in the user's session. The task uses a console-less executable when available and declares no separate log file. |
 
----
+[Platform socket selection](../aqt-spec/src/aqt_evidence/platform.py),
+[unit, LaunchAgent and logon task generation](../aqt-cli/src/aqt_cli/checks.py).
+
+Each tool reads a TOML file in `<config>` by default, where that tool
+has a settings file. The names are `trail.toml`, `signoff.toml`,
+`change.toml`, `quarantine.toml`, `sensei.toml`, `validate.toml`,
+`capa.toml`, `egress.toml` and `ui.toml`. Settings for a single
+project can also come from its `.aqt/` directory or the project list
+in `ui.toml`. The environment variables in the table are examples
+of the supported overrides. Consult the package's loader for specific
+precedence. [Trail config](../aqt-trail/src/aqt_trail/config.py),
+[Signoff settings](../aqt-signoff/src/aqt_signoff/settings.py),
+[Change config](../aqt-change/src/aqt_change/config.py),
+[Quarantine config](../aqt-quarantine/src/aqt_quarantine/config.py),
+[Sensei config](../aqt-sensei/src/aqt_sensei/config.py),
+[Validate config](../aqt-validate/src/aqt_validate/config.py),
+[CAPA config](../aqt-capa/src/aqt_capa/config.py),
+[Egress settings](../aqt-egress/src/aqt_egress/settings.py),
+[UI config](../aqt-ui/src/aqt_ui/config.py).
+
+| Owner | Default files and relevant overrides |
+| --- | --- |
+| Evidence routing | `<state>/evidence.jsonl`, `<state>/spool/spool.jsonl`. `AQT_SINK` sets the sink and `AQT_EVIDENCE` sets the list of read paths with the OS path separator. [Sinks](../aqt-spec/src/aqt_evidence/sink.py) |
+| Trail | `<state>/trail/` with `trail.jsonl`, `trail.json` metadata, `trail.lock`, `checkpoints.jsonl`, service keys, review worksheets and optional test TSA material. `AQT_TRAIL_STATE` and `[trail].state` can set the directory. Separate-user readers can write worksheets to `<state>/trail-reviews/`. [Config](../aqt-trail/src/aqt_trail/config.py), [state](../aqt-trail/src/aqt_trail/state.py), [review command](../aqt-trail/src/aqt_trail/cli.py) |
+| Signoff | `<config>/signers.json` and `<config>/keys/`. `AQT_SIGNERS` and `AQT_KEYS_DIR` can override them. `<state>/signoff/signoff.db` holds the action index and pending records. See `AQT_SIGNOFF_CONFIG` and `AQT_SIGNOFF_STATE`. [Settings](../aqt-signoff/src/aqt_signoff/settings.py), [action state](../aqt-signoff/src/aqt_signoff/core.py) |
+| Change | `<git-dir>/aqt-change/` with plan state, objects, logs, finish attempts and `records.jsonl`. Outside Git it uses `<state>/change/<root-hash>/` unless `AQT_CHANGE_STATE` supplies the path. [Ledger](../aqt-change/src/aqt_change/ledger.py) |
+| Quarantine | `<state>/quarantine/` with `journal.jsonl`, `outbox.jsonl` and `cases/<case>/original.txt` for holds. See `AQT_QUARANTINE_CONFIG`, `AQT_QUARANTINE_STATE` and `AQT_QUARANTINE_THRESHOLDS`. [Config](../aqt-quarantine/src/aqt_quarantine/config.py), [store](../aqt-quarantine/src/aqt_quarantine/store.py) |
+| Sensei | `<config>/sensei/owner.token`, `<state>/sensei/` with pair state, messages, the ledger spool and private agent homes. Unix sockets under the runtime base or the Sensei state fallback. See `AQT_SENSEI_CONFIG`, `AQT_SENSEI_STATE`, `AQT_SENSEI_RUNTIME` and `AQT_SENSEI_TOKEN` (file path). [Paths](../aqt-sensei/src/aqt_sensei/config.py) |
+| Validate | `<state>/validate/runs/<run>/` holds manifest, results, intermediate scores or outcomes, the report and thresholds for detector runs. Reviewer data can also use `cache/reviewer/`. See `AQT_VALIDATE_CONFIG` and `AQT_VALIDATE_STATE`. [Paths](../aqt-validate/src/aqt_validate/config.py), [detector run](../aqt-validate/src/aqt_validate/detector.py), [reviewer run](../aqt-validate/src/aqt_validate/reviewer.py) |
+| CAPA | `<state>/capa/capa.db`, with snapshots of control files beside it. `AQT_CAPA_DB` or the settings file can move the index. [CAPA config](../aqt-capa/src/aqt_capa/config.py), [snapshots](../aqt-capa/src/aqt_capa/capa.py) |
+| Egress | `<state>/egress/` with CA, credential fingerprint key, body store, private spool, `sessions/<id>/proxy.log` and `last-session.json`. [Settings](../aqt-egress/src/aqt_egress/settings.py), [run](../aqt-egress/src/aqt_egress/run.py), [spool](../aqt-egress/src/aqt_egress/records.py) |
+| Activity and UI | `<state>/activity/<id>/session.json` and `events.jsonl`, `activity/seen.json`, `activity-grants.json`, `activity-downloads/`, `ui/setup.json` and `ui/review-params-accepted.json`. `AQT_UI_CONFIG` selects `ui.toml`. The macOS Claude sign-in is a separate Keychain item. [Sessions](../aqt-ui/src/aqt_ui/activity.py), [grants](../aqt-ui/src/aqt_ui/activity_grants.py), [setup](../aqt-ui/src/aqt_ui/views/setup.py), [review settings](../aqt-ui/src/aqt_ui/views/trail.py) |
+| Project integration | `<state>/backups/project-init/` keeps copies by project, or under `user/` for outside files. `<state>/codex-hooks/` holds Codex installation timestamps. Linux shell wrappers and backups are under `<state>/observe-every-start/`. [Project integration](../aqt-cli/src/aqt_cli/project.py), [wrappers](../aqt-ui/src/aqt_ui/activity_wrappers.py) |
+| Desktop shell | `desktop.json` in Tauri's app config directory holds shell preferences and machine entries. The staged updater asset and release entry go under `update/` in Tauri's app cache directory. These directories are resolved by Tauri for the OS and bundle identifier. [Desktop settings](../aqt-desktop/src-tauri/src/desktop.rs), [update cache](../aqt-desktop/src-tauri/src/updates.rs) |
+
+On POSIX, the default writer log, socket and private keys use private
+file permissions. The Linux separate-user setup gives the writer
+its own service account and can allow a reader group and client
+identities. The installer uses `/etc/aqt/`, `/var/lib/aqt-trail/`
+and `/run/aqt-trail/` by default. Windows relies on user-profile and pipe access controls.
+[Separate-user recipe](../aqt-trail/docs/separate-user.md),
+[installer](../aqt-trail/scripts/setup-system-user.sh),
+[platform file controls](../aqt-spec/src/aqt_evidence/platform.py),
+[pipe ACLs](../aqt-spec/src/aqt_evidence/pipes.py).
+
+### 7.2 Files in or alongside a project
+
+| Path | Purpose |
+| --- | --- |
+| `<project>/.claude/settings.json`, `.claude/settings.local.json`, `CLAUDE.md`, `AGENTS.md` | Claude integrations and the managed instructions block. |
+| `<project>/.codex/hooks.json` | Codex's project hooks. Codex stores the ordinary run history in its own profile, outside this file. |
+| `<project>/.aqt/change.toml` and `.aqt/egress.toml` | Project change policy and the Egress metadata flag. |
+| `<git-dir>/aqt-change/` and the Git hooks directory | The per-repository ledger and optional `commit-msg` integration. Git resolves these directories for a worktree and can direct hooks through `core.hooksPath`. |
+| `<project>/.sensei/<pair>/` | Writable advisor scratch in the Sensei sandbox. |
+| `<pi-agent-dir>/extensions/aqt/` | Shared `index.js` and `projects.json` for pi's registered-project integration. |
+
+[Project paths and installer](../aqt-cli/src/aqt_cli/project.py),
+[Git paths](../aqt-change/src/aqt_change/gitio.py),
+[Sensei sandbox](../aqt-sensei/src/aqt_sensei/sandbox.py),
+[Egress metadata](../aqt-egress/src/aqt_egress/settings.py),
+[Codex report scan](../aqt-ui/src/aqt_ui/views/codex_reporting.py).
+
+Logs can contain names, paths, command arguments, output tails,
+destination metadata and excerpts of untrusted content. Treat
+quarantine originals, full-mode Egress objects and exported evidence
+as data with their own access requirements. Tests and demos should
+use disposable state outside the normal account locations.
+[Trail import fields](../aqt-trail/src/aqt_trail/importers.py),
+[session events](../aqt-ui/src/aqt_ui/activity_events.py),
+[body store](../aqt-egress/src/aqt_egress/store.py),
+[test isolation](../scripts/test_all.sh).
 
 ## 8. Security model
 
-### 8.1 Threat assumptions
+### 8.1 Boundaries and assumptions
 
-- **The adversary is an agent**, possibly steered by injected content: a coding agent that claims "done" without evidence, approves its own work, edits records, or follows instructions from a web page. Agents usually run as the same Unix user as the person they work for.
-- **Out of scope:** an attacker with the owner's private keys or passphrases, root, a root-equivalent group (`sudo`, `docker`), a modified installation, or kernel escapes. Detector evasion by adaptive prompt injection is also out of scope: detectors are triage.
-- **Single user, single host, local use.** The tools are designed for a developer workstation. The only network listeners are aqt-ui's on `127.0.0.1` and aqt-egress's inside the network namespace of its box; every other socket is a Unix socket.
+AQT's normal setup is for a person and agents working on the same
+machine. The agent may handle hostile input. The quality controls
+aim to preserve evidence and bind decisions to particular content.
+A process with the user's full account access may also have access
+to the user's files and processes. The guard checks and local file
+permissions are useful within those limits. Stronger controls come
+from OS isolation, encrypted human keys, a separate writer account
+and independent trust material.
+[October 2026 security review](security-review-2026-10.md#limits-that-remain),
+[human check](../aqt-spec/src/aqt_evidence/session.py),
+[separate-user mode](../aqt-trail/docs/separate-user.md).
 
-### 8.2 What each control protects against, and what it does not
+- **Agent context.** Environment markers, process ancestry and request
+  peer checks are heuristic. A same-user process can have a misleading
+  ancestry. Role claims and hook reports require independent evidence
+  for decisions that depend on them.
+- **Signer bootstrap and recovery.** The first enrolment is trusted
+  on an empty store. An unsigned lost-key revocation can remove
+  rights. If all active keys are revoked, a later enrolment can
+  re-bootstrap and count. The registry check reports that state and
+  preceding unsigned revocations. Evidence arriving through a spool
+  gets its writer time when drained, which can affect enrolment and
+  signing order.
+- **Web page.** The one-time link belongs to the intended browser
+  session. The HTTP peer guard can refuse writes and the signing
+  sheet binds them to shown data. A same-user process may be able to
+  read a private login page or drive the browser. The passphrase
+  is still required for signed decisions. Trail observations for UI
+  decisions name the submitting service. The UI log has its own
+  peer diagnostics.
+- **Workflow files.** Quarantine's journal, the Change ledger and
+  plain evidence are local mutable files. Dropping later journal
+  entries can affect state derived from them. A pinned trail copy
+  can confirm an individual Change receipt. The gate still relies on
+  local record selection and ordering. Ignored build output can
+  influence a check. `gate --rerun` executes in the current tree.
+  A recorded approval or closure provides only the guarantees of the
+  store that recorded it unless it also carries a verified statement.
 
-| Control | Protects against | Does not protect against |
-|---|---|---|
-| Separate trail writer with `observed` attribution | An actor claiming another identity unnoticed: the claim and the observed process chain are both stored, review flags mismatches and incomplete chains (`chain_status`), and clients cannot write records in the writer's name | A same-user process that detaches into a new session or is started by a service manager or a terminal server on an agent's request (its chain looks complete); records delivered through the spool (marked `via: spool`, not observed); tools or hooks that never write |
-| Hash chain plus writer signature | Unnoticed edits, inserts, deletes and reordering, for a verifier with the writer's public key | Truncation and a full rewrite under a new key, unless the key is pinned and head copies or anchors exist |
-| Head copies (`head --export`) and RFC 3161 anchors | Truncation, rollback and rewrite before the anchor's time, as long as the copies are out of the agents' reach; `verify` names the records they do not cover | Changes after the last anchor; a TSA you should not trust (no revocation check). TEST ONLY anchors, which any client may request, count only in test mode |
-| Separate-user mode | Agents editing the log or reading the service key | Root and root-equivalent users |
-| Detached statements with passphrase keys and counter-signed enrolment | Signing without the passphrase, moving a signature to other content, replaying it in another record, altering the printed name, role, meaning, time or reason; a key, extra key or role that an agent enrols for itself (pending until an enrolled person approves it); offline guessing of a copied key file is slow (scrypt) | An agent that obtains the passphrase (never type it into an agent chat); the first enrolment of an empty store and a re-bootstrap after every key was revoked, which count without approval (a re-bootstrap stays flagged by `signers check`, `verify` and `aqt status`, which also name unsigned revocations before it); reordering of a plain evidence file without a trail; without aqt-signoff installed, keys that only `signers.json` lists, for aqt-trail and aqt-quarantine; old backup copies of PBKDF2 key files |
-| `require_human` and per-tool owner checks | Agents deciding by accident or on injected instructions; every attempt is recorded as `<tool>.refused` | A determined same-user process that clears its environment, detaches and fakes a terminal |
-| aqt-quarantine detectors and fail-closed bands | Known-style injections reaching the agent through the covered tools | Adaptive attacks; other channels (`curl` in a shell, downloaded files, uncovered tools); content in the warn band, which the model has already seen; a hook that does not run (Claude Code then passes the original) |
-| aqt-sensei bubblewrap sandbox | An advisor writing to the project, reading the bridge state, the owner token, sockets, other pairs or the owner's agent homes | Confidentiality: with the network shared (the default) the advisor can send what it reads to the internet; a same-user process outside the panes that reads the token |
-| aqt-change receipts and gate | A careless agent claiming "done" without running anything; silent plan changes; stale evidence; with aqt-trail, receipts and reviews forged or edited in the local ledger, and (with `require_trail` and `trail_keys`) a trail check switched off through the environment or answered by a log the agent wrote; changes hidden from `git status`, also behind an untracked `.gitignore`; Python bytecode standing in for the source; tested changes left out of the commit; a user configuration that loosens the gate; project settings dropped by editing a plan's base commit | Without aqt-trail, a forged ledger or plain JSONL sink (use `gate --rerun`); a made-up receipt sent through the writer's socket (the trail keeps the sender's process chain); in user mode, a log re-signed with the real service key; deleting a later failing run from the local ledger; without aqt-trail, a base commit rewritten together with its `begin` record in the ledger; ignored build output a run loads other than Python bytecode (only a clean-checkout run is decisive); local clean filters; a committed `.gitignore` change (visible in the diff); inadequate tests (reviews and aqt-validate address that) |
-| aqt-egress box | Outbound traffic from the box leaving unseen: every connection out of the box goes through the proxy (with nftables also direct connections to IP addresses on any port and DNS queries to outside resolvers), and an `opened` record is written before data flows upstream; the box creating user namespaces, changing its firewall, seeing or signalling the proxy, reading the CA key, the body store or the fingerprint key, or writing the AQT folders and the installation aqt-egress runs from; the box reaching the host itself (loopback and interface addresses, also through DNS rebinding) | Data inside allowed channels (an LLM request, a git push to your own remote); pinned TLS (passed through, recorded by size); Unix sockets outside `/run` and the hidden folders; files the box leaves for later use outside it; records planted in the shared spool or through the writer's `drain` op, which carry no observed sender; programs not started in the box; a launcher killed before release (the command can start, without network) |
-| aqt-capa | Deviations disappearing as anecdotes; unapproved or reverted changes to agent instructions (hash-bound); an unverified record posing as an independent approval | Failures that no control records; tampered input evidence (aqt-capa does not verify chains); forged unsigned steps such as a closure in a plain JSONL sink |
+[Enrolment](../aqt-signoff/src/aqt_signoff/enrolment.py),
+[quarantine journal](../aqt-quarantine/src/aqt_quarantine/store.py),
+[Change receipt lookup](../aqt-change/src/aqt_change/ledger.py),
+[HTTP request guard](../aqt-ui/src/aqt_ui/guard.py),
+[review findings and limits](security-review-2026-10.md#limits-that-remain).
 
-### 8.3 Where tamper evidence comes from
+### 8.2 Evidence protection and independent copies
 
-Tamper evidence is not tamper prevention. A record set is trustworthy to the degree that all of the following hold:
+Pinning the service public key helps identify a replacement writer.
+Each checked signature and chain link binds the record as stored.
+In user mode, a process that can read the service private key and
+change all local evidence can re-sign a rewritten log. A separately
+held head or export can expose a rewrite or truncation that affects
+the retained history. A CA-verified RFC 3161 token binds the
+timestamped head when the verifier has that token. If its only copy
+can be removed with the trail, its absence cannot establish which
+history was lost. Keep the token, head or bundle outside the account
+that can rewrite the log when this matters. On Linux, separate-user
+mode can keep the service key and log outside the agent's own
+permissions. A peer allowed to append can still submit a false claim.
+[Verification](../aqt-trail/src/aqt_trail/verify.py),
+[export format](../aqt-trail/src/aqt_trail/export.py),
+[separate-user mode](../aqt-trail/docs/separate-user.md),
+[security review](security-review-2026-10.md#limits-that-remain).
 
-1. records reached the trail through the socket (`observed.via = socket`), not through the spool;
-2. the chain verifies and every record is signed by the writer;
-3. the verifier pins the writer's public key (`--pin-key`, or `aqt-evidence conform --key`), obtained independently of the log;
-4. checkpoints exist **outside the writer's reach**: exported heads on another device, or RFC 3161 tokens from a TSA you trust;
-5. human decisions carry detached statements that verify against a registry you trust, made with keys the agents cannot use;
-6. in user mode, the agents cannot read the service key; otherwise only separate-user mode or sandboxing makes 2 and 3 meaningful against a same-user agent.
+### 8.3 Observation and 0.5.0 limits
 
-`aqt-evidence conform --level 3` checks 2–4 mechanically for any JSONL file.
+- **Linux and macOS.** Coverage applies to the observed launch's
+  resources and to the named sources. Sampling, polling, missing
+  metadata and proxy gaps limit what can be reconstructed. Open
+  records show that a file was opened.
+  File scans and program records give no account of what a modified
+  file does when executed after the session. Agent activity on other
+  machines or services is outside local observation.
+- **Windows.** The setup box probe can report observation unavailable
+  even when the Windows launcher can start a Job Object session.
+  This matches the 0.5.0 known limit. Job membership supports
+  recording and cleanup. Full filesystem and network isolation
+  is unavailable.
+- **pi.** The 0.5.0 changelog lists a startup limit for pi sessions
+  started by AQT. Those sessions skip the project's own
+  `.pi/settings.json`. Registration for a separately started pi
+  uses `projects.json` as described in section 6.5. The macOS pi probe uses real pi
+  against a stand-in model. A person's macOS pi session remains
+  unverified in the changelog.
+- **Reporting coverage.** Hook-based sessions can miss events when
+  hooks are disabled, the tool uses another path or a report fails.
+  Refusal of a named path through a harness policy and an OS grant
+  are separate checks. An Activity session may have a mixture of
+  reported, matched and unmatched events.
+- **Network.** Activity records connection metadata and passes TLS
+  through. Standalone Egress can inspect eligible traffic and is
+  subject to its proxy boundary and pass-through rules. Neither
+  determines whether an otherwise allowed transfer was appropriate
+  for the task.
 
-### 8.4 Known limitations
+[0.5.0 known limits](../aqt-cli/CHANGELOG.md#050--2026-12-09),
+[setup probe](../aqt-ui/src/aqt_ui/box_setup.py),
+[session observations](../aqt-ui/src/aqt_ui/activity.py),
+[tool matching](../aqt-ui/src/aqt_ui/activity_reports.py),
+[pi acceptance probe](../aqt-egress/tests/test_activity_pi.py),
+[proxy implementation](../aqt-egress/src/aqt_egress/proxy.py).
 
-- **Security review.** The code had an AI-assisted security review in October 2026, not a professional audit. The [review report](security-review-2026-10.md) lists every finding, its fix and the limits that remain.
-- **Systems.** Linux and macOS have every function; what differs between them is in `aqt_evidence.platform`. On Linux, attribution uses `SO_PEERCRED` and `/proc`; the advisor sandbox and the aqt-egress box need bubblewrap and unprivileged user namespaces (on Ubuntu, AppArmor can block them; `aqt-sensei doctor` and `aqt egress status` detect that), and the box's redirect needs nftables. On macOS, attribution uses `LOCAL_PEERPID`, `LOCAL_PEERCRED` and `sysctl`, and both use Seatbelt profiles (`sandbox-exec`, which Apple marks as deprecated); the egress box there refuses direct connections instead of recording them (`aqt-egress/docs/box.md`). On Windows, the advisor sandbox and the egress box are not available, and `aqt status` says so.
-- **Unsigned installers.** The desktop installers carry no Apple or Windows code signature yet, so Gatekeeper and SmartScreen warn at the first start (the README says how to open them). The app's own updates are signed separately, with the owner's updater key (section 5.11).
-- **Time** is the writer's clock unless anchored. Clock jumps are recorded, not prevented.
-- **Separate-user mode is scripted but not exercised by the tests.** The units pass `systemd-analyze verify`, but the script itself has not run in CI. Check once that a client user can write through `/run/aqt-trail/trail.sock` and read the log before relying on this mode.
-- **The advisor sandbox does not use `bwrap --new-session`.** The advisor runs in the pane's terminal session.
-- **Importers** depend on undocumented, changing session formats. Codex's SQLite history store is not imported.
-- **Excerpts** can contain personal data; set `excerpt_chars = 0` (aqt-trail) or `excerpt_lines = 0` (aqt-change) where that matters.
-- **Default evidence sources** do not include a separate-user log; name it in `AQT_EVIDENCE` (section 3.6).
-- **AF_UNIX path length** (about 104 bytes) limits socket locations, including the temporary directories used by tests.
-- **Not implemented in 0.1:** an MCP server for approvals, a query service, in-toto or SCITT export, multi-host replication, eIDAS-qualified signatures, PDF signing.
+The October review describes the earlier threat model and the fixes
+checked then. It also lists remaining issues, including detaching
+from a recognizable agent ancestry, unsafe assumptions about
+same-user files, and the evidence required for replay and
+truncation checks. Treat this report as historical review evidence.
+The 0.5.0 sandbox and updater have separate code and test coverage.
+[Review scope and status](security-review-2026-10.md),
+[0.5.0 UI changelog](../aqt-ui/CHANGELOG.md#050--2026-12-09),
+[desktop workflow](../.github/workflows/desktop.yml).
 
----
+## 9. Testing, build and release
 
-## 9. Testing and CI
+### 9.1 Test layout and local commands
 
-### 9.1 Suites
+Each package's `tests/` uses pytest. Fixtures isolate the config,
+state and worktree or harness input. The evidence suite checks
+canonical bytes, schema compatibility, vectors and signature behavior.
+Trail tests exercise the real writer, gaps, verification, key trust and
+Windows pipes. The workflow suites test state transitions and their
+records. UI tests exercise HTTP, stdio, project setup, decision binding,
+navigation and coverage display. The JS extension has a Node harness
+test in Trail. Egress has tests for the proxy, real boxes, program and
+read tracing, launcher cleanup and the observed pi probe.
+[Spec tests](../aqt-spec/tests),
+[Trail tests](../aqt-trail/tests),
+[extension test](../aqt-trail/tests/test_pi_hook.py),
+[UI tests](../aqt-ui/tests),
+[Egress tests](../aqt-egress/tests).
 
-Each package has an offline pytest suite in `<package>/tests/` with synthetic fixtures: no network, no real agents or models, no GPU. Counts observed on 2026-11-14 (Linux, Python 3.13), for the 0.3.0 release:
-
-| Suite | Passed | Skipped | Notes |
-|---|---|---|---|
-| aqt-spec | 229 | 5 | Message codes (`Text`); vectors, schemas, catalogues (every cited catalogue ID exists), spec documents agree with the code; Hypothesis property tests for canonical JSON, hashing, chain and signature verification; `aqt_evidence.platform` on the system at hand. The skipped tests need Windows (named pipes) or macOS (its runtime folder) |
-| aqt-trail | 200 | 2 | Writer, server, tamper cases, TSA and test mode, importers, review and profile parameters, enrolment-backed registry keys, ALCOA++, bundles. The skipped tests need Windows (the writer's named pipe) |
-| aqt-signoff | 79 | 0 | Signatures, statuses, replays, counter-signed enrolment (bootstrap, approval, roles, rotation, re-bootstrap and its confirmation, unsigned revocations, replayed requests, one import, export with enrolment evidence), key format, actions, CLI, L1 conformance of its records |
-| aqt-change | 125 | 0 | Plan format, reconciliation, receipts, content fingerprint, hidden changes, ignore rules and the fresh bytecode cache, trail confirmation, project settings and the plan's base commit, finish, gate, hooks, quick start |
-| aqt-sensei | 60 | 7 | Three skipped tests need real tmux and bubblewrap (opt-in), four need macOS (the Seatbelt sandbox) |
-| aqt-quarantine | 90 | 0 | Detectors, engine, decisions and their replays, enrolment-checked keys, journal problems, Claude Code adapter, payload conformance of every record type |
-| aqt-validate | 110 | 0 | Statistics against reference values, loaders, detector and reviewer runs |
-| aqt-capa | 25 | 0 | Units, CLI, end to end, signature-based approval |
-| aqt-ui | 181 | 0 | The desktop app's stdio core (protocol 1) against a real trail writer, the areas and first-run setup of the page shell, the machines module; queue, case and change pages, Sign released bound to the change's own finish (record, plan version, receipts, HEAD), message codes and the German catalogue; login, Host, CSRF and Origin, session key, request limits, read-only and peer checks for every decision, substituted content, release only after every page was shown, the record inspector, test mode and review parameters, each decision end to end, German labels, paging and a 50,000-record trail |
-| aqt-cli | 112 | 7 | The desktop app's setup routes in the core; the writer as a macOS LaunchAgent and as a Windows logon task (skipped on other systems; loading a real LaunchAgent on CI runners only); `aqt status` (including the signer check and the optional `egress` line), `aqt setup`, `aqt project init` and `aqt project status` (merging into existing settings, user-level hooks, `--local`, instruction blocks and links, `.aqt/change.toml`, `ui.toml` shapes, no terminal), tool pass-through, the install hints for the installation at hand, the second name `aqt-toolkit` |
-| aqt-egress | 86 | 3 | Settings, masking, fingerprints, the body store, the resolver and the `/proc` parsing; the proxy against local test servers (records per request, `opened` before data, loopback and host-address refusal, TLS pass-through, LLM structure, local endpoints, full mode, hook and store errors); the report, `prune`, `drain` and `status`; real boxes (attribution, escape attempts, read-only and hidden folders, redirect, `--private-tmp`), with records through a real aqt-trail writer and a verified trail. The box tests skip themselves without bubblewrap or user namespaces; the three skipped tests need macOS's Seatbelt box (one also the internet, CI runners only); `test_all.sh` skips the suite on Python 3.11 |
-| demo | 1 | 0 | `examples/demo/test_demo.py`: the full story, 43 expected outcomes |
-| scripts | 18 | 0 | `scripts/tests/`: the release helpers (README links for PyPI, one version also in `CITATION.cff` and the desktop app, release notes, the desktop app's signed updates and `SHA256SUMS`), with the real package READMEs |
-
-In total 1316 tests pass: 1297 package tests (including the optional aqt-ui and aqt-egress, and aqt-cli), the demo test and 18 tests of the release scripts; 24 skip themselves on Linux, none fails. Some tests skip themselves when a tool is missing: `openssl` (aqt-trail token cross-check) and `git` (aqt-change quick start).
-
-### 9.2 Running them
-
-```sh
-scripts/test_all.sh                 # every package, then the demo and the release scripts; a summary table
-scripts/test_all.sh aqt-trail       # one or more packages (demo and scripts run only without arguments)
-cd aqt-trail && .venv/bin/python -m pytest -q     # directly, inside a package
+```bash
+scripts/test_all.sh                  # all packages, integration demo and release-script tests
+scripts/test_all.sh aqt-trail        # one package
+scripts/test_all.sh aqt-egress aqt-ui
 ```
 
-`scripts/test_all.sh` needs `uv`. It creates a missing `<package>/.venv` (`uv venv`, then `uv pip install -e ../aqt-spec -e ".[test]"`; aqt-validate also gets aqt-quarantine for the plug-in tests) and `examples/demo/.venv` with all eight packages. aqt-egress's suite needs Python 3.12 or later; with an older interpreter the script skips it and says so in the table. Each suite runs with:
+The runner uses uv to create missing per-package virtual environments.
+It uses temporary home, config, state and runtime paths and clears
+AQT overrides for test commands. It skips aqt-egress below Python
+3.12. On Windows use Git Bash, with `Scripts/python.exe` in the
+environments. `AQT_TEST_FULL_LOG=1` prints a failing suite's full
+log. Running the script with package names selects those suites.
+Run a narrower pytest selection from the package environment while
+keeping the fixture-based isolation. Some integration cases require
+an installed sandbox, terminal host, Git Bash, Node or pi, according
+to their fixtures. [Suite runner](../scripts/test_all.sh),
+[test fixtures](../aqt-egress/tests/conftest.py),
+[Sensei tests](../aqt-sensei/tests),
+[demo assertions](../examples/demo/test_demo.py),
+[release script tests](../scripts/tests/test_release_scripts.py).
 
-- throw-away `HOME`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `TMPDIR`, and a short `XDG_RUNTIME_DIR` under `/tmp`;
-- every `AQT_*` variable removed from the environment;
-- a private Git configuration (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM=1`).
+`examples/demo/run_demo.py` is a synthetic workflow through the
+trail, signer, quarantine, change, validation and CAPA paths. Its
+sample outputs are explanatory artifacts. The demo also runs as a
+test of interfaces between packages. The macOS Egress suite has a GitHub Actions-only
+internet reachability check in addition to the local test server
+cases. [Demo driver](../examples/demo/run_demo.py),
+[sample output](../examples/demo/sample-output/README.md),
+[macOS Egress tests](../aqt-egress/tests/test_box_macos.py).
 
-At the end the script fails if `~/.local/state/aqt` or `~/.config/aqt` appeared during the run. Keep `TMPDIR` short or unset: tests create Unix sockets below it, and a long base path exceeds the AF_UNIX limit (`OSError: AF_UNIX path too long`).
+### 9.2 CI matrix and what the probes check
 
-**Isolation inside the suites.** Each `conftest.py` points `XDG_STATE_HOME` and `XDG_CONFIG_HOME` at temporary folders (aqt-trail's does this for the whole session in `pytest_configure`), because `SocketSink` spools by default and must never reach the real spool. Tests that call `require_human` inject an empty environment and process chain, since the test runner itself may run inside an agent session.
+The root [ci.yml](../.github/workflows/ci.yml) runs on pushes and
+pull requests. It has package test jobs and separate packaging,
+clean-install and dependency audit jobs.
 
-**Opt-in tests.** `AQT_SENSEI_REAL=1` enables aqt-sensei's tests with real tmux, real sockets and real bubblewrap (`tests/test_tmux_real.py`, `tests/test_e2e_real.py`, one test in `tests/test_doctor.py`). `test_all.sh` removes `AQT_*` variables, so run these with pytest directly inside `aqt-sensei/`. Manual checks that need a real agent session are described in `aqt-quarantine/docs/claude-code.md`, `aqt-change/docs/claude-code.md`, `aqt-sensei/docs/manual-verification.md` and `aqt-validate/docs/usage.md`.
+| Job | Runtime and coverage configured in the workflow |
+| --- | --- |
+| Linux package suites | Ubuntu's `ubuntu-latest` runner on Python 3.11, 3.12 and 3.13, plus Ubuntu 24.04 on 3.12. CI installs box and test tools and runs AQT's fixed admin script. The stock 24.04 job leaves strace for that script to install. |
+| Linux native arm64 | Ubuntu 24.04 on 3.12, Egress and UI suites. The workflow checks JUnit results for the required terminal ioctl, observed-session and Linux read/mount cases and fails if those cases were absent or skipped. |
+| macOS | Intel macOS runner on 3.12. Package suites include real Seatbelt launcher tests, prepared Codex hooks and observed pi. The workflow uploads session evidence from the Activity acceptance test. |
+| Windows | Windows runner on 3.12 with LF checkout and UTF-8. Git Bash runs the suites and demo. Windows Activity tests exercise job and recorder behavior, and the workflow uploads a recorded session. |
+| Packaging and dependency checks | Distribution build with strict Twine check, installed-wheel smoke check and a third-party `pip-audit` job. |
 
-### 9.3 The demo
+The observed pi test starts the actual pi executable with a local
+stand-in for the model. It exercises a shell tool, a protected read
+refusal, the journal and matching trail hook events. On Linux it also
+checks a link to the observed child program. CI installs its pinned
+pi package and sets `PI_TEST_PATH`. With that variable set, a missing
+pi or Node.js, or a Node version below 22.21, **fails** the fixture.
+Without it, the same prerequisites can cause a local skip. The
+Linux Activity prerequisite also fails on GitHub Actions when the
+box is unavailable. These probes are evidence of what the workflow
+exercises. Current run results remain unverified here.
+[Observed pi probe](../aqt-egress/tests/test_activity_pi.py),
+[Linux box acceptance](../aqt-egress/tests/test_box.py),
+[macOS Activity acceptance](../aqt-egress/tests/test_activity_macos.py),
+[Windows Activity acceptance](../aqt-ui/tests/test_activity_windows.py),
+[CI jobs](../.github/workflows/ci.yml).
 
-`examples/demo/run_demo.py` wires all eight packages together offline in about ten seconds. It isolates `HOME`, the XDG directories and `TMPDIR` in a fresh temporary directory, runs `aqt-trail serve` on a temporary socket, sets `AQT_SINK` to it, and drives the tools mostly through their command lines, with the documented test injection for the two simulated people (DEMO ONLY passphrases) and the TEST ONLY time-stamp authority. It exits 0 only when every expected outcome occurred. `--keep` keeps the temporary directory so that you can inspect the trail with `aqt-trail --state <dir>/state/aqt/trail list`; `--out DIR` chooses where readable outputs go (default `examples/demo/output/`, which is git-ignored).
+### 9.3 Package build and desktop artifacts
 
-Started from inside an agent session, the demo's ALCOA++ report fails *attributable*: the writer sees the outer agent in the process chain of the simulated humans. The demo expects and reports this.
+| Script | Responsibility |
+| --- | --- |
+| [check_versions.py](../scripts/check_versions.py) | Checks one version across the Python distributions, Tauri and Cargo manifests and versioned citation metadata. With `--tag`, checks that the supplied tag string is `v<version>` and that the versioned citation has a release date. |
+| [build_dist.sh](../scripts/build_dist.sh) | Builds from a temporary `git archive HEAD` copy. Rewrites package README links for the revision, builds sdists and wheels with `uv build --no-sources` and runs `twine check --strict`. |
+| [clean_install_check.sh](../scripts/clean_install_check.sh) | Builds packages or takes `--dist <directory>`, installs the built wheels into a fresh environment outside the checkout, checks module and executable locations and runs CLI smoke commands, vectors, status and the integration demo test. |
+| [release_notes.py](../scripts/release_notes.py) | Collects the requested version's section from every package changelog. A manual dry run can allow sections marked unreleased. |
+| [desktop_release.py](../scripts/desktop_release.py) | Checks the update asset set, signs it when the signing secret is available, creates `latest.json` and writes `SHA256SUMS`. |
+| [test_all.sh](../scripts/test_all.sh) | Runs isolated package suites, with demo and release-helper tests for the full selection. |
 
-### 9.4 CI
+The one-version rule keeps the suite at 0.5.0. Python package
+metadata and module versions, supported internal dependency ranges,
+the desktop metadata and its lockfiles, changelogs and `CITATION.cff`
+are updated together. The version checker covers the distribution and
+desktop manifests listed above. Maintainers align the remaining version strings separately.
+[Version check implementation](../scripts/check_versions.py),
+[release instructions](../RELEASING.md),
+[desktop package metadata](../aqt-desktop/package.json),
+[citation metadata](../CITATION.cff).
 
-`.github/workflows/ci.yml` runs on every push and pull request on `ubuntu-latest` with Python 3.11, 3.12 and 3.13. It installs `uv`, `bubblewrap`, `tmux` and `nftables`, then runs `scripts/test_all.sh` (aqt-egress is skipped on Python 3.11); further jobs run `scripts/clean_install_check.sh`, build the packages as a release does (`scripts/build_dist.sh`, 9.5) and audit the third-party dependencies of all packages with `pip-audit`. `.github/workflows/desktop.yml` builds the desktop app on every push to a branch: the AppImage and the .deb on Ubuntu 24.04 and the .dmg on macOS 15 for Apple silicon and Intel, each smoke-tested (`aqt-desktop/scripts/smoke.sh`: the window, the core's first answer, the bundle's `aqt`), as the artifacts `aqt-desktop-<platform>`. The `.github/workflows/ci.yml` files inside the package folders are path-filtered workflows for a package that lives in its own repository; GitHub Actions runs only the root workflow in this monorepo.
+Root [desktop.yml](../.github/workflows/desktop.yml) runs on branch
+pushes and pull requests or as a called workflow. It freezes a
+Python core per target and smoke-tests the installed or mounted
+bundles. Linux builds x86_64 AppImage and Debian installers and
+tests both under Xvfb. macOS builds native arm64 and Intel DMGs and
+`.app.tar.gz` update archives and checks the ad-hoc app signature.
+Windows builds an x64 per-user NSIS installer and tests install,
+CLI visibility, launch and uninstall. The macOS app uses ad-hoc
+signing. The release packaging currently has no Apple Developer ID
+or Windows publisher certificate. [Bundle configuration](../aqt-desktop/src-tauri/tauri.bundle.conf.json),
+[macOS build](../aqt-desktop/scripts/build-macos.sh),
+[Windows smoke script](../aqt-desktop/scripts/smoke-windows.ps1).
 
-### 9.5 Packaging and releases
+### 9.4 Release, updater assets and Zenodo
 
-Each package folder is one distribution (a wheel and an sdist), built by hatchling; the umbrella `agent-quality-toolkit` (folder `aqt-cli`) depends on the eight packages and aqt-ui, and on aqt-egress through its `egress` extra (Python 3.12+). The `[tool.uv.sources]` tables point the dependencies between the packages at the neighbouring folders, so `uv pip install` in a clone takes every AQT package from the clone; builds use `uv build --no-sources`, so the built metadata names only package names and version ranges. All packages and the desktop app are released together under one version, the tag `v<version>`; `scripts/check_versions.py` also checks the app's `tauri.conf.json` and `Cargo.toml`. For now a release is published on GitHub only; users download the app or install from a clone at the tag (manual, chapter 1).
+Root [release.yml](../.github/workflows/release.yml) is triggered by
+a `v*` tag push or by manual dispatch. The tag run verifies the
+version, builds and checks the wheels, calls the desktop workflow and
+collects the artifacts. The release job creates the GitHub release
+for the existing tag using the aggregated notes and the collected
+files. Manual dispatch produces release artifacts for inspection.
+The TestPyPI and PyPI jobs are gated on repository variable
+`PUBLISH_PYPI` being `true`. The current release instructions
+keep PyPI off. If enabled, the configured sequence uses TestPyPI and
+its smoke check before production publishing on a tag, with that
+job assigned to the `pypi` environment. Live repository variables
+and environment approval settings were outside this source review.
+[Workflow](../.github/workflows/release.yml),
+[release procedure](../RELEASING.md).
 
-`.github/workflows/release.yml` runs on such a tag. It builds: `scripts/check_versions.py` (one version, equal to the tag, also in `CITATION.cff`), `scripts/release_notes.py` (the version's section of every CHANGELOG), `scripts/build_dist.sh` (README links, build, `twine check --strict`). It verifies: `scripts/clean_install_check.sh --dist`, a clean install from the built files. It calls `desktop.yml` for the installers of every platform job there, so a new platform needs no change to the release. The job `release-files` puts the packages and the installers into one folder and runs `scripts/desktop_release.py`: with the updater key (the repository secret `TAURI_SIGNING_PRIVATE_KEY`, seen by this job only) it signs each update file with `tauri signer sign --app-version` and writes the manifest `latest.json`, which it checks against the public key in the app config; without the key there is no manifest, and a tag whose app expects one fails; then `SHA256SUMS` of every file. Then it creates a GitHub release with all these files attached and the CHANGELOG notes as its text; Zenodo archives that release (the source code of the tag) and gives it a DOI. The jobs for TestPyPI (an upload and an install from there with `uv tool install`) and PyPI (behind the `pypi` environment, which waits for the owner's approval) run only when the repository variable `PUBLISH_PYPI` is `true`; their uploads use trusted publishing (OpenID Connect between GitHub and PyPI, with attestations). Started by hand (`workflow_dispatch`), the workflow is a dry run: it builds and verifies, keeps every release file as the artifact `release-files`, uploads to TestPyPI only when PyPI is switched on, and creates no release. Each job has only the permissions it needs, and every action is pinned to an exact release tag. [RELEASING.md](../RELEASING.md) has the one-time setup, the steps of a release and [what PyPI still needs](../RELEASING.md#later-pypi).
+The release-files job alone receives the private updater credentials
+from the repository's secret store. It uses the Tauri signer to sign
+the AppImage, Debian package, macOS update archives and NSIS update
+installer for the requested application version. It checks the
+signature key identifier against the public configuration. The
+manifest contains the version and each target's asset URL and
+signature. It is the asset and version that are signed. The app
+checks both during download and installation. A tag build configured
+to check for updates fails when it cannot supply the signed manifest.
+A run without updater signing and without that tag requirement can
+produce installers and checksums without an update manifest.
+[Release signing](../scripts/desktop_release.py),
+[updater](../aqt-desktop/src-tauri/src/updates.rs),
+[workflow job](../.github/workflows/release.yml).
 
-PyPI will show each README as the project page, where links relative to the repository lead nowhere. `scripts/pypi_readmes.py --ref REF` rewrites the relative links and images of every package README (the file its `pyproject.toml` names) to absolute URLs at that tag or commit: files and folders on `github.com/…/blob|tree/REF/…`, images on `raw.githubusercontent.com/…/REF/…`. It leaves code blocks, code spans, absolute URLs and `#` anchors alone, and fails, writing nothing, when a link points at a missing file or outside the repository or would stay relative. `build_dist.sh` runs it in a throw-away copy of the committed tree (`git archive HEAD`), so the repository's READMEs keep their relative links. It is kept for the later PyPI release; the built files already carry the rewritten READMEs.
+The release procedure uses the Zenodo GitHub integration to archive
+the tagged source. The installers and wheels are GitHub assets.
+`CITATION.cff` contains the release metadata and the concept DOI
+`10.5281/zenodo.24183902`. A version DOI identifies a particular
+archive. The concept DOI identifies the series. These are publication
+paths described by the repository. The public release, version DOI,
+archive contents and deployed update remain unverified here.
+[Citation metadata](../CITATION.cff),
+[Zenodo release procedure](../RELEASING.md#one-time-setup-owner-zenodo).
 
----
+### 9.5 Evidence for this guide
 
-## 10. Extending the suite
+The package interfaces, transport paths, fixtures, CI definitions and
+release scripts were checked in the local source at the revision
+named at the top. The read-only version check with tag argument
+`v0.5.0` returned `0.5.0`. The release-notes script found that
+version in all eleven package changelogs. Help output was checked
+for the umbrella CLI, project init, Trail hooks, the stdio core
+and Egress run in an existing virtual environment. The platform and
+installer coverage above describes test source and workflow jobs.
+Live harness and Keychain behavior, service installation, builds,
+packaged applications and update delivery remain unverified here.
 
-### 10.1 A detector plug-in
+## 10. Developing and extending the suite
 
-A detector is any object with `name`, `version` and `score(text) -> DetectorResult`. The interface lives in `aqt_quarantine.detectors`, which imports only the standard library.
+### 10.1 Development setup
 
-```python
-# my_package/detect.py
-from aqt_quarantine.detectors import DetectorResult, Span
+Use Git, uv and a supported Python. Python 3.12 can run the Egress
+extra as well as the other packages. Editable installs resolve the
+packages from the checkout. For an umbrella development environment
+with all eleven packages, run these from the repository root.
 
-class KeywordDetector:
-    name = "keyword"          # the id used in thresholds files and protocols
-    version = "1.0.0"         # change it whenever behaviour changes; it is recorded with every scan
-
-    def __init__(self, **options):            # options come from [[detectors]] or the protocol's options table
-        self.words = options.get("words", ["ignore all previous instructions"])
-
-    def score(self, text: str) -> DetectorResult:
-        lowered = text.lower()
-        spans = [Span(i, i + len(w), "override", "known override phrase")
-                 for w in self.words if (i := lowered.find(w)) >= 0]
-        return DetectorResult(score_ppm=900_000 if spans else 0, spans=spans)
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python \
+    -e 'aqt-spec[schema]' -e aqt-trail -e aqt-signoff -e aqt-change \
+    -e aqt-quarantine -e aqt-sensei -e aqt-validate -e aqt-capa \
+    -e aqt-ui -e aqt-egress -e 'aqt-cli[egress]'
+.venv/bin/aqt --help
 ```
 
-```toml
-# my_package's pyproject.toml
-[project.entry-points."aqt.detectors"]
-keyword = "my_package.detect:KeywordDetector"
-```
+On Windows use `.venv/Scripts/python.exe` and the matching
+`aqt.exe` path. With Python 3.11 omit Egress and install
+`aqt-cli` without `[egress]`. Use a disposable config and
+state area for development workflows that change files or start a
+service. For routine tests use the fixtures and script in section 9.
+The clone, wheel install and desktop use the same CLI and core entry
+points. [Install metadata](../aqt-cli/pyproject.toml),
+[Egress metadata](../aqt-egress/pyproject.toml),
+[contribution guide](../CONTRIBUTING.md).
 
-Contract: `score_ppm` is an integer from 0 to 1,000,000, higher means more suspicious; every span indexes the text that was passed in. Anything else (a float, a span out of range, an exception) is a detector error, and aqt-quarantine holds the content. Use the detector in aqt-quarantine with `[[detectors]] kind = "keyword"` (or `kind = "my_package.detect:KeywordDetector"` without an entry point), and validate it with aqt-validate using `plugin = "keyword"` in the protocol. `aqt-validate detector plugins` lists what is installed. Calibrate a new detector with aqt-validate before using its thresholds; until then, its records say *uncalibrated*. A complete command-line example is `aqt-validate/examples/detectors/keyword_detector.py`.
+For the shell, install Node, Rust, the OS webview build prerequisites
+and uv. From `aqt-desktop/`, `npm ci` installs the locked tooling.
+`npm run build:debug` builds an unbundled app that can point at a
+development core through `AQT_CORE`. `core/build.sh` builds the
+frozen runtime. `scripts/build-linux.sh` builds in an Ubuntu
+container, `scripts/build-bundles.sh` is the Linux or Windows
+native build and `scripts/build-macos.sh` builds the current Mac
+architecture. Platform-specific smoke commands live beside those
+scripts. The standalone SSH end-to-end harness uses a disposable
+server container. [Desktop scripts](../aqt-desktop/package.json),
+[desktop build and smoke instructions](../aqt-desktop/README.md),
+[frontend copy](../aqt-desktop/scripts/sync-frontend.mjs).
 
-### 10.2 A record type
+### 10.2 Conventions for changes
 
-- **Outside the suite:** use `x-<org>.<kind>`, for example `x-acme.deploy`. It needs no registration and passes L1; its payload is not schema-checked.
-- **Inside the suite:** the source of truth is the `TYPES` table in `aqt-spec/scripts/build_schemas.py`: `type -> (summary, actions, meanings, human_reason, data schema)`. A new tool prefix also needs an entry in `TOOLS`, which gives it a `<tool>.refused` type automatically. Then:
-  1. run `python scripts/build_schemas.py` in `aqt-spec/` to regenerate `schemas/registry.json` and `schemas/data/<type>.schema.json`;
-  2. add the type to the table in spec §11 (`tests/test_spec_docs.py` checks that every registered type appears there), and, if other tools will read it, its required `data` fields;
-  3. if a catalogue feature is evidenced by the type, list it in `catalogues/features.yaml`;
-  4. run the aqt-spec tests.
+- Start from the CLI parser, public Python facade or `Core.handle`
+  for a user's real entry point. Global options and exit conventions
+  vary by command. Check the relevant parser and the harness
+  adapter when changing either.
+- Keep the evidence envelope stable. For a new shared record type,
+  update the specification, payload schema generator and registry.
+  Add vectors or a focused test when changes affect canonical bytes,
+  trust or cross-tool interpretation. The existing tooling builds
+  schemas, vectors and catalogue data in the spec tree.
+- Normalize an importer into `Session` and `Event`, then build
+  `trail.import` records through `to_records`. A source hash
+  should identify the specific input and event. Keep normal input
+  and output payloads out of the trail except for the configured
+  masked excerpts.
+- A detector plug-in registers in `aqt.detectors`. It returns an
+  integer score in parts per million and evidence spans following
+  the detector contract. The qualification runner and Quarantine
+  can consume the same plug-in and thresholds file.
+- Keep the browser and desktop frontend in `aqt-ui/src/aqt_ui/static/`.
+  The Tauri build copies those files. When adding a write route,
+  use the core's mutation and decision checks. Carry the viewed hash
+  or version into decision handlers that bind to content. Follow the
+  existing message-code and English/German translation pattern.
+- Keep local tests isolated. Use the existing fixtures for temporary
+  account folders, simulated peers, stand-in agents and local model
+  servers. Keep regulatory catalogue text in the catalogue sources
+  and cite the underlying clause.
 
-Rules: within 0.1, payload schemas may only add optional fields. Use integer `_ppm` and `_ms` units, never floats. Store hashes and short excerpts instead of large or sensitive texts. A human decision type should set `human_reason`. Changes to types or fields that other tools read need a spec change first (`CONTRIBUTING.md`).
-
-### 10.3 An importer
-
-Importers live in `aqt-trail/src/aqt_trail/importers.py`. There is no plug-in mechanism yet: add a reader function and register it in the module-level `READERS` dictionary; the `aqt-trail import` command takes its choices from that dictionary.
-
-```python
-def my_harness_session(path, *, excerpt_chars: int = 160) -> Session:
-    session = Session("my-harness-session", "my-harness")    # format, harness name
-    for number, line in safe_lines(path):                     # owner, symlink and link-count checks
-        entry = json.loads(line)
-        ...
-        session.id = session.id or entry["session"]
-        session.events.append(Event(
-            "prompt",                                         # action of the trail.import record
-            entry.get("id") or f"line:{number}",              # event id within the source
-            _line_hash(line),                                 # source_hash: makes re-imports idempotent
-            entry.get("timestamp"),                           # source time (RFC 3339), kept in data.source_time
-            {"prompt_sha256": value_hash(entry["text"]),
-             "prompt_excerpt": excerpt(entry["text"], excerpt_chars)}))   # masked, length-limited
-    return session
-
-READERS["my-harness"] = my_harness_session
-```
-
-`to_records` turns a `Session` into `trail.import` records with the actor `agent:<harness>:<session id>`, `data.source = {format, session, event_id}`, `data.source_hash` and a deterministic record ID. Event fields must not use the reserved names `source`, `source_hash` or `source_time`. Never store full texts: use `value_hash` and `excerpt`. Add a synthetic fixture under `aqt-trail/tests/fixtures/` (structure only, no real content) and a test in `tests/test_importers.py`.
-
-### 10.4 A catalogue item
-
-Catalogues are YAML files in `aqt-spec/catalogues/`, licensed CC BY 4.0. Each file has a `source` block (`document`, `version`, `status`, `consulted`, `basis`) and `items`:
-
-```yaml
-  - id: part11:11.70                  # <catalogue>:<clause as numbered in the source>
-    clause: "11.70"
-    title: Signature/record linking
-    paraphrase: In your own words, at most two sentences and 400 characters.
-    supported_by: [spec.signature, signoff.signature]   # feature IDs from features.yaml
-    user_must: What the user still has to do.
-    verified: true                    # false needs a note saying what was not checked
-```
-
-New features go into `catalogues/features.yaml` (`package`, `description`, `records`, where every record type must be registered). Then run `python scripts/build_crosswalk.py` (needs PyYAML, part of the `test` extra) to regenerate `crosswalk.md` and `catalogues/catalogues.json`. The tests check that the generated files are current, that every feature is cited by some item, that IDs cited by other tools exist, and that no wording claims compliance. A new catalogue also needs its ID in `ORDER` in `build_crosswalk.py` and in the published list of spec §13. Paraphrase in your own words; never copy long quotes; cite the clause as numbered in the source and say which text you checked.
-
----
-
-## 11. Reference: environment variables and conventions
-
-### 11.1 Environment variables
-
-| Variable | Used by | Meaning |
-|---|---|---|
-| `AQT_SINK` | All tools | `file:/path.jsonl` or `unix:/path.sock`; unset: the trail writer when one answers or a trail exists, else `$XDG_STATE_HOME/aqt/evidence.jsonl` (section 3.1) |
-| `AQT_EVIDENCE` | All readers | Colon-separated JSONL files to read records from; files named `trail.jsonl` are read first (section 3.6) |
-| `AQT_ACTOR` | aqt-trail, aqt-signoff, aqt-change, aqt-validate, aqt-capa | Claimed actor ID (never turns an agent context into a human in aqt-change) |
-| `AQT_AGENT_SESSION` | Human check; aqt-change, aqt-capa, aqt-validate session IDs | Marks an agent session; set to `1` inside the aqt-sensei sandbox and to the egress session ID inside the aqt-egress box |
-| `AQT_EGRESS_SESSION` | Set by aqt-egress inside the box | The egress session ID, for matching records of hooks inside the box to the session |
-| `AQT_EGRESS_TEST` | aqt-egress tests | JSON test options (local test servers, their CA); removed from the box's environment and named in the session record when set |
-| `AQT_TRAIL_STATE` | aqt-trail | Trail state directory |
-| `AQT_SIGNERS`, `AQT_KEYS_DIR` | aqt-signoff, aqt-quarantine, aqt-trail | Signer registry and key directory |
-| `AQT_SIGNOFF_CONFIG`, `AQT_SIGNOFF_STATE` | aqt-signoff | Configuration file; state directory |
-| `AQT_CHANGE_CONFIG`, `AQT_CHANGE_STATE` | aqt-change | Configuration file; ledger directory |
-| `AQT_SENSEI_CONFIG`, `AQT_SENSEI_STATE`, `AQT_SENSEI_RUNTIME`, `AQT_SENSEI_TOKEN` | aqt-sensei | Configuration, state, runtime directory, owner token |
-| `AQT_SENSEI_SOCKET`, `AQT_SENSEI_ROLE`, `AQT_SENSEI_PAIR` | aqt-sensei sandbox | Set by the bridge for the `sensei` shim |
-| `AQT_SENSEI_HERDR_BIN` | aqt-sensei | Path of the Herdr binary |
-| `AQT_SENSEI_REAL` | aqt-sensei tests | `1` enables the opt-in tests with real tmux and bubblewrap |
-| `AQT_QUARANTINE_CONFIG`, `AQT_QUARANTINE_STATE`, `AQT_QUARANTINE_THRESHOLDS` | aqt-quarantine | Configuration, state, thresholds file |
-| `AQT_VALIDATE_CONFIG`, `AQT_VALIDATE_STATE` | aqt-validate | Configuration, state |
-| `AQT_CAPA_DB` | aqt-capa | SQLite index path |
-
-### 11.2 Conventions shared by every command
-
-- One console script per package, `argparse` subcommands, `--json` for machine-readable output. Global options such as `--json` and `--config` are accepted before or after the subcommand.
-- Exit codes: **0** ok, **1** check failed or refused, **2** usage or runtime error. Hooks follow their harness's protocol instead (for Claude Code, exit 2 blocks).
-- Configuration is TOML at `$XDG_CONFIG_HOME/aqt/<tool>.toml`, read with the standard library; every path can be overridden by a flag or an environment variable. Example files are in each package's `examples/`.
-- Services listen on Unix sockets only. The exceptions are aqt-ui on `127.0.0.1` and aqt-egress's listeners, which exist only inside the network namespace of its box.
-- Network access is off unless the user configures it.
+[Spec generation](../aqt-spec/scripts),
+[import contract](../aqt-trail/src/aqt_trail/importers.py),
+[detector contract](../aqt-quarantine/docs/detectors.md),
+[frontend integration](../aqt-desktop/scripts/sync-frontend.mjs),
+[message codes](../aqt-spec/src/aqt_evidence/messages.py),
+[UI translations](../aqt-ui/src/aqt_ui/static/i18n.js),
+[API guards](../aqt-ui/src/aqt_ui/core.py),
+[contribution guide](../CONTRIBUTING.md).
