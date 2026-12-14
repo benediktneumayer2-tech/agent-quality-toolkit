@@ -138,15 +138,34 @@ BOX = {"linux": {"available": True, "reason_code": "available", "fix": "none"},
        "macos": {"available": True, "reason_code": "available", "fix": "none"},
        "windows": {"available": False, "reason_code": "unsupported", "fix": "unsupported"},
        "no box": {"available": False, "reason_code": "probe_failed", "fix": "unsupported"}}
-HOOKS_MISSING = "AQT's hooks for Claude Code are missing in {project}, so it reports no steps there. You can add them under More › Projects."
+NO_STEPS = "AQT's hooks for Claude Code's steps are missing in {project}, so it reports no steps there."
+NO_PAGES = "AQT's page check for Claude Code is missing in {project}, so pages it fetches there are not checked."
+UNCHECKED = "AQT has not checked its hooks for Claude Code in {project}."
+ADD_HOOKS = "You can check and add them under More › Projects."
+RESTART = "Already running Claude Code in this folder? Close it: a new start loads AQT's hooks."
+STILL_REPORTS = "Its hooks still report each step. Such sessions show as “Not observed”."
+HOOKS = {"aqt-trail": [("SessionStart", None), ("UserPromptSubmit", None), ("PreToolUse", "*"), ("PostToolUse", "*"), ("Stop", None),
+                       ("SessionEnd", None)],
+         "aqt-quarantine": [("UserPromptSubmit", None), ("PostToolUse", "WebFetch|WebSearch|mcp__.*")]}
+
+
+def hooks_check(*tools, data=True):
+    """The claude.hooks check of a folder where the hooks of these tools are missing (as aqt project status reports it)."""
+    if not tools:
+        return {"id": "claude.hooks", "result": "ok"}
+    missing = [{"tool": tool, "event": event, "matcher": matcher, "command": f"{tool} hook claude-code"}
+               for tool in tools for event, matcher in HOOKS[tool]]
+    return {"id": "claude.hooks", "result": "fail", **({"data": {"target": ".claude/settings.json", "missing": missing}} if data else {})}
 JOURNAL = ("AQT keeps a journal of each observed session on this computer, with program arguments and, depending on the file, "
            "its changes. It is not in the log export, and excerpt_chars = 0 limits excerpts in the log only, not this journal.")
 
 
-def first_start(app_module, platform, *, hooks=True, box=None, steps=(), lang="en"):
-    """The first run's start screen right after Connect, with AQT's Claude Code hooks ticked or unticked there."""
+def first_start(app_module, platform, *, hooks=True, box=None, steps=(), lang="en", check=None):
+    """The first run's start screen right after Connect, with AQT's Claude Code hooks ticked or unticked there (or the
+    claude.hooks check given)."""
+    check = check or (hooks_check() if hooks else hooks_check("aqt-trail", "aqt-quarantine"))
     connect = {"ok": True, "root": NEW, "errors": {}, "done": ["ui.project", "instructions"] + (["claude.hooks"] if hooks else []),
-               "checks": [{"id": "claude.hooks", "result": "ok" if hooks else "fail"}, {"id": "ui.project", "result": "ok"}]}
+               "checks": [check, {"id": "ui.project", "result": "ok"}]}
     responses = {**RESPONSES, "/api/setup/state": {"step": "project", "done": ["cover", "recorder", "you"], "resume": True},
                  "/api/projects/connect": connect, "/api/setup/box": BOX[box or platform],
                  "/api/sessions": {"sessions": [], "id": "s-first-0001"}}
@@ -179,24 +198,62 @@ def test_the_first_start_explains_this_platform_and_starts_observed(app_module, 
 
 def test_the_first_run_shows_whether_claude_codes_hooks_are_in_the_folder(app_module):
     """Astra 5: hooks unticked at Connect are not shown as reporting, on the start screen or in the summary."""
-    restart = "Already running Claude Code in this folder? Close it: a new start loads AQT's hooks."
-    assert restart in first_start(app_module, "linux")["words"]
+    assert RESTART in first_start(app_module, "linux")["words"]
     for box in ("linux", "no box"):
         words = first_start(app_module, "linux", hooks=False, box=box)["words"]
-        assert HOOKS_MISSING.format(project="new") in words and restart not in words
-        assert "Its hooks still report each step. Such sessions show as “Not observed”." not in words
-    without = {**PROJECT, "checks": [{**c, "result": "fail"} if c["id"] == "claude.hooks" else c for c in PROJECT["checks"]]}
+        assert " ".join([NO_STEPS, NO_PAGES, ADD_HOOKS]).format(project="new") in words and RESTART not in words
+        assert STILL_REPORTS not in words
     responses = {**RESPONSES, "/api/setup/state": {"step": "tray", "resume": True}, "/api/setup/box": BOX["linux"],
                  "/api/settings/autostart": {"available": False}}
     summary = render(app_module, "/welcome", platform="linux", projects=[PROJECT["root"]], responses=responses)["words"]
     assert "Claude Code in shop, however you start it." in summary
+    without = {**PROJECT, "checks": [hooks_check("aqt-trail", "aqt-quarantine") if c["id"] == "claude.hooks" else c
+                                     for c in PROJECT["checks"]]}
     responses["/api/projects"] = {**RESPONSES["/api/projects"], "projects": [without]}
     summary = render(app_module, "/welcome", platform="linux", projects=[PROJECT["root"]], responses=responses)["words"]
-    assert "Claude Code in shop, however you start it." not in summary
+    assert "Claude Code in shop, however you start it." not in summary and "Not Claude Code yet." in summary
     assert not [word for word in summary if word.startswith("AQT checks pages that Claude Code fetches")]
-    assert HOOKS_MISSING.format(project="shop") in " ".join(summary)
+    assert " ".join([NO_STEPS, NO_PAGES, ADD_HOOKS]).format(project="shop") in " ".join(summary)
     german = render(app_module, "/welcome", "de", platform="linux", projects=[PROJECT["root"]], responses=responses)["words"]
-    assert "In shop fehlen die Hooks von AQT für Claude Code, daher meldet es dort keine Schritte." in " ".join(german), german
+    assert "In shop fehlen die Hooks von AQT für die Schritte von Claude Code, daher meldet es dort keine Schritte." in " ".join(german), german
+
+
+def test_the_first_run_names_the_missing_hooks_by_tool_and_an_unknown_state_as_not_checked(app_module):
+    """Nachprüfung 5.3: only the page check missing still reports steps (and says that pages go unchecked there); a hook
+    check that did not run or could not say which hooks are missing is shown as not checked, not as set up."""
+    pages = first_start(app_module, "linux", box="no box", check=hooks_check("aqt-quarantine"))["words"]
+    assert RESTART in " ".join(pages) and STILL_REPORTS in pages
+    assert " ".join([NO_PAGES, ADD_HOOKS]).format(project="new") in " ".join(pages)
+    assert not [word for word in pages if NO_STEPS.format(project="new") in word]
+    unknown = first_start(app_module, "linux", box="no box", check=hooks_check("aqt-trail", data=False))["words"]
+    assert " ".join([UNCHECKED, ADD_HOOKS]).format(project="new") in unknown
+    assert RESTART not in " ".join(unknown) and STILL_REPORTS not in unknown
+
+    responses = {**RESPONSES, "/api/setup/state": {"step": "tray", "resume": True}, "/api/setup/box": BOX["linux"],
+                 "/api/settings/autostart": {"available": False}}
+
+    def summary(*projects, lang="en"):
+        responses["/api/projects"] = {**RESPONSES["/api/projects"], "projects": list(projects)}
+        return " ".join(render(app_module, "/welcome", lang, platform="linux", projects=[p["root"] for p in projects],
+                               responses=responses)["words"])
+
+    def folder(name, check):
+        return {**PROJECT, "root": f"/home/demo/code/{name}",
+                "checks": [check if c["id"] == "claude.hooks" else c for c in PROJECT["checks"]]}
+
+    words = summary(folder("shop", hooks_check("aqt-quarantine")))
+    assert "Claude Code in shop, however you start it." in words
+    assert "AQT checks pages that Claude Code fetches" not in words
+    assert " ".join([NO_PAGES, ADD_HOOKS]).format(project="shop") in words
+    words = summary(folder("shop", hooks_check()), folder("blog", hooks_check("aqt-trail", data=False)),
+                    {**folder("docs", None), "checks": []})
+    assert "Claude Code in shop, however you start it." in words and "AQT checks pages that Claude Code fetches" in words
+    assert " ".join([UNCHECKED, ADD_HOOKS]).format(project="blog, docs") in words
+    words = summary(folder("blog", hooks_check("aqt-trail", data=False)))
+    assert "Claude Code not checked yet." in words and "Claude Code in blog, however you start it." not in words
+    german = summary(folder("blog", hooks_check("aqt-trail", data=False)), lang="de")
+    assert ("AQT hat seine Hooks für Claude Code in blog nicht geprüft. Unter Mehr › Projekte kannst du sie prüfen und "
+            "ergänzen.") in german, german
 
 
 def test_before_the_first_observed_start_the_page_says_what_the_journal_keeps(app_module):
