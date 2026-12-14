@@ -6143,7 +6143,8 @@ function toolNode(u) {
     ]), h("p", { class: "act-said-note" }, icon("message-2"), h("span", { text: tool.tool_origin === "user" ? t("pi reports this command as yours.") : t(AW.toolFrom) }))) : null;
     const saw = u.caused.length ? h("div", { class: "act-saw" },
       h("p", { class: "act-saw-head" }, icon("eye"), h("span", { text: t(AW.aqtSaw) })),
-      h("ol", { class: "act-rows caused", "aria-label": t(AW.aqtSaw) }, u.caused.map(unitNode)))
+      h("ol", { class: "act-rows caused", "aria-label": t(AW.aqtSaw) }, u.caused.map(unitNode)),
+      w.note ? h("p", { class: "act-saw-none quiet" }, icon("info-circle"), h("span", { text: t(w.note) })) : null)
       : w.saw ? h("p", { class: `act-saw-none ${w.saw.tone}` }, icon(w.saw.tone === "warn" ? "alert-triangle" : "eye-off"),
         h("span", { text: w.saw.words.map((x) => t(x)).join(" ") })) : null;
     return h("li", { class: `act-row tool${w.flagged ? " unmatched" : ""}${open ? " open" : ""}${saw ? "" : " alone"}` },
