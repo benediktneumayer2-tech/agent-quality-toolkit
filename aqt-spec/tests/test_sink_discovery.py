@@ -162,6 +162,18 @@ def test_initialised_trail_with_writer_needs_no_probe_in_open_sink(env):
     assert resolve_sink()["writer"] is True and writer.requests[-1] == {"op": "ping"}
 
 
+def test_existing_log_without_identity_still_spools(env):
+    trail = init_trail(env)
+    (trail / "trail.json").unlink()
+    (trail / "trail.jsonl").write_text("{}\n")
+
+    first = record()
+    assert resolve_sink()["kind"] == "unix"
+    open_sink().append(first)
+    assert list(read_jsonl(spool_file())) == [first]
+    assert not (state_dir() / "evidence.jsonl").exists()
+
+
 def test_explicit_aqt_sink_always_wins(env, monkeypatch, capsys):
     writer = env.start()
     init_trail(env)

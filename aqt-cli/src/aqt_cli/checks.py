@@ -497,14 +497,6 @@ def _write_new(path: Path, text: str) -> None:
         handle.write(text)
 
 
-def _count_lines(path: Path) -> int:
-    try:
-        with open(path, "rb") as handle:
-            return sum(1 for line in handle if line.strip())
-    except OSError:
-        return 0
-
-
 def _last_line(path: Path) -> bytes | None:
     """The last line of a file without reading all of it (None for an empty file)."""
     with open(path, "rb") as handle:
@@ -735,15 +727,25 @@ def check_command(ctx: Context) -> Result:
 
 
 def check_trail_init(ctx: Context) -> Result:
+    from aqt_trail.state import check_identity
+    from aqt_trail.writer import WriterBusy
+
     config = _trail()
-    if config.meta_path.exists():
-        return Result(OK, Text("cli.check.trail.ok", "trail {log_id} in {state}", log_id=config.meta()["log_id"],
-                               state=str(config.state)))
     external = _writer_head(config)
     if external:
-        return Result(OK, f"no trail state here, but a writer serves trail {external.get('log_id')} on "
-                          f"{config.socket_path} (separate-user mode)")
-    return Result(FAIL, Text("cli.check.trail.missing", "no trail in {state}", state=str(config.state)), "aqt-trail init")
+        if not config.meta_path.exists():
+            return Result(OK, f"writer serves trail {external.get('log_id')} on {config.socket_path}")
+        meta = external
+    elif os.path.lexists(config.meta_path) or os.path.lexists(config.trail_path):
+        try:
+            meta = check_identity(config)
+        except (OSError, ValueError, WriterBusy) as error:
+            return Result(FAIL, str(error), can_apply=False)
+    else:
+        return Result(FAIL, Text("cli.check.trail.missing", "no trail in {state}", state=str(config.state)),
+                      "aqt-trail init")
+    return Result(OK, Text("cli.check.trail.ok", "trail {log_id} in {state}", log_id=meta["log_id"],
+                           state=str(config.state)))
 
 
 def step_trail_init(ctx: Context) -> None:
@@ -885,14 +887,24 @@ def step_writer(ctx: Context) -> None:
 
 def check_spool(ctx: Context) -> Result:
     from aqt_evidence import spool_file
-    count = _count_lines(spool_file())
+    from aqt_evidence.sink import spool_status
+
+    path = spool_file()
+    data = spool_status(path)
+    if data.get("error"):
+        return Result(WARN, data["error"], data=data, can_apply=False)
+    count = data["spooled"]
+    if data["unreadable"] or data["refused"]:
+        detail = f"spool has {data['waiting']} waiting, {data['unreadable']} unreadable and {data['refused']} refused"
+        if data.get("refused_path"):
+            detail += f". Originals saved in {data['refused_path']}"
+        return Result(WARN, detail, "aqt-trail drain" if count else None, data=data, can_apply=bool(count))
     if not count:
-        return Result(OK, Text("cli.check.spool.empty", "spool empty"))
-    waiting = (Text("cli.check.spool.one", "1 record waits in {path} and is not in the trail yet", path=str(spool_file()))
+        return Result(OK, Text("cli.check.spool.empty", "spool empty"), data=data)
+    waiting = (Text("cli.check.spool.one", "1 record waits in {path} and is not in the trail yet", path=str(path))
                if count == 1 else Text("cli.check.spool.many", "{n} records wait in {path} and are not in the trail yet",
-                                       n=count, path=str(spool_file())))
-    return Result(WARN, waiting,
-                  "aqt-trail drain", data={"spooled": count})
+                                       n=count, path=str(path)))
+    return Result(WARN, waiting, "aqt-trail drain", data=data)
 
 
 def step_spool(ctx: Context) -> None:

@@ -12,7 +12,8 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
-from aqt_evidence import SinkError, platform, writer_request
+from aqt_evidence import SinkError, writer_request
+from aqt_evidence.sink import append_spool_bytes, spool_batch
 
 from .config import spool_path
 
@@ -31,16 +32,7 @@ def request(socket_path: str | os.PathLike, payload: dict, *, timeout: float = 5
 
 def spool_append(record: dict, path: str | os.PathLike | None = None) -> Path:
     path = Path(path) if path else spool_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = platform.open_fd(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "ab") as handle:
-        platform.lock(handle)
-        try:
-            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        finally:
-            platform.unlock(handle)
+    append_spool_bytes(path, json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n")
     return path
 
 
@@ -51,32 +43,8 @@ def locked_spool(path: str | os.PathLike | None = None):
     An unparseable line is passed on as a string, so the writer records it as
     a refusal instead of dropping it silently.
     """
-    path = Path(path) if path else spool_path()
-    if not path.exists():
-        yield [], (lambda: None)
-        return
-    fd = platform.open_fd(path, os.O_RDWR)
-    with os.fdopen(fd, "rb+") as handle:
-        platform.lock(handle)
-        try:
-            entries = []
-            for line in handle.read().splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    entries.append(json.loads(line))
-                except ValueError:
-                    entries.append(line.decode("utf-8", "replace"))
-
-            def clear():
-                handle.seek(0)
-                handle.truncate(0)
-                handle.flush()
-                os.fsync(handle.fileno())
-
-            yield entries, clear
-        finally:
-            platform.unlock(handle)
+    with spool_batch(path or spool_path()) as batch:
+        yield batch.records, batch.clear
 
 
 class TrailClient:

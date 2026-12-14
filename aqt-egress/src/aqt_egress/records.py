@@ -11,14 +11,13 @@ without following symlinks), never in the shared spool, which the box can write 
 
 from __future__ import annotations
 
-import json
-import os
 import queue
 import sys
 import threading
 from pathlib import Path
 
-from aqt_evidence import SinkUnavailable, SocketSink, actor, canonical_json, new_record, open_sink, platform
+from aqt_evidence import SinkUnavailable, SocketSink, actor, canonical_json, new_record, open_sink
+from aqt_evidence.sink import append_spool_bytes, spool_batch
 
 from .settings import egress_state, private_dir
 
@@ -30,18 +29,10 @@ def spool_path() -> Path:
     return egress_state() / SPOOL_NAME
 
 
-def _open_spool(path: Path, flags: int) -> int:
-    private_dir(path.parent)
-    return platform.open_nofollow(path, flags | platform.O_CLOEXEC, 0o600)
-
-
 def spool_append(record: dict, path: Path | None = None) -> None:
-    fd = _open_spool(path or spool_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-    with os.fdopen(fd, "ab") as handle:
-        platform.lock(handle)
-        handle.write(canonical_json(record) + b"\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    path = path or spool_path()
+    private_dir(path.parent)
+    append_spool_bytes(path, canonical_json(record) + b"\n", nofollow=True)
 
 
 class EgressSink:
@@ -69,25 +60,19 @@ class EgressSink:
 def drain_spool(sink: EgressSink | None = None) -> dict:
     """Send the records waiting in aqt-egress's spool to the trail writer ({"op": "drain"})."""
     sink = sink or EgressSink()
-    if sink.socket is None or not sink.spool.exists():
-        return {"drained": 0}
-    fd = _open_spool(sink.spool, os.O_RDWR)
-    with os.fdopen(fd, "r+b") as handle:
-        platform.lock(handle)
-        entries = [json.loads(line) for line in handle.read().splitlines() if line.strip()]
-        if not entries:
-            return {"drained": 0}
-        try:
-            answer = sink.socket.request({"op": "drain", "records": entries, "source": "aqt-egress spool"})
-        except SinkUnavailable as error:
-            return {"drained": 0, "waiting": len(entries), "error": str(error)}
-        if not answer.get("ok"):
-            return {"drained": 0, "waiting": len(entries), "error": answer.get("message", "drain refused")}
-        handle.seek(0)
-        handle.truncate()
-        handle.flush()
-        os.fsync(handle.fileno())
-    return {"drained": len(entries), "appended": answer.get("appended", 0)}
+    try:
+        with spool_batch(sink.spool, nofollow=True) as batch:
+            if sink.socket is None:
+                result = batch.counts()
+                if batch.lines:
+                    result["error"] = "no writer socket configured"
+            else:
+                result = batch.send(sink.socket.request, source="aqt-egress spool")
+    except OSError as error:
+        return {"drained": 0, "waiting": None, "unreadable": None, "refused": None,
+                "error": f"could not drain private spool: {error}"}
+    drained = result["appended"] + result["already_stored"] if result.get("ok") else 0
+    return {"drained": drained, **result}
 
 
 class RecordWriter:

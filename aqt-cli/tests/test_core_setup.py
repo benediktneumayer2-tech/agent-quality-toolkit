@@ -121,6 +121,26 @@ def test_recorder_reports_the_lock_when_its_socket_is_unreachable():
         writer.close()
 
 
+def test_recorder_setup_explains_missing_identity_and_preserves_log():
+    config = load_config()
+    init_state(config)
+    writer = open_writer(config)
+    try:
+        writer.write_internal("trail.event", "before")
+    finally:
+        writer.close()
+    original = config.trail_path.read_bytes()
+    config.meta_path.unlink()
+    core = core_for()
+    try:
+        _, answer = post(core, "/api/setup/apply", {"check": "writer"})
+        assert not answer["ok"] and "missing" in answer["details"]["error"]
+        assert str(config.meta_path) in answer["details"]["error"]
+        assert config.trail_path.read_bytes() == original and not config.meta_path.exists()
+    finally:
+        core.recorder.close()
+
+
 def home_text() -> str:
     """Every readable text file under the test HOME and XDG folders."""
     out = []

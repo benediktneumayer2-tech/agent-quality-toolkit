@@ -10,10 +10,12 @@ import getpass
 import json
 import os
 import sys
+from contextlib import closing
 from pathlib import Path
 
 from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_context, load_public_key, load_signer,
                           new_id, new_record, platform, require_human, state_dir, subject)
+from aqt_evidence.sink import spool_batch, spool_status
 
 from . import __version__, anchors, importers
 from .alcoa import alcoa_report, export_dry_run, render as render_alcoa
@@ -22,7 +24,7 @@ from .config import load_config, spool_path
 from .export import export_bundle, render_html, render_markdown, row, select, verify_bundle
 from .review import (ReviewRefused, anchored_seq, build_review, check_worksheet, describe_params, is_test_anchor,
                      is_writer_record, load_profile, refusal_record, run_review, save_worksheet)
-from .server import drain_local_spool, run_service
+from .server import run_service
 from .signers import check_enrolment, key_file, load_registry, registry_keys
 from .state import init_state, open_writer, read_records, service_keys
 from .text import printable
@@ -114,8 +116,9 @@ def cmd_status(args, config):
     records = _records(config)
     test_mode = _test_mode(args, config)
     anchors_ = [r for r in records if anchored_seq(r, test_tsa=test_mode) is not None]
-    with locked_spool() as (entries, _clear):
-        pending = len(entries)
+    spool = spool_status(spool_path())
+    if "error" in spool:
+        spool["spool_error"] = spool.pop("error")
     try:
         signers = load_registry()
     except (ValueError, OSError):
@@ -123,7 +126,7 @@ def cmd_status(args, config):
     reviews = [r for r, status, _ in review_statuses(records, signers=signers) if status == "valid"]
     value = {"writer": "running" if up else "not running", "socket": str(config.socket_path),
              "records": len(records), "head_seq": records[-1]["chain"]["seq"] if records else None,
-             "spooled": pending, "last_anchor": anchors_[-1]["time"] if anchors_ else None,
+             **spool, "last_anchor": anchors_[-1]["time"] if anchors_ else None,
              "last_review": reviews[-1]["time"] if reviews else None}
     if not test_mode:
         tests = [r for r in records if r.get("type") == "trail.anchor" and r.get("action") == "rfc3161"
@@ -242,7 +245,7 @@ def cmd_import(args, config):
 
 def _direct(config):
     try:
-        return open_writer(config)
+        return closing(open_writer(config))
     except WriterBusy as error:
         raise CliError(f"{error}, but its socket {config.socket_path} does not answer") from error
 
@@ -289,26 +292,25 @@ def cmd_head(args, config):
 
 
 def cmd_drain(args, config):
+    path = spool_path()
     if _service_up(config):
-        with locked_spool() as (entries, clear):
-            if not entries:
-                _out(args, {"appended": 0}, "spool is empty")
-                return 0
-            response = _client(config, 30.0).request({"op": "drain", "records": entries, "source": str(spool_path())})
-            if not response.get("ok"):
-                raise CliError(response.get("message", "drain failed"))
-            clear()
-        _out(args, response, f"appended {response['appended']}, already stored {response['already_stored']}, "
-                             f"refused {response['refused']}")
-        return 0
-    with _direct(config) as writer:
-        result = drain_local_spool(writer)
-    value = {"appended": len(result.appended) if result else 0,
-             "already_stored": len(result.already_stored) if result else 0,
-             "refused": len(result.refused) if result else 0}
-    _out(args, value, f"appended {value['appended']}, already stored {value['already_stored']}, "
-                      f"refused {value['refused']}")
-    return 0
+        with spool_batch(path) as batch:
+            value = batch.send(_client(config, 30.0).request, source=str(path))
+    else:
+        with _direct(config) as writer, spool_batch(path) as batch:
+            if batch.lines:
+                result = writer.drain(batch.records, source=str(path))
+                value = batch.acknowledge(result.reply())
+            else:
+                value = {"appended": 0, "already_stored": 0, **batch.counts()}
+    text = (f"appended {value['appended']}, already stored {value['already_stored']}, "
+            f"waiting {value['waiting']}, unreadable {value['unreadable']}, refused {value['refused']}")
+    if value.get("refused_path"):
+        text += f"\nOriginal lines saved in {value['refused_path']}"
+    if value.get("error"):
+        text += f"\n{value['error']}"
+    _out(args, value, text)
+    return 2 if value.get("error") else 0
 
 
 def _signers(args):

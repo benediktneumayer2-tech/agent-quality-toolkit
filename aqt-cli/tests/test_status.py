@@ -70,7 +70,34 @@ def test_spooled_records_are_a_warning_with_drain_as_fix():
     spool_file().parent.mkdir(parents=True)
     spool_file().write_text('{"id": "rec_1"}\n{"id": "rec_2"}\n')
     spool = by_id(run_checks(Context()))["spool"]
-    assert spool.result == "warn" and spool.fix == "aqt-trail drain" and spool.data == {"spooled": 2}
+    assert spool.result == "warn" and spool.fix == "aqt-trail drain"
+    assert spool.data == {"spooled": 2, "waiting": 2, "unreadable": 0, "refused": 0}
+
+
+def test_unreadable_spool_is_not_reported_empty():
+    spool_file().mkdir(parents=True)
+    spool = checks.check_spool(Context())
+    assert spool.result == "warn" and "cannot read" in spool.explanation
+    assert spool.data["waiting"] is None
+
+
+def test_setup_reports_missing_private_key_for_an_offline_writer():
+    config = _trail_with_records()
+    config.key_path.unlink()
+
+    result = checks.check_trail_init(Context())
+    assert result.result == "fail" and not result.can_apply
+    assert "missing" in result.explanation and str(config.key_path) in result.explanation
+
+
+def test_running_writer_clients_need_no_local_private_key(start_writer):
+    config = _trail_with_records()
+    start_writer()
+    config.key_path.unlink()
+    config.meta_path.unlink()
+
+    result = checks.check_trail_init(Context())
+    assert result.result == "ok" and "trail_test" in result.explanation
 
 
 def test_intact_is_cheap_by_default_and_full_with_verify():

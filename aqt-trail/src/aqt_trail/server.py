@@ -20,10 +20,10 @@ import time
 from pathlib import Path
 
 from aqt_evidence import bytes_hash, canonical_json, platform
+from aqt_evidence.sink import spool_batch
 
 from . import __version__
 from .anchors import checkpoint, record_external_head
-from .client import locked_spool
 from .config import DEFAULTS, Config, load_config, spool_path
 from .observe import observe, peer_credentials, peer_pidfd
 from .state import open_writer
@@ -38,13 +38,12 @@ def drain_local_spool(writer: TrailWriter, path: str | os.PathLike | None = None
     """Drain a spool file the writer process can read; returns the ``DrainResult`` or None."""
     path = Path(path) if path else spool_path()
     try:
-        with locked_spool(path) as (entries, clear):
-            if not entries:
+        with spool_batch(path) as batch:
+            if not batch.lines:
                 return None
-            result = writer.drain(entries, source=str(path), drainer=drainer)
-            clear()
-            return result
-    except PermissionError:
+            result = writer.drain(batch.records, source=str(path), drainer=drainer)
+            return result if batch.acknowledge(result.reply()).get("ok") else None
+    except OSError:
         return None
 
 
@@ -121,8 +120,7 @@ class _Handler(socketserver.BaseRequestHandler):
             if not isinstance(records, list):
                 return {"ok": False, "code": "invalid_record", "message": "drain needs a list of records"}
             result = writer.drain(records, source=str(payload.get("source", "client spool"))[:300], drainer=observed)
-            return {"ok": True, "appended": len(result.appended), "already_stored": len(result.already_stored),
-                    "refused": len(result.refused), "gap": result.gap["id"] if result.gap else None}
+            return result.reply()
         refused = writer.refuse("invalid_record", f"unknown op {op!r}", payload.get("record"), observed,
                                 attempted_action=str(op))
         return {"ok": False, "code": refused.code, "message": refused.message}
