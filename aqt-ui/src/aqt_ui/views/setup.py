@@ -497,7 +497,8 @@ def projects(config: UiConfig, trail: TrailIndex) -> dict:
     for entry in out:
         entry["codex_reporting"] = statuses.get(Path(entry["root"]), {"state": "not_recorded"})
     path = config.path or project.ui_config_path()
-    pending = [{"root": root, "steps": list(REMOVAL_STEPS[REMOVAL_STEPS.index(entry["step"]):])}
+    pending = [{"root": root, "steps": list(REMOVAL_STEPS[REMOVAL_STEPS.index(entry["step"]):]),
+                "decision": {key: entry["record"][key] for key in ("id", "actor", "reason")}}
                for root, entry in _pending_removals(path).items()]
     return {"projects": out, "config": str(path), "can_disconnect": True, "pending_removals": pending}
 
@@ -550,7 +551,7 @@ def set_change_checks(path, on: bool, *, config_path: Path, reason=None, passphr
             else:
                 project.apply_project_edits(ctx, project.uninstall_project_edits(ctx, change_only=True))
             replace_text(config_path.resolve(), doc.as_string())
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, project.SettingsError) as error:
             raise UsageProblem(str(error)) from error
         action = "on" if on else "off"
         stored = record_change(f"ui.change_checks.{action}", action, who, ctx.root, reason=reason,
@@ -576,19 +577,63 @@ def check_no_pending_removal(config_path: Path, root: Path) -> None:
         raise Stale(Text("ui.project.removal_pending", "Finish removing AQT from this folder first."))
 
 
-def project_remove(path, *, config_path: Path, reason, passphrase: str | None = None) -> dict:
+def _absent_folder_awaiting_record(path, removals: dict) -> Path | None:
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        candidate = Path(path).expanduser()
+        if not candidate.is_absolute():
+            return None
+        root = candidate.resolve()
+        if removals.get(str(root), {}).get("step") != "record":
+            return None
+        try:
+            root.stat()
+        except FileNotFoundError:
+            return root
+    except (OSError, ValueError, RuntimeError):
+        pass  # Let the normal project check handle any problem inspecting the folder.
+    return None
+
+
+def project_remove(path, *, config_path: Path, reason=None, passphrase: str | None = None,
+                   decision_id: str | None = None) -> dict:
     from .settings import authenticate, change_record, store_change
     _, project = _cli()
     with settings_lock(config_path):
         removals = _pending_removals(config_path)
-        config, ctx = _connected_context(path, config_path, pending=removals)
-        root = str(ctx.root)
-        reason = _reason(reason)
-        auth = authenticate("remove AQT from this folder", passphrase)
+        absent = _absent_folder_awaiting_record(path, removals)
+        if absent is None:
+            config, ctx = _connected_context(path, config_path, pending=removals)
+            root = str(ctx.root)
+        else:
+            ctx = None
+            root = str(absent)
+
+        operation = removals.get(root)
+        original = operation["record"] if operation is not None else None
+        stale = Text("ui.project.removal_decision_changed", "Open Projects again to see the original removal decision.")
+        if decision_id is not None and (original is None or original["id"] != decision_id):
+            raise Stale(stale)
+        purpose = "remove AQT from this folder"
+        if original is None:
+            reason = _reason(reason)
+        else:
+            if reason is not None and hide_secrets(_reason(reason)) != original["reason"]:
+                raise Stale(stale)
+            if passphrase is None:
+                actor = original["actor"]
+                person = json.dumps(actor.get("display") or actor["id"])
+                why = json.dumps(original["reason"])
+                purpose = f"finish the removal confirmed by {person} with reason {why}"
+        auth = authenticate(purpose, passphrase)
         if not auth["ok"]:
             return auth
+        if original is not None and reason is not None and auth["actor"]["id"] != original["actor"]["id"]:
+            raise Stale(stale)
+
         journal = _removal_file(config_path)
-        retry = root in removals
+        retry = original is not None
         if not retry:
             record = change_record("ui.project.removed", "remove", auth["actor"], ctx.root, reason=reason,
                                    before={"listed": True, "change_checks": config.change_checks_on(ctx.root)},
@@ -603,28 +648,32 @@ def project_remove(path, *, config_path: Path, reason, passphrase: str | None = 
 
         try:
             # Recompute edits from the current files, even if a previous attempt reached the log step.
-            with project.pi_uninstall_edits(ctx) as (pi_edits, pi_global):
-                edits = project.uninstall_project_edits(ctx)
-                if edits or pi_edits:
-                    record = operation["record"]
-                    names = hide_secrets([project.show(ctx, file) for file, _ in edits + pi_edits])
-                    files = list(dict.fromkeys([*record["data"]["files"], *names]))
-                    if files != record["data"]["files"]:
-                        operation["record"] = change_record("ui.project.removed", "remove", record["actor"],
-                                                            ctx.root, reason=record["reason"], before=record["before"],
-                                                            after=record["after"], data={"files": files}, project=True)
-                    mark("cleanup")
-                project.apply_project_edits(ctx, edits)
-                project.apply_project_edits(ctx, pi_edits, registration=pi_global)
-                project._codex_install_marker(ctx).unlink(missing_ok=True)
-                if operation["step"] != "record" or _listed(config, ctx.root):
-                    mark("unregister")
-                remove_project(config_path, ctx.root)
-                if operation["step"] != "record":
-                    mark("record")
+            if ctx is not None:
+                with project.pi_uninstall_edits(ctx) as (pi_edits, pi_global):
+                    edits = project.uninstall_project_edits(ctx)
+                    if edits or pi_edits:
+                        record = operation["record"]
+                        names = hide_secrets([project.show(ctx, file) for file, _ in edits + pi_edits])
+                        files = list(dict.fromkeys([*record["data"]["files"], *names]))
+                        if files != record["data"]["files"]:
+                            operation["record"] = change_record("ui.project.removed", "remove", record["actor"],
+                                                                ctx.root, reason=record["reason"], before=record["before"],
+                                                                after=record["after"], data={"files": files}, project=True)
+                        mark("cleanup")
+                    project.apply_project_edits(ctx, edits)
+                    project.apply_project_edits(ctx, pi_edits, registration=pi_global)
+                    project._codex_install_marker(ctx).unlink(missing_ok=True)
+                    if operation["step"] != "record" or _listed(config, ctx.root):
+                        mark("unregister")
+                    remove_project(config_path, ctx.root)
+                    if operation["step"] != "record":
+                        mark("record")
             stored = store_change(operation["record"], retry=retry)
             del removals[root]
             replace_text(journal, json.dumps(removals, indent=2) + "\n")
+        except project.SettingsError as error:
+            raise UsageProblem(Text("ui.project.removal_repair", "Removal is pending. Fix the reported file and try again. {error}",
+                                    error=str(error))) from error
         except (OSError, ValueError, SinkError) as error:
             raise UsageProblem(Text("ui.project.removal_incomplete", "Removal is pending. {error}",
                                     error=str(error))) from error
