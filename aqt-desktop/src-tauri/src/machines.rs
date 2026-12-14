@@ -305,11 +305,8 @@ fn remote_launch(machine: Machine, local: Vec<String>, read_only: bool, restarts
 
 // -- the list in the settings -----------------------------------------------------------------------------
 
-pub fn list(app: &AppHandle) -> Vec<Machine> {
-    let all = desktop::settings(app);
-    let entries = all.get("machines").and_then(Value::as_array).cloned().unwrap_or_default();
-    entries
-        .iter()
+fn listed(entries: &Value) -> Vec<Machine> {
+    entries.as_array().into_iter().flatten()
         .filter_map(|m| {
             let name = m.get("name")?.as_str()?.to_string();
             let destination = m.get("destination")?.as_str()?.to_string();
@@ -318,14 +315,24 @@ pub fn list(app: &AppHandle) -> Vec<Machine> {
         .collect()
 }
 
-fn selected(app: &AppHandle) -> Option<Machine> {
-    let name = desktop::settings(app).get("machine").and_then(Value::as_str).map(String::from)?;
-    list(app).into_iter().find(|m| m.name == name)
+pub fn list(app: &AppHandle) -> Vec<Machine> {
+    listed(&desktop::settings(app)["machines"])
 }
 
-fn save_list(app: &AppHandle, machines: &[Machine]) -> Result<(), String> {
-    let entries: Vec<Value> = machines.iter().map(|m| json!({"name": m.name, "destination": m.destination})).collect();
-    desktop::save(app, "machines", Value::Array(entries))
+fn selected(app: &AppHandle) -> Option<Machine> {
+    let settings = desktop::settings(app);
+    let name = settings["machine"].as_str()?;
+    listed(&settings["machines"]).into_iter().find(|m| m.name == name)
+}
+
+fn edit_list(app: &AppHandle, change: impl FnOnce(&mut Vec<Machine>) -> bool) -> Result<bool, Value> {
+    desktop::edit_setting(app, "machines", |entries| {
+        let mut machines = listed(entries);
+        if !change(&mut machines) {
+            return None;
+        }
+        Some(Value::Array(machines.iter().map(|m| json!({"name": m.name, "destination": m.destination})).collect()))
+    }).map_err(settings_failed)
 }
 
 // -- the machine the window is on ---------------------------------------------------------------------------
@@ -530,17 +537,23 @@ pub async fn machines(app: AppHandle, machines: State<'_, Machines>, change: Opt
         let machine = Machine { name: field("name"), destination: field("destination") };
         check_name(&machine.name).map_err(|code| refused(code, &machine.name))?;
         check_destination(&machine.destination).map_err(|code| refused(code, &machine.name))?;
-        let mut all = list(&app);
-        if all.iter().any(|m| m.name.to_lowercase() == machine.name.to_lowercase()) {
+        let name_key = machine.name.to_lowercase();
+        let added = edit_list(&app, |all| {
+            if all.iter().any(|m| m.name.to_lowercase() == name_key) {
+                return false;
+            }
+            all.push(machine.clone());
+            true
+        })?;
+        if !added {
             return Err(refused("name_taken", &machine.name));
         }
-        all.push(machine);
-        save_list(&app, &all).map_err(settings_failed)?;
     }
     if let Some(name) = change.get("remove").and_then(Value::as_str) {
-        let mut all = list(&app);
-        all.retain(|m| m.name != name);
-        save_list(&app, &all).map_err(settings_failed)?;
+        edit_list(&app, |all| {
+            all.retain(|m| m.name != name);
+            true
+        })?;
         if machines.machine().is_some_and(|m| m.name == name) {
             desktop::save(&app, "machine", Value::Null).map_err(settings_failed)?;
             machines.connect(&app, None);

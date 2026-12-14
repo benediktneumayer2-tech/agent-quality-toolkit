@@ -475,6 +475,8 @@ export const MESSAGES = {
   "ui.project.git_init_failed": {"en": "AQT could not create the repository. Open Details.", "de": "AQT konnte das Repository nicht anlegen. Öffne Details."},
   "ui.project.removal_pending": {"en": "Finish removing AQT from this folder first.", "de": "Schließe zuerst das Entfernen von AQT aus diesem Ordner ab."},
   "ui.project.removal_incomplete": {"en": "Removal is pending. {error}", "de": "Das Entfernen steht noch aus. {error}"},
+  "ui.project.removal_decision_changed": {"en": "Open Projects again to see the original removal decision.", "de": "Öffne Projekte erneut, um die ursprüngliche Entscheidung zum Entfernen zu sehen."},
+  "ui.project.removal_repair": {"en": "Removal is pending. Fix the reported file and try again. {error}", "de": "Das Entfernen steht noch aus. Korrigiere die gemeldete Datei und versuche es erneut. {error}"},
   "ui.timestamp.https": {"en": "Enter an HTTPS address for the time-stamp service.", "de": "Gib eine HTTPS-Adresse für den Zeitstempeldienst ein."},
   "ui.timestamp.save_failed": {"en": "AQT could not save the time-stamp service. Open Details.", "de": "AQT konnte den Zeitstempeldienst nicht speichern. Öffne Details."},
   "ui.timestamp.choose_settings": {"en": "Open Settings to choose a time-stamp service.", "de": "Öffne die Einstellungen, um einen Zeitstempeldienst auszuwählen."},

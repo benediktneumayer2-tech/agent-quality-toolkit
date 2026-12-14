@@ -4330,20 +4330,35 @@ const REMOVAL_STEP = { cleanup: "Clean up AQT's project files and hooks", unregi
 function removePart(project, can) {
   const name = baseName(project.root);
   const pending = project.steps;
+  const decision = project.decision;
   const title = pending ? t("Removal pending for {project}", { project: name }) : t("Remove AQT");
   const steps = pending ? h("ul", { class: "evidence-list" }, pending.map((step) => h("li", { text: t(REMOVAL_STEP[step]) }))) : null;
   const out = h("div", { "aria-live": "polite" });
   if (!can) return pageGroup(title, steps, readOnlyLine(t("Read-only: open AQT yourself to remove AQT from a folder.")));
+  if (pending && !decision) return pageGroup(title, steps, detailText(t("Open Projects again to see the original removal decision.")));
   const key = wideKey(t(pending ? "Finish removing AQT…" : "Remove AQT from this folder…"), "link-off", async () => {
-    const done = await controlPad({ label: t("Remove AQT from {project}", { project: name }), button: t("Remove AQT"),
-      signs: t("Remove AQT's project hooks, rules and instructions from {project}, then take the folder off the list.", { project: name }),
-      extra: h("div", { class: "removed" },
-        h("p", { class: "legend", text: t("To remove") }),
-        h("ul", { class: "evidence-list" }, [t("AQT's hooks and rules in the agent's settings"), t("The AQT part of the agent instructions"),
-          t("AQT's Git hook, if there is one")].map((line) => h("li", { text: line }))),
-        h("p", { class: "legend", text: t("Stays") }),
-        h("ul", { class: "evidence-list" }, h("li", { text: t("The folder .aqt with the change history, and everything else") }))) },
-    { label: name }, (body) => post("/api/projects/remove", { project: project.root, reason: body.reason, passphrase: body.passphrase }), removedFiles());
+    const label = t("Remove AQT from {project}", { project: name });
+    const onStale = (said) => { toast(said); route(); };
+    let done;
+    if (pending) {
+      const { id, actor, reason } = decision;
+      const answer = await signSheet({ action: { label, onStale, unsigned: true, reason: "none", button: t("Finish removal"),
+        legend: t("Original removal decision"), signs: t("Finish this removal using the original decision."),
+        facts: [[t("Original reason"), reason, "keep-lines"]], passLabel: t("Passphrase of your current key") },
+      subject: { label: name }, signers: [{ ...actor, name: actor.display || actor.id }],
+      submit: (_, body) => post("/api/projects/remove", { project: project.root, decision_id: id, passphrase: body.passphrase }) });
+      done = answer?.data;
+    } else {
+      done = await controlPad({ label, onStale, button: t("Remove AQT"),
+        signs: t("Remove AQT's project hooks, rules and instructions from {project}, then take the folder off the list.", { project: name }),
+        extra: h("div", { class: "removed" },
+          h("p", { class: "legend", text: t("To remove") }),
+          h("ul", { class: "evidence-list" }, [t("AQT's hooks and rules in the agent's settings"), t("The AQT part of the agent instructions"),
+            t("AQT's Git hook, if there is one")].map((line) => h("li", { text: line }))),
+          h("p", { class: "legend", text: t("Stays") }),
+          h("ul", { class: "evidence-list" }, h("li", { text: t("The folder .aqt with the change history, and everything else") }))) },
+      { label: name }, (body) => post("/api/projects/remove", { project: project.root, reason: body.reason, passphrase: body.passphrase }), removedFiles());
+    }
     if (!done) { key.focus(); return; }
     if (done.unlisted !== true || !done.record_id) {
       put(clear(out), h("p", { class: "result refused", text: t("AQT could not confirm the removal.") }));
@@ -4356,7 +4371,7 @@ function removePart(project, can) {
   });
   return pageGroup(title, h("div", { class: "module" }, steps, key,
     pending ? null : h("p", { class: "conseq", text: t("Takes AQT's hooks, rules and instructions out of the folder and stops listing it. The folder .aqt with the change history stays.") }),
-    h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("The passphrase unlocks your key. AQT records your reason and the affected files. Connect the folder again at any time.") })), out));
+    pending ? null : h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("The passphrase unlocks your key. AQT records your reason and the affected files. Connect the folder again at any time.") })), out));
 }
 // Disconnect a folder that is gone: AQT stops listing it; it can be connected again.
 function disconnectPart(project, can) {

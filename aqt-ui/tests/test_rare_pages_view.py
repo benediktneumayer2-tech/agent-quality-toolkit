@@ -481,14 +481,23 @@ def test_connect_offers_change_checks_unticked(app_module):
 
 
 def test_unlisted_project_with_pending_removal_can_be_retried(app_module):
+    decision = {"id": "rec_pending", "actor": {"id": "human:original", "display": "Original Person"},
+                "reason": "Move the project"}
     responses = {**RESPONSES, "/api/projects": {**RESPONSES["/api/projects"], "projects": [],
-                 "pending_removals": [{"root": PROJECT["root"], "steps": ["record"]}]}}
+                 "pending_removals": [{"root": PROJECT["root"], "steps": ["record"], "decision": decision}]}}
     for lang, title, step in [("en", "Removal pending for shop", "Write the removal record"),
                               ("de", "Entfernen von shop steht noch aus", "Entfernung protokollieren")]:
         words = render(app_module, "/projects", lang, responses=responses)["words"]
         assert title in words and step in words
     page = render(app_module, "/projects", responses=responses, steps=[{"click": "Finish removing AQT…"}])
-    assert page["pads"][0]["title"] == "Remove AQT from shop"
+    [pad] = page["pads"]
+    assert pad["title"] == "Remove AQT from shop"
+    assert decision["actor"]["display"] in pad["words"] and decision["reason"] in pad["words"]
+    assert "Reason" not in pad["legends"] and pad["focused"].startswith("ss-pass")
+    submitted = render(app_module, "/projects", responses=responses, steps=[{"click": "Finish removing AQT…"},
+                       {"set": "ss-pass", "value": PASS}, {"click": "Finish removal"}])
+    assert submitted["posted"] == ["/api/projects/remove"]
+    assert submitted["bodies"] == [{"project": PROJECT["root"], "decision_id": decision["id"], "passphrase": PASS}]
 
 
 def test_removal_without_cleanup_confirmation_never_disconnects(app_module):

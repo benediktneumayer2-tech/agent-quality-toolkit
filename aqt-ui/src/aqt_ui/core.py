@@ -531,7 +531,8 @@ class Core:
         if route == ("POST", "projects", "remove"):
             def remove(body):
                 result = setup.project_remove(body.get("project"), reason=body.get("reason"),
-                                              config_path=self.config.path or ui_config_path(), passphrase=req.secret or "")
+                                              config_path=self.config.path or ui_config_path(), passphrase=req.secret or "",
+                                              decision_id=body.get("decision_id"))
                 self.reload_config()
                 return result
             return self._setup_step(req, remove)

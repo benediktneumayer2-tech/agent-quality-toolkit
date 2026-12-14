@@ -8,7 +8,7 @@
                                      set this repository up, with change checks optional; never commits
   aqt project change-checks {on,off} [DIR] [--reason TEXT]
                                      switch change checks for a connected folder
-  aqt project remove [DIR] --reason TEXT
+  aqt project remove [DIR] [--reason TEXT]
                                      remove AQT's project integrations and keep the evidence
   aqt settings {quality-module,test-mode} {on,off}
                                      switch a recorded setting
@@ -141,10 +141,14 @@ def cmd_project(args) -> int:
         from aqt_ui.views import setup
 
         def mutate():
-            ctx = _project_context(args)
             path = project.ui_config_path()
             if args.project_command == "remove":
-                return setup.project_remove(str(ctx.root), config_path=path, reason=args.reason)
+                try:
+                    root, _git = project.resolve_root(args.dir)
+                except NotADirectoryError:
+                    root = Path(args.dir or ".").expanduser().resolve()
+                return setup.project_remove(str(root), config_path=path, reason=args.reason)
+            ctx = _project_context(args)
             return setup.set_change_checks(str(ctx.root), args.state == "on", config_path=path, reason=args.reason)
 
         return _settings_command(mutate)
@@ -281,7 +285,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_project)
     p = project_sub.add_parser("remove", help="remove AQT from a connected folder and keep its evidence")
     p.add_argument("dir", nargs="?", help="the folder (default: the current directory)")
-    p.add_argument("--reason", required=True, help="why you are removing the integrations")
+    p.add_argument("--reason", help="required when starting a removal")
     p.set_defaults(func=cmd_project)
     p = sub.add_parser("settings", help="switch a recorded setting")
     p.add_argument("setting", choices=("quality-module", "test-mode"))

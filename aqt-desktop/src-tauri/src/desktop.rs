@@ -138,8 +138,13 @@ pub fn close_to_tray(app: &AppHandle) -> bool {
 }
 
 pub(crate) fn save(app: &AppHandle, key: &str, value: Value) -> Result<(), String> {
+    edit_setting(app, key, |_| Some(value)).map(|_| ())
+}
+
+/// Change one setting while holding the same lock used by all settings writers.
+pub(crate) fn edit_setting(app: &AppHandle, key: &str, change: impl FnOnce(&Value) -> Option<Value>) -> Result<bool, String> {
     let file = settings_file(app).ok_or("no folder for the app's settings")?;
-    preferences::save(&file, key, value).map_err(|e| format!("{}: {e}", file.display()))
+    preferences::edit(&file, key, change).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 mod preferences {
@@ -165,7 +170,7 @@ mod preferences {
         Ok(settings)
     }
 
-    pub(super) fn save(file: &Path, key: &str, value: Value) -> io::Result<()> {
+    pub(super) fn edit(file: &Path, key: &str, change: impl FnOnce(&Value) -> Option<Value>) -> io::Result<bool> {
         let folder = file.parent().unwrap();
         fs::create_dir_all(folder)?;
         // All writers lock the sibling file, whose identity survives replacing desktop.json.
@@ -173,12 +178,48 @@ mod preferences {
             .open(file.with_extension("json.lock"))?;
         lock.lock()?;
         let mut all = read(file)?;
+        let Some(value) = change(&all[key]) else { return Ok(false); };
         all[key] = value;
         let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
         serde_json::to_writer_pretty(&mut temporary, &all)?;
         temporary.as_file().sync_all()?;
         temporary.persist(file).map_err(|e| e.error)?;
-        Ok(())
+        Ok(true)
+    }
+
+    #[test]
+    fn parallel_machine_additions_keep_both() {
+        use std::{sync::mpsc::channel, thread, time::Duration};
+
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("desktop.json");
+        let existing = json!({"name": "existing", "destination": "me@existing"});
+        let first = json!({"name": "first", "destination": "me@first"});
+        let second = json!({"name": "second", "destination": "me@second"});
+        edit(&file, "machines", |_| Some(json!([existing]))).unwrap();
+        let lock = fs::OpenOptions::new().read(true).write(true).open(file.with_extension("json.lock")).unwrap();
+        lock.lock().unwrap();
+
+        let (started, wait_for_start) = channel();
+        let (observed, wait_for_read) = channel();
+        let path = file.clone();
+        let addition = second.clone();
+        let writer = thread::spawn(move || {
+            started.send(()).unwrap();
+            edit(&path, "machines", |current| {
+                observed.send(()).unwrap();
+                let mut machines = current.as_array().unwrap().clone();
+                machines.push(addition);
+                Some(Value::Array(machines))
+            }).unwrap()
+        });
+        wait_for_start.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The first writer is still holding the lock while the second starts its update.
+        let _ = wait_for_read.recv_timeout(Duration::from_millis(500));
+        fs::write(&file, json!({"machines": [existing, first]}).to_string()).unwrap();
+        drop(lock);
+        assert!(writer.join().unwrap());
+        assert_eq!(read(&file).unwrap()["machines"], json!([existing, first, second]));
     }
 
     #[test]
@@ -187,12 +228,12 @@ mod preferences {
         let file = dir.path().join("desktop.json");
         for original in [b"{\"machines\":".as_slice(), b"[]", b"\xff"] {
             fs::write(&file, original).unwrap();
-            assert!(save(&file, "close_to_tray", json!(false)).is_err());
+            assert!(edit(&file, "close_to_tray", |_| Some(json!(false))).is_err());
             assert_eq!(fs::read(&file).unwrap(), original);
         }
         fs::remove_file(&file).unwrap();
-        save(&file, "machines", json!(["test-machine"])).unwrap();
-        save(&file, "close_to_tray", json!(false)).unwrap();
+        edit(&file, "machines", |_| Some(json!(["test-machine"]))).unwrap();
+        edit(&file, "close_to_tray", |_| Some(json!(false))).unwrap();
         assert_eq!(read(&file).unwrap(), json!({"machines": ["test-machine"], "close_to_tray": false}));
     }
 }

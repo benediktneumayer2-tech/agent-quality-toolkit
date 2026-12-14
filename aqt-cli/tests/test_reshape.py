@@ -201,6 +201,31 @@ def test_remove_during_a_change_keeps_evidence_and_unrelated_entries(desk, repo,
     assert comparable(records(evidence)[-1]) == comparable(api)
 
 
+@pytest.mark.parametrize("removing", [False, True])
+def test_unreadable_project_settings_give_a_refusal_in_the_app_and_cli(desk, repo, capsys, removing):
+    core, evidence = desk
+    connect(core, repo, change_checks=True)
+    settings_path = repo / ".claude/settings.json"
+    settings_path.write_text("{", encoding="utf-8")
+    start = evidence.read_bytes()
+    route = "/api/projects/remove" if removing else "/api/projects/change-checks"
+    body = {"project": str(repo), "reason": "Finished", "passphrase": PASSPHRASE}
+    if not removing:
+        body["on"] = False
+    status, answer = post(core, route, body)
+    assert status == 400 and not answer["ok"], answer
+    assert ".claude/settings.json is not valid JSON" in answer["message"]
+    if removing:
+        assert "Removal is pending" in answer["message"]
+        [pending] = get(core, "/api/projects")[1]["pending_removals"]
+        assert pending["root"] == str(repo) and pending["steps"][0] == "cleanup"
+
+    command = ["remove"] if removing else ["change-checks", "off"]
+    assert main(["project", *command, str(repo), "--reason", body["reason"]]) == 2
+    assert answer["message"] in capsys.readouterr().err
+    assert evidence.read_bytes() == start and settings_path.read_bytes() == b"{"
+
+
 @pytest.mark.parametrize("appended", [False, True])
 def test_removal_stays_pending_until_its_record_is_confirmed(desk, repo, monkeypatch, appended):
     from aqt_evidence import SinkError
@@ -227,7 +252,8 @@ def test_removal_stays_pending_until_its_record_is_confirmed(desk, repo, monkeyp
     assert not hooks(repo)
     assert repo not in load_config(project.ui_config_path()).projects
     reopened = core_for()
-    assert get(reopened, "/api/projects")[1]["pending_removals"] == [{"root": str(repo), "steps": ["record"]}]
+    [pending] = get(reopened, "/api/projects")[1]["pending_removals"]
+    assert pending["root"] == str(repo) and pending["steps"] == ["record"]
     (repo / "CLAUDE.md").write_text("# Notes after cleanup\n", encoding="utf-8")
     status, answer = post(reopened, route, body)
     assert status == 200 and answer["ok"] and answer["unlisted"], answer
@@ -236,6 +262,61 @@ def test_removal_stays_pending_until_its_record_is_confirmed(desk, repo, monkeyp
     [record] = records(evidence)[start:]
     assert record["id"] == answer["record_id"] and record["type"] == "ui.project.removed"
     assert ".claude/settings.json" in record["data"]["files"]
+
+
+@pytest.mark.parametrize("via_cli", [False, True])
+def test_removal_finishes_the_original_record_after_the_folder_moves(desk, repo, monkeypatch, via_cli):
+    from aqt_evidence import SinkError
+    from aqt_ui.views import settings
+
+    core, evidence = desk
+    connect(core, repo, change_checks=True)
+    start = evidence.read_bytes()
+    route = "/api/projects/remove"
+    first = {"project": str(repo), "reason": "Original reason", "passphrase": PASSPHRASE}
+    attempted = []
+
+    class Unavailable:
+        def append(self, record):
+            attempted.append(record)
+            raise SinkError("temporary recording failure")
+
+    with monkeypatch.context() as injection:
+        injection.setattr(settings, "open_sink", Unavailable)
+        assert not post(core, route, first)[1]["ok"]
+
+    # Cleanup already finished. Moving the folder out of the way must not block writing the record.
+    repo.rename(repo.with_name("moved-project"))
+    reopened = core_for()
+    [pending] = get(reopened, "/api/projects")[1]["pending_removals"]
+    [original] = attempted
+    assert pending["steps"] == ["record"]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a record-only retry must not edit the project or its registration")
+
+    monkeypatch.setattr(project, "pi_uninstall_edits", unexpected)
+    monkeypatch.setattr("aqt_ui.views.setup.remove_project", unexpected)
+    if via_cli:
+        prompts = []
+
+        def unlock(prompt):
+            prompts.append(prompt)
+            return PASSPHRASE
+
+        monkeypatch.setattr("aqt_signoff.registry.getpass.getpass", unlock)
+        assert main(["project", "remove", str(repo)]) == 0
+        [prompt] = prompts
+        assert original["reason"] in prompt and original["actor"]["display"] in prompt
+    else:
+        retry = {"project": str(repo), "passphrase": PASSPHRASE, "decision_id": original["id"]}
+        status, answer = post(reopened, route, retry)
+        assert status == 200 and answer["unlisted"] and answer["record_id"] == original["id"], answer
+
+    assert pending["decision"] == {key: original[key] for key in ("id", "actor", "reason")}
+    [record] = map(json.loads, evidence.read_bytes()[len(start):].splitlines())
+    assert record == original
+    assert get(reopened, "/api/projects")[1]["pending_removals"] == []
 
 
 def test_repeat_removal_rechecks_files_after_cleanup_stops(desk, repo, monkeypatch):
@@ -257,8 +338,9 @@ def test_repeat_removal_rechecks_files_after_cleanup_stops(desk, repo, monkeypat
     assert not hooks(repo) and len(records(evidence)) == start
     assert repo in load_config(project.ui_config_path()).projects
     reopened = core_for()
-    assert get(reopened, "/api/projects")[1]["pending_removals"] == [
-        {"root": str(repo), "steps": ["cleanup", "unregister", "record"]}]
+    [pending] = get(reopened, "/api/projects")[1]["pending_removals"]
+    assert pending["root"] == str(repo) and pending["steps"] == ["cleanup", "unregister", "record"]
+    assert post(reopened, route, {**body, "reason": "A different decision"})[0] == 409
 
     with (repo / "CLAUDE.md").open("a", encoding="utf-8") as handle:
         handle.write("\n# Notes after first attempt\n")
