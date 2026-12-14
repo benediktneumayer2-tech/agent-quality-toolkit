@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -17,6 +18,9 @@ CODEX_HOOK = "aqt trail hook codex"
 PI_EXTENSION = Path(__file__).with_name("aqt-pi.js")
 PI_EXTENSION_MARKER = "// AQT's pi extension.\n"
 REFUSED = "refused: named AQT's files"
+REFUSAL_REASON = "AQT refused this tool call because it named AQT's files."
+TRAIL_REPORT_FAILED = "AQT could not write the hook report to the trail."
+RELAY_REPORT_FAILED = "AQT could not reach the tool hook relay."
 PATCH_PATH_PREFIXES = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
 
 
@@ -142,10 +146,6 @@ def pi_refusal(payload: dict) -> str | None:
     return None
 
 
-def pi_hook_output(payload: dict, refusal: str | None) -> str:
-    return "refuse" if refusal and payload["hook_event_name"] == "ToolPolicy" else ""
-
-
 def hook_records(payload: dict, raw: bytes, *, excerpt_chars: int, activity_session: str | None = None,
                  observed_session: str | None = None) -> tuple[list[dict], str | None]:
     refusal = codex_refusal(payload) if payload["harness"] == "codex" else None
@@ -165,8 +165,45 @@ def hook_records(payload: dict, raw: bytes, *, excerpt_chars: int, activity_sess
     return records, refusal
 
 
-def codex_deny() -> str:
-    return json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse", "permissionDecision": "deny",
-        "permissionDecisionReason": "AQT refused and recorded this tool call because it named AQT's files.",
-    }})
+def hook_warning(payload: dict, message: str, *, session: str | None = None) -> str:
+    """Claim the first recording warning across separate hook invocations."""
+    harness = payload["harness"]
+    session = session or payload.get("session_id")
+    if not message or harness == "pi" or not isinstance(session, str) or not session:
+        return message  # The pi extension has its own in-process session state.
+    key = hashlib.sha256(f"{harness}\0{session}".encode("utf-8", "surrogatepass")).hexdigest()
+    runtime = platform.runtime_base()
+    for base in (runtime, platform.state_dir()):
+        if base is None:
+            continue
+        try:
+            directory = platform.ensure_private_dir(base / "aqt-hook-warnings")
+            os.close(platform.open_nofollow(directory / key, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+        except FileExistsError:
+            return ""
+        except OSError:
+            continue
+        return message
+    return message
+
+
+def hook_reply(payload: dict, refusal: str | None, warning: str = "") -> dict:
+    """Encode the policy and any recording warning in the harness's normal reply."""
+    result = {"exit": 0, "stdout": "", "stderr": ""}
+    if payload["harness"] == "pi":
+        if refusal and payload["hook_event_name"] == "ToolPolicy":
+            result["stdout"] = "refuse"
+        if warning:
+            result["warning"] = warning
+        return result
+    if warning and payload["harness"] == "claude-code" and payload["hook_event_name"] == "SessionEnd":
+        # Claude discards SessionEnd JSON. Exit 2 displays stderr and cannot block shutdown.
+        return {"exit": 2, "stdout": "", "stderr": warning + "\n"}
+    output = {"systemMessage": warning} if warning else {}
+    if refusal and payload["harness"] == "codex":
+        output["hookSpecificOutput"] = {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": REFUSAL_REASON,
+        }
+    if output:
+        result["stdout"] = json.dumps(output)
+    return result

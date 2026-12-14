@@ -177,37 +177,51 @@ def cmd_event(args, config):
 
 def cmd_hook(args, config):
     """Report a hook or answer pi's pre-execution policy query."""
-    from .hooks import codex_deny, hook_records, pi_hook_output
+    from .hooks import RELAY_REPORT_FAILED, TRAIL_REPORT_FAILED, hook_records, hook_reply, hook_warning
 
     harness = getattr(args, "harness", "claude-code")
     try:
-        if harness == "claude-code" and platform.IS_WINDOWS and (pipe := os.environ.get("AQT_ACTIVITY_HOOK_PIPE")):
-            from aqt_evidence.pipes import request
-            raw = sys.stdin.buffer.read(16 * 1024 * 1024)
-            line = json.dumps({"input": raw.decode("utf-8")}).encode() + b"\n"
-            if json.loads(request(pipe, line, timeout=5)).get("ok") is not True:
-                print("aqt-trail hook: the session launcher refused the report", file=sys.stderr)
-            return 0
-        raw = sys.stdin.buffer.read()
+        pipe = os.environ.get("AQT_ACTIVITY_HOOK_PIPE") if harness == "claude-code" and platform.IS_WINDOWS else None
+        raw = sys.stdin.buffer.read(16 * 1024 * 1024) if pipe else sys.stdin.buffer.read()
         payload = importers.hook_payload(raw, harness)
+        if pipe:
+            from aqt_evidence.pipes import request
+            try:
+                line = json.dumps({"input": raw.decode("utf-8")}).encode() + b"\n"
+                reply = json.loads(request(pipe, line, timeout=5))
+                if reply.get("ok") is not True:
+                    raise ValueError("the relay did not accept the report")
+            except (OSError, ValueError, AttributeError):
+                warning = hook_warning(payload, RELAY_REPORT_FAILED, session=os.environ.get("AQT_SESSION_ID"))
+                reply = hook_reply(payload, None, warning)
+            if reply.get("stdout"):
+                print(reply["stdout"])
+            print(reply.get("stderr", ""), end="", file=sys.stderr)
+            return reply.get("exit", 0)
         if harness == "pi" and (path := args.pi_projects_config):
             from aqt_ui.config import load_config as ui_config
 
             cwd = Path(payload["cwd"]).resolve()
             if not any(cwd.is_relative_to(project.resolve()) for project in ui_config(Path(path)).projects):
                 return 1
+        session = os.environ.get("AQT_UNOBSERVED_SESSION")
         records, refusal = hook_records(payload, raw, excerpt_chars=int(config.section("import")["excerpt_chars"]),
-                                        activity_session=os.environ.get("AQT_UNOBSERVED_SESSION"))
-        _, _, refused = _send(config, records, timeout=2.0)
-        for line in refused:
-            print(f"aqt-trail hook: refused {line}", file=sys.stderr)
-        if harness in ("codex", "pi") and refused:
-            return 1
+                                        activity_session=session)
+        warning = ""
+        if records:
+            try:
+                _, _, refused = _send(config, records, timeout=2.0)
+                if refused:
+                    warning = TRAIL_REPORT_FAILED
+            except Exception:  # noqa: BLE001 - reporting must not undo the decision
+                warning = TRAIL_REPORT_FAILED
+        reply = hook_reply(payload, refusal, hook_warning(payload, warning, session=session))
         if harness == "pi":
-            print(json.dumps({"exit": 0, "stdout": pi_hook_output(payload, refusal)}))
-            return 0
-        if refusal:
-            print(codex_deny())
+            print(json.dumps(reply))
+        elif reply["stdout"]:
+            print(reply["stdout"])
+        print(reply["stderr"], end="", file=sys.stderr)
+        return reply["exit"]
     except Exception as error:  # noqa: BLE001 - a hook must not fail the agent
         if harness in ("codex", "pi"):
             print("aqt-trail hook: could not record the report", file=sys.stderr)

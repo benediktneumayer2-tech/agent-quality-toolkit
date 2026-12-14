@@ -17,7 +17,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from aqt_evidence import SECRET_TOKEN, actor, new_record, open_sink, platform, state_dir
+from aqt_evidence import SECRET_TOKEN, SinkError, actor, new_record, open_sink, platform, state_dir
+from aqt_trail.importers import mask_argv
 
 from .activity_events import stamp
 from .views import ViewProblem
@@ -225,6 +226,9 @@ class SessionLog:
     def _append(self, row: dict) -> None:
         if self._journal_fd is None:
             raise RuntimeError("the activity journal requires an active lock")
+        fields = row["fields"] if "update" in row else row
+        if argv := fields.get("argv"):
+            fields["argv"] = mask_argv(argv, replacement=HIDDEN.decode())
         remaining = memoryview(self._private(_dump(row)))
         while remaining:
             remaining = remaining[os.write(self._journal_fd, remaining):]
@@ -299,9 +303,23 @@ class SessionLog:
         counts = {**session.get("counts", {}), **self.counts(rows)}
         observed = "none" if session.get("observed") == "none" else observation(coverage, session.get("late_sockets"))
         session.update(state=state, ended=ended, end_reason=reason, coverage=coverage,
-                       observed=observed, counts=counts, log_hash=digest)
+                       observed=observed, counts=counts, log_hash=digest, end_proof="pending")
+        session["_pending_end_record"] = self._anchor_record("ended", session, start_record=start_record)
         self.save(session)
-        self.anchor("ended", session, start_record=start_record)
+        # Send the saved content, including any redaction done by save().
+        self._deliver_end(self.metadata())
+
+    def _deliver_end(self, session: dict) -> None:
+        if record := session.get("_pending_end_record"):
+            try:
+                open_sink().append(record)
+                del session["_pending_end_record"]
+                session["end_proof"] = "delivered"
+                self.save(session)
+            except (OSError, SinkError):
+                # The sink accepts the record into the trail or its spool. Until it
+                # acknowledges, a recovery can resend exactly what was saved.
+                pass
 
     def clear_runtime(self) -> None:
         # Session scratch and the copied profile can contain credentials.
@@ -312,15 +330,18 @@ class SessionLog:
             shutil.rmtree(self.directory / name, ignore_errors=True)
 
     def anchor(self, action: str, session: dict, *, start_record: str | None = None) -> str:
-        digest = session["log_hash"]
-        record = new_record("activity.session", ACTOR, action,
-                            subject={"kind": "activity.session", "ref": session["id"], "sha256": digest},
-                            data={**{key: session[key] for key in ("id", "project", "harness", "state", "log_hash",
-                                                                  "started", "ended", "end_reason")},
-                                  **self.platform_fields(session)},
-                            links=[{"rel": "session", "ref": start_record}] if start_record else None)
+        record = self._anchor_record(action, session, start_record=start_record)
         open_sink().append(record)
         return record["id"]
+
+    def _anchor_record(self, action: str, session: dict, *, start_record: str | None = None) -> dict:
+        digest = session["log_hash"]
+        return new_record("activity.session", ACTOR, action,
+                          subject={"kind": "activity.session", "ref": session["id"], "sha256": digest},
+                          data={**{key: session[key] for key in ("id", "project", "harness", "state", "log_hash",
+                                                                "started", "ended", "end_reason")},
+                                **self.platform_fields(session)},
+                          links=[{"rel": "session", "ref": start_record}] if start_record else None)
 
     @staticmethod
     def platform_fields(session: dict) -> dict:
@@ -331,10 +352,20 @@ class SessionLog:
         return fields
 
     def recover(self) -> None:
-        if not self.header.is_file() or self.metadata()["state"] != "running":
+        if not self.header.is_file():
+            return
+        session = self.metadata()
+        if session["state"] != "running" and session.get("end_proof") != "pending":
             return
         with self.claim() as claimed:
-            if not claimed or self.metadata()["state"] != "running":
+            if not claimed:
+                return
+            session = self.metadata()
+            if session.get("end_proof") == "pending":
+                self._deliver_end(session)
+                self.clear_runtime()
+                return
+            if session["state"] != "running":
                 return
             with self.events.open("r+b") as handle:
                 raw = handle.read()
@@ -343,7 +374,6 @@ class SessionLog:
             rows, _ = self.read()
             self.seq = max(rows, default=0)
             ended = stamp()
-            session = self.metadata()
             for seq, row in rows.items():
                 if row["source"] == "program" and row["ended"] is None:
                     fields = {"exit_known": False} if session.get("platform") == "windows" else {}
@@ -381,7 +411,8 @@ class SessionLog:
                     state, reason = interrupted(session)
                     session.update(state=state, ended=stamp(self.events.stat().st_mtime), end_reason=reason,
                                    coverage=dict.fromkeys(session.get("coverage", COVERAGE), "off"),
-                                   observed="none" if state == "ended" else "partial")
+                                   observed="none" if state == "ended" else "partial", end_proof="pending")
+        session.pop("_pending_end_record", None)
         if not all(key in session.get("counts", {}) for key in COUNT_KEYS):
             session["counts"] = {**session.get("counts", {}), **self.counts(self.read()[0])}
         if session.get("observed") == "none":
@@ -611,7 +642,8 @@ class Sessions:
     def check(self, session: str) -> dict:
         """The log check: the session log's hash now against the one AQT wrote to the audit trail. ``state`` is
         ``match``, ``differs`` (the log changed after it was recorded), ``running`` (the end is recorded when it
-        ends), ``not_recorded`` (no record of its end in the trail yet, e.g. still waiting in the spool) or
+        ends), ``pending`` (the saved end proof awaits delivery), ``not_recorded`` (no record of its end in the
+        trail yet, e.g. still waiting in the spool) or
         ``no_log`` (a session started outside AQT has only the agent's own records)."""
         log = self.get(session)
         if isinstance(log, OutsideSession):
@@ -630,9 +662,9 @@ class Sessions:
             out.update(record=found.get("id"), recorded_at=found.get("time"), recorded_action=found.get("action"),
                        recorded_hash=(found.get("subject") or {}).get("sha256") or (found.get("data") or {}).get("log_hash"))
         if meta["state"] == "running":
-            out["state"] = "running"
+            out["state"] = "running" if log.launcher_alive() else "pending"
         elif found is None or found.get("action") != "ended":
-            out["state"] = "not_recorded"
+            out["state"] = "pending" if meta.get("end_proof") == "pending" else "not_recorded"
         else:
             out["state"] = "match" if out["recorded_hash"] == digest else "differs"
         return out
@@ -691,7 +723,7 @@ class Sessions:
         for log in self._logs():
             session = log.metadata()
             state = session["state"]
-            if state == "running" and not log.launcher_alive():
+            if (state == "running" or session.get("end_proof") == "pending") and not log.launcher_alive():
                 if repair:
                     log.recover()
                 state = log.metadata()["state"]

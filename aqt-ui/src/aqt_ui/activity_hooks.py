@@ -133,20 +133,36 @@ def hook_input(request: dict, session: str, harness: str = "claude-code") -> dic
     return event
 
 
-def record_hook(event: dict, session: str) -> str | None:
-    from aqt_trail.hooks import hook_records
+def record_hook(event: dict, session: str) -> tuple[str | None, str]:
+    from aqt_trail.hooks import TRAIL_REPORT_FAILED, hook_records
 
     records, refusal = hook_records(event, json.dumps(event).encode(), excerpt_chars=0, observed_session=session)
-    for record in records:
-        open_sink().append(record)
-    return refusal
+    try:
+        if records:
+            sink = open_sink()
+            for record in records:
+                sink.append(record)
+    except Exception:  # noqa: BLE001 - the hook still needs to return its policy decision
+        return refusal, TRAIL_REPORT_FAILED
+    return refusal, ""
+
+
+async def report_hook(event: dict, session: str, *, on_hook=None) -> dict:
+    from aqt_trail.hooks import hook_reply, hook_warning
+    from .activity_events import stamp
+
+    received_at = stamp()
+    refusal, warning = await asyncio.to_thread(record_hook, event, session)
+    if on_hook is not None and event["hook_event_name"] != "ToolPolicy":
+        try:
+            on_hook(event, received_at=received_at, refusal=refusal)
+        except Exception:  # noqa: BLE001 - the session journal is also independent of the policy
+            journal_warning = "AQT could not write the hook report to the session journal."
+            warning = f"{warning} {journal_warning}" if warning else journal_warning
+    return hook_reply(event, refusal, hook_warning(event, warning, session=session))
 
 
 async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None, allow_peer=None) -> asyncio.Server:
-    from aqt_trail.hooks import codex_deny, pi_hook_output
-
-    from .activity_events import stamp
-
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         result = {"exit": 2, "stdout": "", "stderr": UNAVAILABLE}
         try:
@@ -158,14 +174,9 @@ async def serve_hooks(listener: socket.socket, directory: Path, *, on_hook=None,
             argv = request["argv"]
             if argv in (["trail", "hook", "claude-code"], ["trail", "hook", "codex"], ["trail", "hook", "pi"]):
                 if argv[2] in ("codex", "pi"):
-                    result["exit"] = 1  # Exit 2 would deny the tool if the recorder fails.
+                    result["exit"] = 1  # Exit 2 would deny the tool on invalid input.
                 event = hook_input(request, directory.name, argv[2])
-                received_at = stamp() if on_hook is not None else None
-                refusal = await asyncio.to_thread(record_hook, event, directory.name)
-                if on_hook is not None:
-                    on_hook(event, received_at=received_at, refusal=refusal)
-                stdout = pi_hook_output(event, refusal) if argv[2] == "pi" else codex_deny() if refusal else ""
-                result = {"exit": 0, "stdout": stdout, "stderr": ""}
+                result = await report_hook(event, directory.name, on_hook=on_hook)
                 return
             if argv == ["quarantine", "hook", "claude-code"]:
                 event = hook_input(request, directory.name)

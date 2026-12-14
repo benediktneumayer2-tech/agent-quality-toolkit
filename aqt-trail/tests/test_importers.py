@@ -108,7 +108,7 @@ def test_codex_hook_capture_reaches_the_signed_trail(fixtures, server, config, m
 
 
 def test_codex_hook_refuses_named_paths(fixtures, env, monkeypatch):
-    from aqt_trail.hooks import REFUSED, codex_deny, hook_records
+    from aqt_trail.hooks import REFUSED, hook_records, hook_reply
 
     rows = (fixtures / "codex-0.174.0-hooks.jsonl").read_bytes().splitlines()
     shell = importers.hook_payload(rows[1], "codex")
@@ -125,9 +125,9 @@ def test_codex_hook_refuses_named_paths(fixtures, env, monkeypatch):
         assert refusal == REFUSED
         assert record["action"] == "tool.refused" and record["data"]["reason"] == REFUSED
         assert "input_excerpt" not in record["data"]["tool"]
-    approval = json.loads(codex_deny())["hookSpecificOutput"]
+    approval = json.loads(hook_reply(patch, refusal)["stdout"])["hookSpecificOutput"]
     assert approval["hookEventName"] == "PreToolUse" and approval["permissionDecision"] == "deny"
-    assert "refused and recorded" in approval["permissionDecisionReason"]
+    assert "named AQT's files" in approval["permissionDecisionReason"]
 
     outside = env / "writer-example" / "keys" / "service.key"
     patch["tool_input"] = {"command": f"*** Begin Patch\n*** Add File: {outside}\n+example {key}\n*** End Patch"}
@@ -138,6 +138,51 @@ def test_codex_hook_refuses_named_paths(fixtures, env, monkeypatch):
 def test_excerpts_can_be_disabled(local_fixture):
     records, _ = importers.to_records(importers.claude_session(local_fixture("claude-session.jsonl"), excerpt_chars=0))
     assert not any("excerpt" in json.dumps(r["data"]) for r in records)
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "codex"])
+@pytest.mark.parametrize("raises", [False, True])
+def test_hook_report_failure_keeps_a_denial_and_warns_once(harness, raises, env, monkeypatch, capsys):
+    import io
+    import sys
+    from types import SimpleNamespace
+
+    from aqt_trail import cli, hooks
+
+    protected = env / "example-protected"
+    monkeypatch.setattr(hooks, "protected_paths", lambda **_: ([], [protected]))
+
+    def fail(_config, records, **kwargs):
+        if raises:
+            raise OSError("test report write failure")
+        return 0, 0, ["test report rejected"]
+
+    monkeypatch.setattr(cli, "_send", fail)
+
+    def hook(sid, name="PreToolUse"):
+        event = {"hook_event_name": name, "session_id": sid, "cwd": str(env), "tool_name": "Bash",
+                 "tool_use_id": "tool-1", "tool_input": {"command": f"echo {protected}"}}
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(event).encode())))
+        status = cli.main(["hook", harness])
+        output = capsys.readouterr()
+        return status, json.loads(output.out or "{}"), output.err
+
+    first, repeated, other = hook("first"), hook("first"), hook("other")
+    for status, response, _ in (first, repeated, other):
+        assert status == 0
+        if harness == "codex":
+            decision = response["hookSpecificOutput"]
+            assert decision["permissionDecision"] == "deny" and "recorded" not in decision["permissionDecisionReason"]
+        else:
+            assert "hookSpecificOutput" not in response
+    assert "trail" in first[1]["systemMessage"] == other[1]["systemMessage"]
+    assert "systemMessage" not in repeated[1]
+    if harness == "claude-code":
+        # Claude displays SessionEnd hook stderr on exit 2 without stopping shutdown.
+        warning = first[1]["systemMessage"]
+        ended = hook("end-only", "SessionEnd")
+        assert ended == (2, {}, warning + "\n")
+        assert hook("end-only", "SessionEnd") == (0, {}, "")
 
 
 def test_reimport_is_idempotent(config, local_fixture):

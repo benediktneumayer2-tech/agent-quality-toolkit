@@ -12,7 +12,7 @@ const installed = basename(file) === "index.js";
 const argv = ["trail", "hook", "pi"];
 const exec = promisify(execFile);
 const timeout = 2500;
-const refusal = "AQT refused and recorded this tool call because it named AQT's files.";
+const refusal = "AQT refused this tool call because it named AQT's files.";
 
 function relay(address, payload) {
   return new Promise((resolve) => {
@@ -49,7 +49,7 @@ async function report(event) {
   if (socket || portFile) {
     const address = socket ? { path: socket } :
       { host: "127.0.0.1", port: Number(readFileSync(portFile, "utf8")) };
-    return await relay(address, payload);
+    return await relay(address, payload) ?? { exit: 1, warning: "AQT could not reach the tool hook relay." };
   }
   let command, config;
   if (unobserved) {
@@ -79,12 +79,31 @@ export default function aqt(pi) {
   try {
     // The global copy can also be discovered when AQT loads its shipped copy explicitly.
     if (installed && process.env.AQT_PI_EXPLICIT) return;
-    const recorded = new Set();
+    const warned = new Set();
     const refused = new Set();
+    const send = async (event, ctx) => {
+      let result;
+      try {
+        result = await report(event);
+      } catch {
+        result = { exit: 1, warning: "AQT could not run the tool hook." };
+      }
+      const warning = result?.warning || (result?.exit ? "AQT could not complete the tool hook." : "");
+      if (warning && !warned.has(event.session_id)) {
+        warned.add(event.session_id);
+        try {
+          if (ctx.hasUI) ctx.ui.notify(warning, "warning");
+          else console.error(warning);
+        } catch {
+          // Displaying a warning must not interfere with the tool policy.
+        }
+      }
+      return result;
+    };
     const on = (name, handler) => pi.on(name, async (event, ctx) => {
       try {
         const base = { cwd: ctx.cwd, session_id: ctx.sessionManager.getSessionId() };
-        return await handler(event, base);
+        return await handler(event, (data) => send({ ...base, ...data }, ctx), base);
       } catch {
         // A throwing handler would block a tool or a person's command.
       }
@@ -92,30 +111,28 @@ export default function aqt(pi) {
     const tool = (e) => ({
       tool_name: e.toolName, tool_use_id: e.toolCallId, parent_tool_call_id: e.parentToolCallId,
     });
-    on("session_start", (e, base) => report({ ...base, hook_event_name: "SessionStart", source: e.reason }));
-    on("session_shutdown", (e, base) => report({ ...base, hook_event_name: "SessionEnd", reason: e.reason }));
-    on("tool_execution_start", async (e, base) => {
-      const result = await report({ ...base, ...tool(e), hook_event_name: "PreToolUse", tool_input: e.args });
-      if (result?.exit === 0) recorded.add(e.toolCallId);
+    on("session_start", (e, send) => send({ hook_event_name: "SessionStart", source: e.reason }));
+    on("session_shutdown", (e, send) => send({ hook_event_name: "SessionEnd", reason: e.reason }));
+    on("tool_execution_start", async (e, send) => {
+      await send({ ...tool(e), hook_event_name: "PreToolUse", tool_input: e.args });
     });
-    on("tool_call", async (e, base) => {
-      if (!recorded.has(e.toolCallId) || !["read", "write", "edit", "bash"].includes(e.toolName)) return;
-      const result = await report({ ...base, ...tool(e), hook_event_name: "ToolPolicy", tool_input: e.input });
+    on("tool_call", async (e, send) => {
+      if (!["read", "write", "edit", "bash"].includes(e.toolName)) return;
+      const result = await send({ ...tool(e), hook_event_name: "ToolPolicy", tool_input: e.input });
       if (result?.exit === 0 && result.stdout === "refuse") {
         refused.add(e.toolCallId);
         return { block: true, reason: refusal };
       }
     });
-    on("tool_execution_end", async (e, base) => {
-      recorded.delete(e.toolCallId);
-      await report({
-        ...base, ...tool(e), hook_event_name: "PostToolUse", refused: refused.delete(e.toolCallId),
+    on("tool_execution_end", async (e, send) => {
+      await send({
+        ...tool(e), hook_event_name: "PostToolUse", refused: refused.delete(e.toolCallId),
         tool_response: { is_error: e.isError, result: e.result }, duration_ms: e.durationMs,
       });
     });
-    on("user_bash", async (e, base) => {
-      await report({
-        ...base, cwd: e.cwd || base.cwd, hook_event_name: "PreToolUse", tool_name: "bash", tool_use_id: randomUUID(),
+    on("user_bash", async (e, send, base) => {
+      await send({
+        cwd: e.cwd || base.cwd, hook_event_name: "PreToolUse", tool_name: "bash", tool_use_id: randomUUID(),
         tool_input: { command: e.command }, tool_origin: "user",
       });
     });

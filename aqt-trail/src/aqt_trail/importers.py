@@ -33,6 +33,7 @@ class ImportError_(ValueError):
 _VALUE = r"(?:[^\s\\\"',;}]|\\(?!\"))+"  # up to a space, quote (also an escaped one), comma, semicolon or brace
 _KEYWORDS = (r"passw(?:or)?d|passphrase|secret|token(?!s)|api[_-]?key|access[_-]?key|private[_-]?key"
              r"|credential")
+_CURL_USER = re.compile(r"(?<![A-Za-z0-9_-])((?:-u|--user)[ \t]++[^\s:\"']+:)[^\s\"']+")
 _SECRETS = [
     # PEM private keys: from BEGIN to END, or to the end of the excerpt when END is cut off
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\Z)"),
@@ -49,37 +50,61 @@ _SECRETS = [
     (re.compile(r"(?i)(?<![A-Za-z0-9_-])(bearer[ \t]++)[A-Za-z0-9._~+/=-]{8,}"), r"\1[masked]"),
     # passwords in URLs (scheme://user:password@host) and in curl -u user:password
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@\"']+:)[^\s@/\"']+(@)"), r"\1[masked]\2"),
-    (re.compile(r"(?<![A-Za-z0-9_-])((?:-u|--user)[ \t]++[^\s:\"']+:)[^\s\"']+"), r"\1[masked]"),
+    (_CURL_USER, r"\1[masked]"),
 ]
 # NAME=value, NAME: value, "name": "value" and --name value, where NAME contains a keyword
 # (DB_PASSWORD, GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY, x-api-key, --password, ...); quoted values also
 # with the escaped quotes of a JSON-encoded tool input (\"...\").
 _NAME = rf"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*?(?:{_KEYWORDS})[A-Za-z0-9_.-]*+)"
-_QUOTED = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+)(\\\"[^\"]*\"|\"[^\"]*\"|'[^']*')")
+_QUOTED_VALUE = r"""\\"[^"]*"|"[^"]*"|'[^']*'"""
+_QUOTED = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+)({_QUOTED_VALUE})")
 _ASSIGNMENT = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+[\"']?)({_VALUE})")
-_FLAG = re.compile(rf"(?i)(?<![A-Za-z0-9_-])(--?[A-Za-z0-9_-]*?(?:{_KEYWORDS})[A-Za-z0-9_-]*+)([ \t]++)([^\s\"'-][^\s\"']*)")
+_FLAG = re.compile(rf"(?i)(?<![A-Za-z0-9_-])(--?[A-Za-z0-9_-]*?(?:{_KEYWORDS})[A-Za-z0-9_-]*+)"
+                   rf"([ \t]++)({_QUOTED_VALUE}|[^\s\"'-][^\s\"']*)")
 _MASK_WINDOW = 4096  # characters masked beyond the excerpt limit, so a secret at its end is still masked
 
 
-def _masked_value(match: re.Match) -> str:
+def _masked_value(match: re.Match, replacement: str) -> str:
     name, separator, value = match.groups()
     bare = value.strip("\\\"'")
-    if not bare or bare.startswith("[masked"):
+    if not bare or bare.startswith(("[masked", replacement)):
         return match.group(0)
     quote = '\\"' if value.startswith('\\"') else value[:1] if value[:1] in ("'", '"') else ""
     if quote and len(value) > len(quote):
-        return f"{name}{separator}{quote}[masked]{quote}"
-    return f"{name}{separator}[masked]"
+        return f"{name}{separator}{quote}{replacement}{quote}"
+    return f"{name}{separator}{replacement}"
 
 
-def mask(text: str) -> str:
+def mask(text: str, *, replacement: str = "[masked]") -> str:
     """Mask obvious secrets in an excerpt. A safety net, not a guarantee: set ``excerpt_chars = 0``
     to keep no excerpts at all."""
-    for pattern, replacement in _SECRETS:
-        text = pattern.sub(replacement, text)
-    text = _QUOTED.sub(_masked_value, text)
-    text = _ASSIGNMENT.sub(_masked_value, text)
-    return _FLAG.sub(_masked_value, text)
+    def hidden(match: re.Match) -> str:
+        return _masked_value(match, replacement)
+
+    for pattern, substitute in _SECRETS:
+        text = pattern.sub(substitute.replace("[masked]", replacement), text)
+    text = _QUOTED.sub(hidden, text)
+    text = _ASSIGNMENT.sub(hidden, text)
+    return _FLAG.sub(hidden, text)
+
+
+def mask_argv(argv: list[str], *, replacement: str = "[masked]") -> list[str]:
+    """Apply the excerpt rules with argument boundaries supplied by the OS."""
+    masked = []
+    for arg in argv:
+        assignment = _ASSIGNMENT.match(arg)
+        if assignment and assignment[1].startswith("-") and assignment[2].startswith("="):
+            masked.append(f"{assignment[1]}={replacement}")
+        else:
+            masked.append(mask(arg, replacement=replacement))
+    for index, (option, value) in enumerate(zip(argv, argv[1:]), 1):
+        prefix = option + " "
+        # A separated value is a whole argument, even when it contains spaces.
+        if value and not value.startswith("-") and _FLAG.fullmatch(prefix + "value"):
+            masked[index] = replacement
+        elif (user := _CURL_USER.match(prefix + value)) and user[1].startswith(prefix):
+            masked[index] = mask(user[1][len(prefix):] + replacement, replacement=replacement)
+    return masked
 
 
 def _json_text(value) -> str:
