@@ -325,8 +325,6 @@ def test_activity_relay_refuses_decisions_and_sessions_and_labels_hooks(trail, e
 
 
 def test_codex_relay_links_the_capture_and_records_refusals(trail, env, monkeypatch):
-    from aqt_evidence import SinkError
-
     from aqt_ui.activity_hooks import serve_hooks
     from aqt_ui.activity_reports import ToolReports
     from conftest import trail_records
@@ -364,13 +362,6 @@ def test_codex_relay_links_the_capture_and_records_refusals(trail, env, monkeypa
                 assert answer["exit"] == 0
                 assert json.loads(answer["stdout"])["hookSpecificOutput"]["permissionDecision"] == "deny"
 
-                def unavailable():
-                    raise SinkError("recorder offline")
-
-                monkeypatch.setattr("aqt_ui.activity_hooks.open_sink", unavailable)
-                answer = await send(blocked)
-                assert answer["exit"] == 1 and not answer["stdout"]
-
     with log.claim():
         asyncio.run(exercise())
         bash = payloads[1]["tool_input"]["command"]
@@ -386,6 +377,82 @@ def test_codex_relay_links_the_capture_and_records_refusals(trail, env, monkeypa
     assert len(hooks) == 6 and hooks[-1]["action"] == "tool.refused" and hooks[-1]["sig"]
     assert hooks[-1]["data"]["reported_from"] == {"kind": "inside_session", "session": directory.name}
     assert hooks[-1]["data"]["source"]["session"] == payloads[1]["session_id"]
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "codex", "pi"])
+def test_relay_reports_trail_failure_without_losing_the_policy_or_journal(harness, env, monkeypatch):
+    from aqt_trail import hooks
+
+    from aqt_ui.activity_hooks import serve_hooks
+    from aqt_ui.activity_reports import ToolReports
+
+    def unavailable():
+        raise OSError("test trail write failure")
+
+    protected = env / "protected"
+    monkeypatch.setattr("aqt_ui.activity_hooks.open_sink", unavailable)
+    monkeypatch.setattr(hooks, "protected_paths", lambda **_: ([(protected, True)], [protected]))
+    log = SessionLog(env)
+    reports = ToolReports(log)
+    event = {"session_id": "relay-review", "cwd": str(env), "tool_name": "bash" if harness == "pi" else "Bash",
+             "tool_input": {"command": f"echo {protected}"}}
+
+    async def exercise():
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            async with await serve_hooks(listener, env, on_hook=reports.hook):
+                async def send(name, call):
+                    reader, writer = await asyncio.open_connection(*listener.getsockname())
+                    request = {"argv": ["trail", "hook", harness],
+                               "input": json.dumps({**event, "hook_event_name": name, "tool_use_id": call})}
+                    writer.write(json.dumps(request).encode() + b"\n")
+                    response = json.loads(await reader.readline())
+                    writer.close()
+                    await writer.wait_closed()
+                    return response
+
+                first = await send("PreToolUse", "first")
+                second = await send("PreToolUse", "second")
+                assert first["exit"] == second["exit"] == 0
+                if harness == "pi":
+                    assert "trail" in first["warning"]
+                    policy = await send("ToolPolicy", "first")
+                    assert policy["exit"] == 0 and policy["stdout"] == "refuse" and not policy.get("warning")
+                else:
+                    initial, repeated = (json.loads(item["stdout"] or "{}") for item in (first, second))
+                    assert "trail" in initial["systemMessage"]
+                    assert "systemMessage" not in repeated
+                    if harness == "codex":
+                        for item in (initial, repeated):
+                            assert item["hookSpecificOutput"]["permissionDecision"] == "deny"
+                    else:
+                        assert "hookSpecificOutput" not in initial
+
+    with log.claim():
+        asyncio.run(exercise())
+    rows, _ = log.read()
+    assert [(row["call_id"], row["result"]) for row in rows.values()] == [
+        (call, "refused" if harness == "codex" else None) for call in ("first", "second")
+    ]
+
+
+@pytest.mark.parametrize(("argv", "expected"), [
+    (["tool", "--password", "fixture phrase with spaces", "keep this"],
+     ["tool", "--password", "[hidden]", "keep this"]),
+    (["tool", "--api-key=fixture-value", "--token", "--verbose"],
+     ["tool", "--api-key=[hidden]", "--token", "--verbose"]),
+    (["curl", "-u", "example:fixture-value", "https://example.invalid"],
+     ["curl", "-u", "example:[hidden]", "https://example.invalid"]),
+    (["sh", "-c", 'tool --password "fixture phrase with spaces" --verbose'],
+     ["sh", "-c", 'tool --password "[hidden]" --verbose']),
+])
+def test_journal_masks_secret_arguments_before_writing(tmp_path, argv, expected):
+    log = SessionLog(tmp_path)
+    with log.claim():
+        seq = log.emit("program", argv=argv)
+        log.update(seq, argv=argv)
+    original, update = [json.loads(line) for line in log.events.read_bytes().splitlines()]
+    assert original["argv"] == update["fields"]["argv"] == expected
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Codex's observed launcher is Linux-only")

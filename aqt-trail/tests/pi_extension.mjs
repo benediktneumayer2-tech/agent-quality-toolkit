@@ -6,6 +6,10 @@ const [, , extension, output, cwd] = process.argv;
 if (extension === "record") {
   const event = JSON.parse(readFileSync(0, "utf8"));
   appendFileSync(output, JSON.stringify(event) + "\n");
+  if (event.tool_use_id === "report-failed" && event.hook_event_name !== "ToolPolicy") {
+    console.log(JSON.stringify({ exit: 1, warning: "AQT could not write the hook report to the trail." }));
+    process.exit(0);
+  }
   console.log(JSON.stringify({ exit: 0, stdout: event.hook_event_name === "ToolPolicy" ? "refuse" : "" }));
   process.exit(0);
 }
@@ -17,14 +21,16 @@ process.env.AQT_PI_COMMAND = JSON.stringify([process.execPath, fileURLToPath(imp
 const { default: register } = await import(pathToFileURL(extension).href);
 const handlers = new Map();
 register({ on(name, handler) { handlers.set(name, handler); } });
-const ctx = { cwd, sessionManager: { getSessionId: () => "pi-session" } };
+const warnings = [];
+const ctx = { cwd, sessionManager: { getSessionId: () => "pi-session" },
+  hasUI: true, ui: { notify: (message) => warnings.push(message) } };
 const emit = (name, event) => handlers.get(name)(event, ctx);
 const call = { toolName: "read", toolCallId: "child", parentToolCallId: "parent" };
 await emit("session_start", { reason: "startup" });
 await emit("tool_execution_start", { ...call, args: { path: "keys/key" } });
 const decision = await emit("tool_call", { ...call, input: { path: "keys/key" } });
 assert.equal(decision.block, true);
-assert.match(decision.reason, /refused and recorded/);
+assert.match(decision.reason, /named AQT's files/);
 await emit("tool_execution_end", { ...call, isError: true, result: decision.reason });
 await emit("user_bash", { cwd, command: "echo hello", excludeFromContext: true });
 await emit("session_shutdown", { reason: "quit" });
@@ -38,6 +44,14 @@ assert.equal(events[3].refused, true);
 assert.equal(events[3].tool_response.is_error, true);
 assert.equal(events[4].tool_origin, "user");
 assert.equal(events[4].tool_input.command, "echo hello");
+
+const unreported = { ...call, toolCallId: "report-failed" };
+await emit("tool_execution_start", { ...unreported, args: { path: "keys/key" } });
+const denied = await emit("tool_call", { ...unreported, input: { path: "keys/key" } });
+assert.equal(denied?.block, true);
+assert.doesNotMatch(denied.reason, /recorded/);
+await emit("tool_execution_end", { ...unreported, isError: true, result: denied.reason });
+assert.deepEqual(warnings, ["AQT could not write the hook report to the trail."]);
 
 process.env.AQT_PI_COMMAND = JSON.stringify([output]);
 await emit("tool_execution_start", { ...call, args: { path: "keys/key" } });

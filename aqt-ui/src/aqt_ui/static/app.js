@@ -5279,7 +5279,7 @@ async function loadSessions() {
 function connectedProjects() { return (S.projects || []).map((p) => (typeof p === "string" ? p : p && !p.missing ? p.root : null)).filter(Boolean); }
 // A folder connected from setup or Projects counts at once (Activity and Overview start keys), not only after a reload.
 function rememberProject(root) { if (root && !connectedProjects().includes(root)) S.projects = [...(S.projects || []), root]; }
-function sessionListKey(sessions) { return JSON.stringify(sessions?.map((s) => [s.id, s.state, s.counts])); }
+function sessionListKey(sessions) { return JSON.stringify(sessions?.map((s) => [s.id, s.state, s.counts, s.end_proof])); }
 
 // numbers in the reader's language ("2,4 s", "0,05 s"), and the words of a [key, values] pair from activity.js (which
 // rounds its numbers itself: durations to tenths, the Mac watcher's gap up to hundredths)
@@ -5533,7 +5533,8 @@ async function claudeLoginSetting() {
 // /sessions: what your agents did. Start a session, the running ones, the past ones (newest first) with the log check:
 // AQT writes the hash of each session log to the log when the session ends, and the check compares the two now.
 const CHECK_WORDS_LOG = { match: ["finished", "Log matches the record"], differs: ["blocked", "Log changed after AQT recorded it"],
-  running: ["working", "Checked when it ends"], not_recorded: ["later", "Not in the log yet"], no_log: ["off", "No session log: started outside AQT"] };
+  running: ["working", "Checked when it ends"], pending: ["later", "End proof pending"],
+  not_recorded: ["later", "Not in the log yet"], no_log: ["off", "No session log: started outside AQT"] };
 async function renderSessions(main, reload = true) {
   if (reload) await loadSessions();
   const out = h("div", { class: "col overview act-list" });
@@ -5615,17 +5616,17 @@ async function reloadEvents(token) {
   ACT.events = events;
   ACT.next = next;
 }
-// Look again while the session runs and the window is visible.
+// Look again while the session runs or its end proof is pending and the window is visible.
 function livePoll(token) {
   clearTimeout(ACT.timer);
-  if (!ACT.session || ACT.session.state !== "running") return;
+  if (!ACT.session || (ACT.session.state !== "running" && ACT.session.end_proof !== "pending")) return;
   ACT.timer = setTimeout(async () => {
     if (token !== ACT.token || !location.pathname.startsWith("/activity/")) return;
     if (document.visibilityState !== "hidden") await pollOnce(token).catch(() => null);
     livePoll(token);
   }, LIVE_MS);
 }
-const coreOf = (s) => JSON.stringify([s.state, s.ended, s.end_reason, s.observed, s.coverage, s.grants, s.notes, s.origin, s.own_mounts]);
+const coreOf = (s) => JSON.stringify([s.state, s.ended, s.end_reason, s.observed, s.coverage, s.grants, s.notes, s.origin, s.own_mounts, s.end_proof]);
 async function pollOnce(token) {
   if (ACT.polling === token) return;
   ACT.polling = token;
@@ -5727,6 +5728,7 @@ function statePart(s, state) {
       h("span", { class: "act-state-words", text: t(state.words, { time: clock(state.time) }) }), duration),
     reason ? h("p", { class: "act-reason", text: reason }) : null,
     state.note ? h("p", { class: "act-reason", text: t(state.note) }) : null,
+    s.end_proof === "pending" ? h("p", { class: "act-reason", text: t("End proof pending") }) : null,
     state.state === "running" && (observedLevel(s) !== "none" || startedByAqt(s)) ? stopPart(s) : null);
 }
 function stopPart(s) {
@@ -5856,7 +5858,8 @@ function detailsPart(s, o) {
       [t("Started"), fmtTime(s.started)],
       s.ended ? [t("Ended"), fmtTime(s.ended)] : null,
       s.log_hash ? [t("Session log"), hashButton(s.log_hash, 24)] : null,
-    ]), s.log_hash ? h("p", { class: "rev", text: t("The hash of the session log is also written to the audit trail.") }) : null),
+    ]), s.log_hash && s.end_proof !== "pending"
+      ? h("p", { class: "rev", text: t("The hash of the session log is also written to the audit trail.") }) : null),
     how.length ? h("section", { class: "detail-part" }, h("h3", { text: t("How AQT observed") }),
       h("ul", { class: "act-how" }, how.map((x) => h("li", { text: x })))) : null,
     lines.length || notes.length ? h("section", { class: "detail-part" }, h("h3", { text: t("What the box allowed, with paths") }),

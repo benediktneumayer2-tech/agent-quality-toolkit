@@ -1693,6 +1693,7 @@ export const DE = {
   "Log matches the audit trail": "Protokoll passt zum Audit Trail",
   "Log changed after AQT recorded it": "Protokoll wurde geändert, nachdem AQT es aufgezeichnet hat",
   "Checked when it ends": "Wird am Ende geprüft",
+  "End proof pending": "Abschlussnachweis ausstehend",
   "Not in the audit trail yet": "Noch nicht im Audit Trail",
   "No session log: started outside AQT": "Kein Sitzungsprotokoll: außerhalb von AQT gestartet",
   "AQT writes the hash of each session log to the audit trail. The log check compares the log with it now.": "AQT schreibt den Hash jedes Sitzungsprotokolls in den Audit Trail. Die Protokollprüfung vergleicht das Protokoll jetzt damit.",

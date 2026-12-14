@@ -107,6 +107,63 @@ def test_the_log_check_compares_the_session_log_with_the_trail(trail, ui_factory
     assert client.get("/api/sessions/s-nothing-here/check")[0] == 404
 
 
+def test_session_end_proof_recovers_after_save(trail, monkeypatch):
+    from aqt_evidence import SinkError, open_sink
+
+    from aqt_ui.activity import COVERAGE, SessionLog, Sessions, new_session
+    from aqt_ui.views.trail import TrailView
+
+    sid, directory = new_session()
+    log = SessionLog(directory)
+    sessions = Sessions(TrailView())
+    session = {"id": sid, "project": "/example", "harness": "claude", "started": "2026-12-01T10:00:00+00:00",
+               "ended": None, "state": "running", "observed": "full", "coverage": dict(COVERAGE), "end_reason": None}
+
+    def crash_after_save(meta):
+        save(meta)
+        raise KeyboardInterrupt
+
+    with log.claim():
+        start = log.start(session)
+        save = log.save
+        monkeypatch.setattr(log, "save", crash_after_save)
+        with pytest.raises(KeyboardInterrupt):
+            log.finish("ended", "harness_exited", "2026-12-01T10:01:00+00:00", COVERAGE, start_record=start)
+
+    pending = sessions.view(sid)
+    check_before = sessions.check(sid)
+    journal = log.events.read_bytes()
+    sink = open_sink()
+    attempts = []
+
+    class LostAcknowledgement:
+        def append(self, record):
+            attempts.append(record)
+            stored = sink.append(record)
+            if len(attempts) == 1:
+                raise SinkError("test acknowledgement lost")
+            return stored
+
+    monkeypatch.setattr("aqt_ui.activity.open_sink", LostAcknowledgement)
+    with log.claim() as claimed:
+        assert claimed
+        sessions.recover()
+    assert not attempts
+    sessions.recover()
+    sessions.recover()
+    sessions.recover()
+
+    ends = [row for row in trail_records(trail) if row["type"] == "activity.session" and row["action"] == "ended"]
+    assert len(ends) == 1
+    assert pending["end_proof"] == check_before["state"] == "pending"
+    assert attempts == [attempts[0]] * 2 and attempts[0]["id"] == ends[0]["id"]
+    assert ends[0]["links"] == [{"rel": "session", "ref": start}]
+    assert ends[0]["subject"]["sha256"] == log.read()[1]
+    assert sessions.view(sid)["end_proof"] == "delivered"
+    assert sessions.check(sid)["state"] == "match"
+    assert journal == log.events.read_bytes()
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="observed sessions are recorded on Linux")
 def test_a_lost_observation_leaves_the_queue_once_marked_as_seen(trail, signer, ui_factory):
     from aqt_ui.activity import SessionLog, new_session

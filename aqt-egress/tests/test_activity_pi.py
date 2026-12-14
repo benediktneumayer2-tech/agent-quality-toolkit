@@ -163,7 +163,7 @@ printf ' ' >> "$PI_CODING_AGENT_DIR/auth.json"
     route, results = model.requests[1]
     assert route == "/v1/chat/completions"
     assert any("probe-ok" in str(result) for result in results)
-    assert any("refused and recorded" in str(result) for result in results)
+    assert any("AQT refused this tool call" in str(result) for result in results)
     assert (project / "out.txt").read_text() == "probe-ok"
     assert list((profile / "sessions").rglob("*.jsonl"))
     if not platform.IS_WINDOWS:

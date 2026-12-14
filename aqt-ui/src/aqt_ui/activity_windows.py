@@ -18,7 +18,7 @@ from .activity import (LAUNCHED_ID, ActivityProblem, SessionLog, _dump, _write_p
                        startup_failure, system_env)
 from .activity_events import FileRoot, _aqt_hook, file_changes, interim_baseline, stamp
 from .activity_grants import project_grants, safe_grant
-from .activity_hooks import MAX_REQUEST, hook_input, record_hook
+from .activity_hooks import MAX_REQUEST, hook_input, report_hook
 from .activity_reports import ToolReports
 from .activity_win32 import Job, checked, set_dll_directory, tcp_connections
 from .activity_winfiles import manifest
@@ -128,7 +128,7 @@ def _watched(project: Path, env: dict, harness: str = "claude") -> dict[str, Fil
     return roots
 
 
-def _hook_client(conn, job: Job, session: str) -> tuple[dict, str | None] | None:
+def _hook_client(conn, job: Job, session: str) -> dict | None:
     conn.settimeout(2)
     peer = platform.peer_credentials(conn)
     if peer.pid is None or not job.contains(peer.pid):
@@ -142,17 +142,15 @@ def _hook_client(conn, job: Job, session: str) -> tuple[dict, str | None] | None
     if not isinstance(data, dict):
         return None
     if data.keys() == {"input"}:
-        event = hook_input({"argv": ["trail", "hook", "claude-code"], **data}, session)
-    elif data.keys() == {"argv", "input"} and data["argv"] == ["trail", "hook", "pi"]:
-        event = hook_input(data, session, "pi")
-    else:
-        return None
-    return event, record_hook(event, session)
+        return hook_input({"argv": ["trail", "hook", "claude-code"], **data}, session)
+    if data.keys() == {"argv", "input"} and data["argv"] == ["trail", "hook", "pi"]:
+        return hook_input(data, session, "pi")
+    return None
 
 
-def _hook_reply(conn, ok: bool, stdout: str) -> None:
+def _hook_reply(conn, result: dict) -> None:
     try:
-        conn.sendall(_dump({"ok": ok, "exit": 0 if ok else 1, "stdout": stdout}))
+        conn.sendall(_dump(result))
     except OSError:
         pass
     finally:
@@ -160,25 +158,18 @@ def _hook_reply(conn, ok: bool, stdout: str) -> None:
 
 
 async def _hooks(pipe, job: Job, log: SessionLog, reports: ToolReports, done: asyncio.Event) -> None:
-    from aqt_trail.hooks import pi_hook_output
-
     while not done.is_set():
         conn = await asyncio.to_thread(pipe.accept, REFRESH)
         if conn is None:
             continue
-        accepted, stdout = False, ""
+        result = {"ok": False, "exit": 1, "stdout": ""}
         try:
-            received_at = stamp()
-            if result := await asyncio.to_thread(_hook_client, conn, job, log.directory.name):
-                event, refusal = result
-                reports.hook(event, received_at=received_at, refusal=refusal)
-                accepted = True
-                if event["harness"] == "pi":
-                    stdout = pi_hook_output(event, refusal)
-        except (OSError, SinkError, ValueError, TypeError):
+            if event := await asyncio.to_thread(_hook_client, conn, job, log.directory.name):
+                result = {"ok": True, **await report_hook(event, log.directory.name, on_hook=reports.hook)}
+        except (OSError, SinkError, AttributeError, KeyError, ValueError, TypeError):
             pass
         finally:
-            await asyncio.to_thread(_hook_reply, conn, accepted, stdout)
+            await asyncio.to_thread(_hook_reply, conn, result)
 
 
 class Observation:
