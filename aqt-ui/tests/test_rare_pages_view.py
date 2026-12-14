@@ -269,6 +269,17 @@ def test_before_the_first_observed_start_the_page_says_what_the_journal_keeps(ap
     assert any(word.startswith("AQT führt zu jeder beobachteten Sitzung ein Journal") for word in german), german
 
 
+def test_observe_every_start_says_what_the_journal_keeps(app_module):
+    """Astra 6, deferred in the first round: Settings › Observe every start, which observes every later start, says what
+    each observed session's journal keeps, in both languages."""
+    responses = {**RESPONSES, "/api/settings/observe-every-start": {"on": False, "folder": "/x", "changed": []}}
+    page = render(app_module, "/settings", platform="linux", responses=responses)
+    assert "Observe every start" in [row["label"] for row in page["settings"]]
+    assert JOURNAL in page["words"]
+    german = render(app_module, "/settings", "de", platform="linux", responses=responses)["words"]
+    assert any(word.startswith("AQT führt zu jeder beobachteten Sitzung ein Journal") for word in german), german
+
+
 def test_trail_session_records_use_a_label_that_fits_unobserved_sessions(app_module):
     route = "/api/trail/records?offset=0&limit=100"
     data = RESPONSES[route]

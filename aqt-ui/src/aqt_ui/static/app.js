@@ -6560,7 +6560,7 @@ async function observationSection() {
     };
     put(box, settingsPlate(t("Observation"), settingRow({ label: t(AW.obsTitle), effect: t(AW.obsEffect),
       control: (id) => { const key = onOff({ on: !!state.on, enabled: can, labelledBy: id, onChange: change }); key.id = "observe-every"; return key; },
-      more: [out, tech] })));
+      more: [noteLine(t(JOURNAL_NOTE)), out, tech] })));
   } else if (problem && (problem.status === 404 || problem.status === 501)) {
     put(box, h("p", { class: "small muted", text: t("This AQT core cannot observe agents started in a terminal yet.") }));
   } else put(box, errorBox(problem));
