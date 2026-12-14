@@ -12,21 +12,41 @@
 !macroend
 
 !define AQT_WRITER_SCRIPT "${__FILEDIR__}\writer-task.ps1"
+!define AQT_WRITER_HELPER "$PLUGINSDIR\aqt-writer-task.ps1"
+!define AQT_WRITER_RESUME "${AQT_WRITER_HELPER}.resume"
 !define AQT_RUNTIME_DIR "$INSTDIR\runtime\aqt"
+!define AQT_RETIRED_RUNTIME "${AQT_RUNTIME_DIR}.installer-old"
+!define AQT_RETIRED_MARKER "${AQT_RETIRED_RUNTIME}.owned"
 Var AqtRuntimeAction
 Var AqtRuntimeExit
 Var AqtRuntimeOutput
-Var AqtRemovalAttempts
+Var AqtMoveAttempts
+Var AqtMarkerHandle
 
 Function AqtWriterTask
   InitPluginsDir
-  IfFileExists "$PLUGINSDIR\aqt-writer-task.ps1" aqt_helper_ready
-  File /oname=$PLUGINSDIR\aqt-writer-task.ps1 "${AQT_WRITER_SCRIPT}"
+  ${If} $AqtRuntimeAction == "Start"
+  ${AndIf} ${FileExists} "${AQT_WRITER_RESUME}"
+    ; Stop recorded that the AQT task was enabled. Restore it even if PowerShell now fails.
+    nsExec::ExecToLog /TIMEOUT=15000 `"$SYSDIR\schtasks.exe" /Change /TN "\aqt-trail" /Enable`
+    Pop $AqtRuntimeExit
+    ${If} $AqtRuntimeExit == "0"
+      nsExec::ExecToLog /TIMEOUT=15000 `"$SYSDIR\schtasks.exe" /Run /TN "\aqt-trail"`
+      Pop $AqtRuntimeExit
+    ${EndIf}
+    ${If} $AqtRuntimeExit != "0"
+      DetailPrint "Could not restart aqt-trail: $AqtRuntimeExit"
+    ${EndIf}
+    Return
+  ${EndIf}
+
+  IfFileExists "${AQT_WRITER_HELPER}" aqt_helper_ready
+  File /oname=${AQT_WRITER_HELPER} "${AQT_WRITER_SCRIPT}"
   aqt_helper_ready:
   ; Run the helper as a command under execution policy and keep paths out of the command text.
   System::Call 'kernel32::SetEnvironmentVariableW(w "AQT_INSTALL_RUNTIME", w "${AQT_RUNTIME_DIR}") i .s'
   Pop $AqtRuntimeExit
-  System::Call 'kernel32::SetEnvironmentVariableW(w "AQT_INSTALL_HELPER", w "$PLUGINSDIR\aqt-writer-task.ps1") i .s'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "AQT_INSTALL_HELPER", w "${AQT_WRITER_HELPER}") i .s'
   Pop $AqtRuntimeOutput
   ${If} $AqtRuntimeExit == "0"
   ${OrIf} $AqtRuntimeOutput == "0"
@@ -43,6 +63,15 @@ Function AqtWriterTask
   ${EndIf}
 FunctionEnd
 
+Function AqtCleanRetiredRuntime
+  ; Keep the marker outside the retired directory so it survives a partial cleanup.
+  IfFileExists "${AQT_RETIRED_MARKER}" 0 aqt_cleanup_done
+  RMDir /r "${AQT_RETIRED_RUNTIME}"
+  IfFileExists "${AQT_RETIRED_RUNTIME}" aqt_cleanup_done
+  Delete "${AQT_RETIRED_MARKER}"
+  aqt_cleanup_done:
+FunctionEnd
+
 !macro NSIS_HOOK_PREINSTALL
   ; Uninstalling in place can leave the locked runtime without aqt.exe.
   IfFileExists "${AQT_RUNTIME_DIR}\*.*" 0 aqt_runtime_ready
@@ -50,24 +79,37 @@ FunctionEnd
   StrCpy $AqtRuntimeAction "Stop"
   Call AqtWriterTask
   ${If} $AqtRuntimeExit == "3"
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "AQT or an agent session started by AQT is still running.$\r$\n$\r$\n$AqtRuntimeOutput$\r$\n$\r$\nClose it or end the task aqt-trail in Task Scheduler, then choose Retry. Cancel keeps the installed version." /SD IDCANCEL IDRETRY aqt_wait_runtime
-    StrCpy $AqtRuntimeAction "Start"
-    Call AqtWriterTask
-    SetErrorLevel 1
-    Quit
+    StrCpy $AqtRuntimeOutput "AQT or an agent session is still running.$\r$\n$AqtRuntimeOutput"
+    Goto aqt_retry_runtime
   ${EndIf}
 
-  ; Successful removal gates the copy even if the PowerShell helper could not run.
-  StrCpy $AqtRemovalAttempts 6
-  aqt_remove_runtime:
-  RMDir /r "${AQT_RUNTIME_DIR}"
-  IfFileExists "${AQT_RUNTIME_DIR}" 0 aqt_runtime_ready
-  IntOp $AqtRemovalAttempts $AqtRemovalAttempts - 1
-  ${If} $AqtRemovalAttempts > 0
+  ; Move the entire runtime before copying. A failed rename leaves it intact.
+  Call AqtCleanRetiredRuntime
+  StrCpy $AqtRuntimeOutput "AQT could not move its runtime."
+  IfFileExists "${AQT_RETIRED_RUNTIME}" aqt_retry_runtime
+  ClearErrors
+  FileOpen $AqtMarkerHandle "${AQT_RETIRED_MARKER}" a
+  IfErrors aqt_retry_runtime
+  FileClose $AqtMarkerHandle
+
+  StrCpy $AqtMoveAttempts 6
+  aqt_move_runtime:
+  ClearErrors
+  Rename "${AQT_RUNTIME_DIR}" "${AQT_RETIRED_RUNTIME}"
+  IfErrors 0 aqt_runtime_ready
+  IntOp $AqtMoveAttempts $AqtMoveAttempts - 1
+  ${If} $AqtMoveAttempts > 0
     Sleep 1000
-    Goto aqt_remove_runtime
+    Goto aqt_move_runtime
   ${EndIf}
-  MessageBox MB_OK|MB_ICONSTOP "AQT could not remove its old runtime. It may be partly removed. End the task aqt-trail in Task Scheduler or close the agent session AQT started, then run this installer again." /SD IDOK
+  Delete "${AQT_RETIRED_MARKER}"
+
+  aqt_retry_runtime:
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$AqtRuntimeOutput$\r$\n$\r$\nClose AQT or its agent session, or end aqt-trail in Task Scheduler. Then choose Retry. Cancel keeps the installed version." /SD IDCANCEL IDRETRY aqt_wait_runtime
+  IfFileExists "${AQT_WRITER_RESUME}" 0 aqt_cancel_install
+  StrCpy $AqtRuntimeAction "Start"
+  Call AqtWriterTask
+  aqt_cancel_install:
   SetErrorLevel 1
   Quit
   aqt_runtime_ready:
@@ -76,9 +118,11 @@ FunctionEnd
 
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro AQT_USER_PATH add
+  Call AqtCleanRetiredRuntime
   ; A writer restart failure cannot undo the install. The helper logs it.
   StrCpy $AqtRuntimeAction "Start"
   Call AqtWriterTask
+  ClearErrors
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

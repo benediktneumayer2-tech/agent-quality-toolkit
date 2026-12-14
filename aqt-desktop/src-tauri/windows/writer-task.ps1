@@ -17,31 +17,25 @@ function Get-AqtWriterTask {
 try {
     if ($Action -eq 'Start') {
         $task = Get-AqtWriterTask
-        if ($task) {
-            if (!$task.Settings.Enabled) { $task = Enable-ScheduledTask -InputObject $task }
-            if ($task.State -ne 'Running') { Start-ScheduledTask -InputObject $task }
+        if ($task -and $task.Settings.Enabled -and $task.State -ne 'Running') {
+            Start-ScheduledTask -InputObject $task
         }
         exit 0
     }
 
-    $task = $null
     try {
         $task = Get-AqtWriterTask
+        if ($task) {
+            # A logon trigger can repeat during the install unless the task is disabled first.
+            if ($task.Settings.Enabled) {
+                # Record the prior state before a scheduler call can fail or time out.
+                [IO.File]::WriteAllText("${env:AQT_INSTALL_HELPER}.resume", '')
+                Disable-ScheduledTask -InputObject $task | Out-Null
+            }
+            Stop-ScheduledTask -InputObject $task | Out-Null
+        }
     } catch {
         [Console]::Error.WriteLine($_.Exception.Message)
-    }
-    if ($task) {
-        try {
-            # A logon trigger can repeat during the install unless the task is disabled first.
-            if ($task.Settings.Enabled) { Disable-ScheduledTask -InputObject $task | Out-Null }
-        } catch {
-            [Console]::Error.WriteLine($_.Exception.Message)
-        }
-        try {
-            Stop-ScheduledTask -InputObject $task | Out-Null
-        } catch {
-            [Console]::Error.WriteLine($_.Exception.Message)
-        }
     }
 
     $clock = [Diagnostics.Stopwatch]::StartNew()

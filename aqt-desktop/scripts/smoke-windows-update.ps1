@@ -81,6 +81,15 @@ function Invoke-WithConstrainedPowerShell([scriptblock] $Run) {
     }
 }
 
+function Wait-RetryDialog([Diagnostics.Process] $InstallerProcess) {
+    $deadline = (Get-Date).AddSeconds(110)
+    do {
+        $dialog = [AqtUpdateSmoke]::RetryDialog($InstallerProcess.Id)
+        if ($dialog -ne [IntPtr]::Zero) { return $dialog }
+    } while (!$InstallerProcess.WaitForExit(250) -and (Get-Date) -lt $deadline)
+    throw 'Expected a Retry/Cancel dialog'
+}
+
 function Start-SessionStandIn([string] $File) {
     Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\ping.exe') -Destination $File
     Start-Process -FilePath $File -ArgumentList '-t 127.0.0.1' -WindowStyle Hidden -PassThru
@@ -290,52 +299,53 @@ if ($Trial -eq 'manual-reinstall') {
     $writerPid = Wait-TaskWriter $pipeName $writerExe $version $writerPid
     Write-Host 'PASS (h) Reinstalled over the locked runtime left by the old uninstaller'
 
+    # Keep a deliberately disabled task disabled and clean up a retired runtime from a prior run.
+    $writer = Get-Process -Id $writerPid
+    try {
+        Disable-ScheduledTask -InputObject (Get-WriterTask) | Out-Null
+        Stop-ScheduledTask -InputObject (Get-WriterTask)
+        if (!$writer.WaitForExit(10000)) { throw 'Could not stop the runner writer for the Retry trials' }
+    } finally {
+        $writer.Dispose()
+    }
+    $retiredRuntime = "${runtime}.installer-old"
+    $null = New-Item -ItemType Directory -Path $retiredRuntime
+    $null = New-Item -ItemType File -Path "$retiredRuntime.owned", "$retiredRuntime\retired.txt"
+
     # Verify the interactive Retry offered in passive mode as well as silent Cancel in the updater trial.
     $launcher = Start-SessionStandIn $launcherExe
     try {
         $code = Invoke-Installer $Installer '/P /UPDATE' -DuringRun {
             param($pending)
-            $deadline = (Get-Date).AddSeconds(100)
-            do {
-                $dialog = [AqtUpdateSmoke]::RetryDialog($pending.Id)
-                if ($dialog -ne [IntPtr]::Zero) { break }
-            } while (!$pending.WaitForExit(250) -and (Get-Date) -lt $deadline)
-            if ($dialog -eq [IntPtr]::Zero -or $launcher.HasExited) {
-                throw 'Expected a Retry/Cancel dialog with the session still running'
-            }
+            $dialog = Wait-RetryDialog $pending
+            if ($launcher.HasExited) { throw 'The session stand-in exited before Retry' }
             $launcher.Kill()
             $launcher.WaitForExit()
             if (![AqtUpdateSmoke]::ClickRetry($dialog)) { throw 'Could not click Retry' }
         }
         if ($code -ne 0) { throw 'Passive Retry did not complete the install' }
         Assert-SameFiles $freshFiles @(Get-InstalledFiles $root)
-        $writerPid = Wait-TaskWriter $pipeName $writerExe $version $writerPid
-        Write-Host 'PASS Passive Retry resumed installation after the session closed'
+        if ((Get-WriterTask).Settings.Enabled) { throw 'The installer enabled a previously disabled writer task' }
+        if ((Test-Path -LiteralPath $retiredRuntime) -or (Test-Path -LiteralPath "$retiredRuntime.owned")) {
+            throw 'The installer left the retired runtime or its marker'
+        }
+        Write-Host 'PASS Passive Retry resumed installation, removed the retired runtime and left the writer task disabled'
     } finally {
         if (!$launcher.HasExited) { $launcher.Kill(); $launcher.WaitForExit() }
         $launcher.Dispose()
     }
 
-    # Hold a file across the first removal attempt to exercise the retry before a successful copy.
-    $writer = Get-Process -Id $writerPid
-    Disable-ScheduledTask -InputObject (Get-WriterTask) | Out-Null
-    Stop-ScheduledTask -InputObject (Get-WriterTask)
-    if (!$writer.WaitForExit(10000)) { throw 'Could not stop the runner writer for the fallback trial' }
-    $writer.Dispose()
-    $lockedPath = Join-Path $runtime 'held-during-removal.txt'
+    # Release the file at the Retry dialog to exercise recovery with the helper still unavailable.
+    $lockedPath = Join-Path $runtime 'held-during-retry.txt'
     $lock = [IO.File]::Open($lockedPath, 'CreateNew', 'ReadWrite', 'None')
     try {
         $code = Invoke-WithConstrainedPowerShell {
-            Invoke-Installer $Installer '/S /UPDATE' -DuringRun {
+            Invoke-Installer $Installer '/P /UPDATE' -DuringRun {
                 param($pending)
-                $deadline = (Get-Date).AddSeconds(100)
-                while (Test-Path -LiteralPath $cli) {
-                    if ($pending.WaitForExit(250) -or (Get-Date) -ge $deadline) {
-                        throw 'The removal fallback did not run after the helper failed'
-                    }
-                }
-                if ($pending.HasExited) { throw 'Installer did not wait for the remaining file' }
+                $dialog = Wait-RetryDialog $pending
+                if (!(Test-Path -LiteralPath $cli)) { throw 'The installer removed aqt.exe before Retry' }
                 $lock.Dispose()
+                if (![AqtUpdateSmoke]::ClickRetry($dialog)) { throw 'Could not retry the runtime move' }
             }
         }
     } finally {
@@ -345,7 +355,7 @@ if ($Trial -eq 'manual-reinstall') {
         throw 'Installation did not succeed with the writer helper unavailable'
     }
     Assert-SameFiles $freshFiles @(Get-InstalledFiles $root)
-    Write-Host 'PASS Removal retried successfully and the post-install helper failure was nonfatal'
+    Write-Host 'PASS Retry completed the update after the lock was released with the helper still unavailable'
     exit 0
 }
 
