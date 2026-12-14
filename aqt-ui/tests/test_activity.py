@@ -443,6 +443,10 @@ def test_relay_reports_trail_failure_without_losing_the_policy_or_journal(harnes
      ["tool", "--api-key=[hidden]", "--token", "--verbose"]),
     (["curl", "-u", "example:fixture-value", "https://example.invalid"],
      ["curl", "-u", "example:[hidden]", "https://example.invalid"]),
+    (["env", "DB_PASSWORD=FIRST SECOND", "LABEL=keep this", "tool"],
+     ["env", "DB_PASSWORD=[hidden]", "LABEL=keep this", "tool"]),
+    (["curl", "--user=name:DUMMY_VALUE", "https://example.invalid"],
+     ["curl", "--user=name:[hidden]", "https://example.invalid"]),
     (["sh", "-c", 'tool --password "fixture phrase with spaces" --verbose'],
      ["sh", "-c", 'tool --password "[hidden]" --verbose']),
 ])

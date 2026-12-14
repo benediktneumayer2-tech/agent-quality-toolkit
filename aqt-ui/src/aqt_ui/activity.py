@@ -17,7 +17,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from aqt_evidence import SECRET_TOKEN, SinkError, actor, new_record, open_sink, platform, state_dir
+from aqt_evidence import (SECRET_TOKEN, JsonlSink, SinkError, actor, new_record, open_sink, platform, read_jsonl,
+                          record_content_hash, state_dir)
 from aqt_trail.importers import mask_argv
 
 from .activity_events import stamp
@@ -157,6 +158,31 @@ def _observation_fields(session: dict) -> dict:
     if "process_total" in session.get("counts", {}):
         fields["counts"] = {"process_total": session["counts"]["process_total"]}
     return fields
+
+
+def _end_in_file(path: Path, record: dict) -> bool:
+    # Recovery may follow a crash after the append. Only the socket writer deduplicates IDs.
+    try:
+        for existing in read_jsonl(path):
+            if isinstance(existing, dict) and existing.get("id") == record["id"]:
+                if existing != record:
+                    raise SinkError("The session end record ID is already in use.")
+                return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def _accepted_spooled_end(session: dict, index) -> dict | None:
+    if index is None or not (record := session.get("_pending_end_record")):
+        return None
+    try:
+        stored = index.find(record["id"])
+        if stored is not None and record_content_hash(stored) == record_content_hash(record):
+            return stored
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 class SessionLog:
@@ -309,16 +335,20 @@ class SessionLog:
         # Send the saved content, including any redaction done by save().
         self._deliver_end(self.metadata())
 
-    def _deliver_end(self, session: dict) -> None:
+    def _deliver_end(self, session: dict, *, retry: bool = False) -> None:
         if record := session.get("_pending_end_record"):
             try:
-                open_sink().append(record)
-                del session["_pending_end_record"]
-                session["end_proof"] = "delivered"
+                sink = open_sink()
+                if not (retry and isinstance(sink, JsonlSink) and _end_in_file(sink.path, record)):
+                    sink.append(record)
+                if getattr(sink, "last_spooled", False):
+                    session["end_proof"] = "spooled"
+                else:
+                    del session["_pending_end_record"]
+                    session["end_proof"] = "not_recorded" if isinstance(sink, JsonlSink) else "delivered"
                 self.save(session)
             except (OSError, SinkError):
-                # The sink accepts the record into the trail or its spool. Until it
-                # acknowledges, a recovery can resend exactly what was saved.
+                # Recovery can resend the saved record if the sink fails to acknowledge it.
                 pass
 
     def clear_runtime(self) -> None:
@@ -362,7 +392,7 @@ class SessionLog:
                 return
             session = self.metadata()
             if session.get("end_proof") == "pending":
-                self._deliver_end(session)
+                self._deliver_end(session, retry=True)
                 self.clear_runtime()
                 return
             if session["state"] != "running":
@@ -393,7 +423,7 @@ class SessionLog:
         except FileNotFoundError:
             return False
 
-    def view(self) -> dict:
+    def view(self, *, index=None) -> dict:
         session = self.metadata()
         if session["state"] == "running":
             rows, digest = self.read()
@@ -412,6 +442,9 @@ class SessionLog:
                     session.update(state=state, ended=stamp(self.events.stat().st_mtime), end_reason=reason,
                                    coverage=dict.fromkeys(session.get("coverage", COVERAGE), "off"),
                                    observed="none" if state == "ended" else "partial", end_proof="pending")
+        if session.get("end_proof") == "spooled":
+            # Keep polling the trail for the saved proof's ID. The spool owns delivery.
+            session["end_proof"] = "delivered" if _accepted_spooled_end(session, index) else "pending"
         session.pop("_pending_end_record", None)
         if not all(key in session.get("counts", {}) for key in COUNT_KEYS):
             session["counts"] = {**session.get("counts", {}), **self.counts(self.read()[0])}
@@ -614,7 +647,10 @@ class Sessions:
                 if SESSION_ID.fullmatch(path.name) and (path / "session.json").is_file())
 
     def _view(self, log: SessionLog | OutsideSession) -> dict:
-        session = log.view()
+        if isinstance(log, SessionLog) and self.trail is not None:
+            session = log.view(index=self.trail.index)
+        else:
+            session = log.view()
         if session.get("origin") == "aqt" and (reported := self._outside().get(session["id"])):
             session["counts"] = reported.view()["counts"]
         return session
@@ -642,8 +678,7 @@ class Sessions:
     def check(self, session: str) -> dict:
         """The log check: the session log's hash now against the one AQT wrote to the audit trail. ``state`` is
         ``match``, ``differs`` (the log changed after it was recorded), ``running`` (the end is recorded when it
-        ends), ``pending`` (the saved end proof awaits delivery), ``not_recorded`` (no record of its end in the
-        trail yet, e.g. still waiting in the spool) or
+        ends), ``pending`` (the saved end proof awaits acceptance), ``not_recorded`` (the trail has no end proof) or
         ``no_log`` (a session started outside AQT has only the agent's own records)."""
         log = self.get(session)
         if isinstance(log, OutsideSession):
@@ -653,10 +688,13 @@ class Sessions:
         found = None
         if self.trail is not None:
             index = self.trail.index
-            for row in reversed(index.refresh()):
-                if row["type"] == "activity.session" and (row["subject"] or {}).get("ref") == meta["id"]:
-                    found = index.full(row)
-                    break
+            if meta.get("end_proof") == "spooled":
+                found = _accepted_spooled_end(meta, index)
+            else:
+                for row in reversed(index.refresh()):
+                    if row["type"] == "activity.session" and (row["subject"] or {}).get("ref") == meta["id"]:
+                        found = index.full(row)
+                        break
         out = {"id": meta["id"], "log_hash": digest}
         if found is not None:
             out.update(record=found.get("id"), recorded_at=found.get("time"), recorded_action=found.get("action"),
@@ -664,7 +702,7 @@ class Sessions:
         if meta["state"] == "running":
             out["state"] = "running" if log.launcher_alive() else "pending"
         elif found is None or found.get("action") != "ended":
-            out["state"] = "pending" if meta.get("end_proof") == "pending" else "not_recorded"
+            out["state"] = "pending" if meta.get("end_proof") in ("pending", "spooled") else "not_recorded"
         else:
             out["state"] = "match" if out["recorded_hash"] == digest else "differs"
         return out

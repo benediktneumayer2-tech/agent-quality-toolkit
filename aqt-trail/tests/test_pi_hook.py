@@ -44,6 +44,16 @@ def test_pi_refusal_matches_paths_by_scope_and_bash_by_text(tmp_path, monkeypatc
     assert not policy("bash", command="echo harmless")
 
 
+@pytest.mark.parametrize(("duration", "expected"), [(0.5, "0.5"), (12, 12)])
+def test_pi_hook_records_tool_duration(duration, expected):
+    event = {"harness": "pi", "hook_event_name": "PostToolUse", "session_id": "pi-session",
+             "tool_name": "read", "tool_use_id": "call", "duration_ms": duration}
+    records, refusal = hooks.hook_records(event, json.dumps(event).encode(), excerpt_chars=0)
+    assert refusal is None
+    [record] = records
+    assert record["data"]["tool"]["duration_ms"] == expected
+
+
 def test_pi_result_refusal_uses_the_trail_spool(env, tmp_path):
     from aqt_trail.config import spool_path
 
