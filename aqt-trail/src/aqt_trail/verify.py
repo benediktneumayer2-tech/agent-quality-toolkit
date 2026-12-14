@@ -62,6 +62,7 @@ class TrailReport:
     covered_seq: int | None = None          # highest seq covered by a matching external head or CA-verified anchor
     checkpoint_seq: int | None = None       # newest matching checkpoint outside the file (truncation shows up to here)
     signature_problems: list[str] = field(default_factory=list)   # the part of ``problems`` about signatures
+    signatures_unchecked: int = 0           # detached signatures whose signer was not checked (key not in the registry)
 
     def summary(self) -> str:
         if self.first_bad_seq is not None:
@@ -539,6 +540,7 @@ def verify_trail(path: str | os.PathLike, *, keys: dict, checkpoints: str | os.P
                 report.problems.append(text)
             else:
                 report._signature_problem(text)
+    report.signatures_unchecked = unknown + unenrolled + unchecked_reviews + unbound
     if unknown:
         report.warnings.append(Text("trail.verify.unknown_keys", "{n} detached signature(s) by keys not in the "
                                     "signer registry", n=unknown))

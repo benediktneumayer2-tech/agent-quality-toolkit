@@ -525,6 +525,27 @@ def test_appended_records_keep_the_check_and_count_as_not_yet_verified(trail, he
     assert status["state"] == "intact" and status["appended_since_check"] == len(trail_records(trail)) - before > 0
 
 
+def test_the_check_says_whether_it_could_read_the_signer_register(trail, held_case, ui_factory):
+    """Astra 5: a register that cannot be read is not an empty one, and the people's signatures it could not check
+    are counted, so the page can say what "intact" covers."""
+    from aqt_trail.signers import registry_path
+    client = ui_factory()
+    client.login()
+    check = verified_status(client)["check"]
+    assert check["signatures"] > 0 and check["register"] == "read" and check["signatures_unchecked"] == 0
+    assert check["covered_seq"] is None                      # no CA-verified time stamp in a test home
+    registry = registry_path()
+    registry.write_text("{", encoding="utf-8")
+    status = verified_status(client)
+    check = status["check"]
+    assert status["state"] == "intact" and check["register"] == "unreadable" and check["register_error"]
+    assert check["signatures_unchecked"] == check["signatures"]
+    registry.unlink()
+    check = verified_status(client)["check"]
+    assert check["register"] == "none" and "register_error" not in check
+    assert check["signatures_unchecked"] == check["signatures"]
+
+
 # -- E-5 / AQT-UI-006: Content-Length ------------------------------------------------------------------
 @pytest.mark.parametrize("value", ["-1", "+5", "5_0", " -0", "1e3", "x", "99999999999"])
 def test_odd_content_length_is_refused(value):
