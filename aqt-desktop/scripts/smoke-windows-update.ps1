@@ -20,6 +20,7 @@ public static class AqtUpdateSmoke {
 
     private delegate bool VisitWindow(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit, IntPtr data);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
@@ -30,10 +31,12 @@ public static class AqtUpdateSmoke {
     private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wparam, StringBuilder text);
 
     public static IntPtr FindDialog(uint installerPid, int button, int otherButton) {
+        const uint GW_OWNER = 4;
         var dialog = IntPtr.Zero;
         EnumWindows((window, data) => {
-            GetWindowThreadProcessId(window, out uint owner);
-            if (owner != installerPid || !IsWindowVisible(window) ||
+            GetWindowThreadProcessId(window, out uint windowPid);
+            // The main installer window also has an IDOK button. NSIS owns its message boxes.
+            if (windowPid != installerPid || !IsWindowVisible(window) || GetWindow(window, GW_OWNER) == IntPtr.Zero ||
                 !IsWindowVisible(GetDlgItem(window, button)) ||
                 (otherButton != 0 && !IsWindowVisible(GetDlgItem(window, otherButton)))) return true;
             dialog = window;
@@ -278,8 +281,12 @@ if ($Trial -eq 'updater') {
     $code = Invoke-Installer $Installer '/P /UPDATE' -DuringRun {
         param($pending)
         $dialog = Wait-InstallerDialog $pending 1
-        if ($dialog -eq [IntPtr]::Zero) { return }
+        if ($dialog -eq [IntPtr]::Zero) {
+            if (!$pending.HasExited) { throw 'Expected an installer message about the foreign runtime' }
+            return
+        }
         $observed.Message = [AqtUpdateSmoke]::MessageText($dialog)
+        Write-Host "Installer displayed '$($observed.Message)'"
         if (![AqtUpdateSmoke]::ClickButton($dialog, 1)) { throw 'Could not dismiss the installer message' }
     }
     if (!(Test-Path -LiteralPath $foreignFile -PathType Leaf)) {
@@ -296,7 +303,7 @@ if ($Trial -eq 'updater') {
     }
     Remove-Item -LiteralPath $runtime -Recurse -Force
     Move-Item -LiteralPath $savedRuntime -Destination $runtime
-    Write-Host "PASS (i) Foreign runtime preserved. $($observed.Message)"
+    Write-Host 'PASS (i) Foreign runtime preserved'
 }
 
 $cli = Join-Path $runtime 'aqt.exe'
