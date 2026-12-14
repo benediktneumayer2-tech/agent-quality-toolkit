@@ -514,16 +514,30 @@ function visibleCheck(row, rows) {
   if (row.id !== "sink" || row.result !== "warn") return true;
   return !(rows || []).some((c) => c.id === "writer" && c.result === "fail");
 }
+function spoolState(writer) {
+  const waiting = writer.spooled ?? 0;
+  return writer.spool || { spooled: waiting, waiting, unreadable: 0, refused: 0 };
+}
+function spoolCount(value) { return value == null ? t("Unknown") : num(value); }
+function writerProblem(writer) {
+  return writer.identities ? t("The writer serves trail {writer}. This trail is {local}.", writer.identities)
+    : writer.problem || writer.error || "";
+}
 function pillState() {
   const ov = S.overview;
   if (!ov) return { kind: "info", text: t("Checking…") };
   const setup = ov.setup || {};
   const status = ov.status || {};
+  const writer = status.writer;
+  const spool = spoolState(writer || {});
   if (setup.needed) return { kind: "warn", text: t("Setup not finished"), fix: t("Continue setup"), path: "/welcome" };
   if (["broken", "changed", "problems"].includes(status.state)) return { kind: "fail", text: t("The log does not verify"), fix: t("See why"), path: `/case/trail:trail_${status.state}` };
-  if (status.state !== "missing" && status.writer && !status.writer.running) return { kind: "fail", text: t("Recording is paused: the background service (writer) stopped"),
+  if (writer?.problem) return { kind: "fail", text: writerProblem(writer), fix: t("See details"), path: "/settings#recording" };
+  if (status.state !== "missing" && writer && !writer.running) return { kind: "fail", text: t("Recording is paused: the background service (writer) stopped"),
     ...(S.mode?.decisions ? { fix: t("Restart the writer"), apply: "writer" } : {}) };
-  if (status.writer && status.writer.spooled) return { kind: "warn", text: tn(status.writer.spooled, "1 record waits outside the log", "{n} records wait outside the log"), fix: t("Move them in"), apply: "spool", path: "/settings" };
+  if (spool.error || spool.unreadable || spool.refused) return { kind: "warn", text: t(spool.error ? "Spool status unknown" : "Spool needs a look"),
+    fix: t("See details"), path: "/settings#recording" };
+  if (spool.waiting) return { kind: "warn", text: tn(spool.waiting, "1 record waits outside the log", "{n} records wait outside the log"), fix: t("Move them in"), apply: "spool", path: "/settings" };
   const problem = setupProblems()[0];
   if (problem && problem.id === "command") return { kind: "warn", text: t("Agents can't reach AQT"), fix: t("Fix"),
     install: APP && problem.data && problem.data.in_app === "aqt_command", path: "/settings#check-command" };
@@ -546,6 +560,7 @@ function renderReadout(d = desk()) {
   put(box, h("span", { class: `led ${d.lit && setupStepShown === null ? "blocked" : "off"}` }), h("span", { text: words }));
 }
 function recorderProblem(data) {
+  if (data.reason_code === "recorder_identity") return writerProblem(data);
   return data.reason_code === "recorder_locked" ? t("The log is locked and AQT cannot reach its recorder.") : t("AQT could not start the recorder.");
 }
 // Apply one setup step and show what happened; returns the answer.
@@ -1162,7 +1177,7 @@ function overviewKey(data) {
   if (!data) return "";
   const s = data.status || {};
   return JSON.stringify([(data.needs || []).map((n) => [n.id, n.key, n.lane, n.state, n.severity, n.detail, n.args]), s.state, s.verifying,
-    !!(s.writer && s.writer.running), s.check && s.check.checked_at, data.setup && data.setup.needed, data.project_count,
+    s.writer?.running, s.writer?.problem, s.writer?.spool, s.check && s.check.checked_at, data.setup && data.setup.needed, data.project_count,
     S.sessions === null ? null : (S.sessions || []).map((x) => [x.id, x.state, x.counts]), setupStep(), Math.floor(Date.now() / 60000)]);
 }
 async function renderHome(main) {
@@ -1178,6 +1193,8 @@ async function renderHome(main) {
 function healthSections(data) {
   const status = data.status;
   const check = status.check || {};
+  const writer = status.writer;
+  const spool = spoolState(writer);
   const words = { intact: t("Intact"), broken: t("Broken from seq {seq}", { seq: num(check.first_bad_seq) }), problems: t("Problems found"), changed: t("Changed since the last check"),
     unverified: status.verifying ? t("Verifying…") : t("Not verified yet"), missing: t("No trail yet") };
   const verify = h("button", { class: "key small", type: "button", disabled: !!status.verifying }, icon("refresh"), h("span", { text: status.verifying ? t("Verifying…") : t("Verify now") }));
@@ -1185,8 +1202,9 @@ function healthSections(data) {
   const out = [h("section", { class: "detail-part" }, h("h3", { text: t("Audit trail") }),
     kv([[t("Audit trail"), [stWord(status.state, words[status.state]), trailScope(status)]], [t("Entries"), num(status.records)],
       [t("Last full check"), check.checked_at ? `${ago(check.checked_at)}${status.appended_since_check ? ` · ${t("{n} newer not yet verified", { n: num(status.appended_since_check) })}` : ""}` : t("not yet")],
-      [t("Background service (writer)"), stWord(status.writer.running ? "running" : "missing", status.writer.running ? t("Running") : t("Not running"))],
-      [t("Waiting records"), status.writer.spooled ? stWord("warn", t("{n} waiting", { n: status.writer.spooled })) : t("none")],
+      [t("Background service (writer)"), stWord(writer.running ? "running" : "missing", writerProblem(writer) || (writer.running ? t("Running") : t("Not running")))],
+      [t("Waiting records"), spoolCount(spool.waiting)], [t("Unreadable spool lines"), spoolCount(spool.unreadable)],
+      [t("Refused spool lines"), spoolCount(spool.refused)],
       moduleOn() ? [t("Last audit-trail review"), status.last_review ? ago(status.last_review) : t("none")] : null,
       [t("Last external time stamp"), status.last_anchor ? ago(status.last_anchor) : t("none")],
       moduleOn() ? [t("Review parameters"), profileWord(status.review_profile)] : null]),
@@ -3931,16 +3949,25 @@ function recordingPart(data, setup) {
   const writerCheck = setup && (setup.checks || []).find((c) => c.id === "writer");
   const out = h("div", { "aria-live": "polite" });
   const say = (ok, words) => put(clear(out), h("p", { class: `result ${ok ? "ok" : "refused"}`, role: "status", text: words }));
-  const running = status.writer.running;
-  const recorder = settingRow({ label: t("Recording"), effect: t("A small recorder writes what your agents and you do to the log, in the background."),
+  const { running } = status.writer;
+  const recorder = settingRow({ label: t("Recording"), effect: writerProblem(status.writer) || t("A small recorder writes what your agents and you do to the log, in the background."),
     control: lampWord(running ? "finished" : "blocked", running ? t("Running") : t("Paused")),
     more: !running && can && writerCheck && writerCheck.can_apply ? h("div", { class: "setting-keys" }, wideKey(t("Restart recording"), "refresh", async () => {
       const { data: answer } = await applyStep("writer");
       if (answer.ok) { await refresh().catch(() => null); route(); } else say(false, recorderProblem(answer));
     })) : null });
-  const spooled = status.writer.spooled ? settingRow({ label: t("Records waiting"), effect: t("Records that could not reach the recorder wait until it runs again; until then the log is not complete."),
-    control: h("span", { class: "count-key", text: num(status.writer.spooled) }),
-    more: can && running ? h("div", { class: "setting-keys" }, wideKey(t("File them now"), "archive", async () => { await applyStep("spool"); await refresh().catch(() => null); route(); })) : null }) : null;
+  const spool = spoolState(status.writer);
+  const spoolActions = h("div", {},
+    can && running && spool.spooled > 0 && !spool.error ? h("div", { class: "setting-keys" }, wideKey(t("File them now"), "archive", async () => {
+      await applyStep("spool"); await refresh().catch(() => null); route();
+    })) : null,
+    spool.refused_path ? h("details", { class: "tech" }, h("summary", { text: t("Review saved lines") }),
+      h("p", { class: "small break", text: t("Original lines saved in {file}", { file: spool.refused_path }) })) : null);
+  const spooled = spool.spooled || spool.error || spool.unreadable || spool.refused ? settingRow({ label: t("Spool"),
+    effect: spool.error ? t("Spool status unknown") : null,
+    control: h("span", { class: "age", text: t("Waiting {waiting} · Unreadable {unreadable} · Refused {refused}", {
+      waiting: spoolCount(spool.waiting), unreadable: spoolCount(spool.unreadable), refused: spoolCount(spool.refused),
+    }) }), more: spoolActions }) : null;
   const testMode = settingRow({ id: "test-mode", label: t("Test mode"),
     effect: status.test_mode ? t("Time stamps from a test service count. They are no proof; never leave this on for real use.")
       : t("When on, time stamps from a test service count. Only for trying AQT out; switching it on asks for your passphrase."),

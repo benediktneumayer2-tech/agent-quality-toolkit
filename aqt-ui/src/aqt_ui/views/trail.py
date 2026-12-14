@@ -45,6 +45,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from aqt_evidence import SinkError, Text, platform, spool_file
+from aqt_evidence.sink import WriterIdentityError, check_writer_identity, local_trail_id, spool_status
 
 from ..config import replace_text
 from . import NotFound, Stale, UsageProblem, coded_fields, coded_list, fingerprint, message, refusal_text
@@ -312,10 +313,15 @@ class TrailView:
         state = {"socket": str(self.config.socket_path), "running": False, "head_seq": None}
         try:
             response = request(self.config.socket_path, {"op": "head"}, timeout=1.5)
-            state.update(running=bool(response.get("ok")), head_seq=response.get("seq"))
+            if isinstance(response, dict) and response.get("ok"):
+                check_writer_identity(local_trail_id(self.config.meta_path), response)
+                state.update(running=True, head_seq=response.get("seq"))
+        except WriterIdentityError as error:
+            state.update(problem=str(error), identities=error.identities)
         except (SinkError, OSError, ValueError):
             pass
-        state["spooled"] = _count_lines(spool_file())
+        spool = spool_status(spool_file())
+        state.update(spooled=spool["spooled"], spool=spool)
         return state
 
     # -- verification ----------------------------------------------------------------------------------
@@ -954,14 +960,6 @@ def read_all(path: Path) -> list[dict]:
     """The trail itself, strictly parsed as ``aqt-trail review sign`` reads it (up to an unreadable line)."""
     from aqt_trail.verify import load_lines
     return load_lines(path)[0] if Path(path).exists() else []
-
-
-def _count_lines(path: Path) -> int:
-    try:
-        with open(path, "rb") as handle:
-            return sum(1 for line in handle if line.strip())
-    except OSError:
-        return 0
 
 
 def _person() -> dict | None:

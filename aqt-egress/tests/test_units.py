@@ -336,6 +336,40 @@ def test_private_spool_preserves_a_writer_refusal(env, monkeypatch, tmp_path):
     assert saved["reason"] == "writer-owned field" and not path.read_bytes()
 
 
+@pytest.mark.parametrize("code", ["internal", "unavailable"])
+def test_writer_error_reply_uses_the_private_spool(env, tmp_path, monkeypatch, code):
+    from aqt_evidence import SocketSink, actor, new_record, read_jsonl, spool_file
+    from aqt_egress.records import EgressSink, spool_path
+
+    sink = EgressSink(SocketSink(tmp_path / "writer.sock"))
+    monkeypatch.setattr(sink.socket, "request", lambda payload: {"ok": False, "code": code, "message": "test write error"})
+    record = new_record("trail.event", actor("service", "service:aqt-egress"), "test")
+    assert sink.append(record) == "spooled"
+    assert list(read_jsonl(spool_path())) == [record] and not spool_file().exists()
+
+
+def test_private_drain_keeps_batch_for_another_trail(env, tmp_path, monkeypatch):
+    from aqt_evidence import SocketSink, actor, new_record, state_dir
+    from aqt_egress.records import EgressSink, drain_spool, spool_append, spool_path
+
+    meta = state_dir() / "trail" / "trail.json"
+    meta.parent.mkdir(parents=True)
+    meta.write_text('{"log_id":"trail_local"}', encoding="utf-8")
+    spool_append(new_record("trail.event", actor("service", "service:aqt-egress"), "test"))
+    original = spool_path().read_bytes()
+    sink = EgressSink(SocketSink(tmp_path / "writer.sock"))
+
+    def request(payload):
+        assert payload["op"] == "head"
+        return {"ok": True, "log_id": "trail_other"}
+
+    monkeypatch.setattr(sink.socket, "request", request)
+    outcome = drain_spool(sink)
+    assert outcome["waiting"] == 1 and outcome["drained"] == 0
+    assert "trail_local" in outcome["error"] and "trail_other" in outcome["error"]
+    assert spool_path().read_bytes() == original
+
+
 def test_x2_05_lost_records_are_counted(tmp_path):
     from aqt_egress.records import RecordWriter
 

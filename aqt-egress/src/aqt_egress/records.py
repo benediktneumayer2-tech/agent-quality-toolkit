@@ -16,8 +16,8 @@ import sys
 import threading
 from pathlib import Path
 
-from aqt_evidence import SinkUnavailable, SocketSink, actor, canonical_json, new_record, open_sink
-from aqt_evidence.sink import append_spool_bytes, spool_batch
+from aqt_evidence import SinkError, SinkUnavailable, SocketSink, actor, canonical_json, new_record, open_sink, validate_record
+from aqt_evidence.sink import SpoolWriteError, append_spool_bytes, spool_batch, trail_metadata_path
 
 from .settings import egress_state, private_dir
 
@@ -53,7 +53,13 @@ class EgressSink:
             self.socket.append(record)
             return "trail"
         except SinkUnavailable:
-            spool_append(record, self.spool)
+            errors = validate_record(record)
+            if errors:
+                raise SinkError("; ".join(errors))
+            try:
+                spool_append(record, self.spool)
+            except OSError as error:
+                raise SpoolWriteError(self.spool, error) from error
             return "spooled"
 
 
@@ -67,7 +73,7 @@ def drain_spool(sink: EgressSink | None = None) -> dict:
                 if batch.lines:
                     result["error"] = "no writer socket configured"
             else:
-                result = batch.send(sink.socket.request, source="aqt-egress spool")
+                result = batch.send(sink.socket.request, source="aqt-egress spool", meta_path=trail_metadata_path())
     except OSError as error:
         return {"drained": 0, "waiting": None, "unreadable": None, "refused": None,
                 "error": f"could not drain private spool: {error}"}

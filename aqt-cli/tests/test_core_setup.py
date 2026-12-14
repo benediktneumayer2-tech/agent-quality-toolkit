@@ -18,7 +18,7 @@ from aqt_signoff.settings import load_settings
 from aqt_trail.config import load_config
 from aqt_trail.state import init_state, open_writer
 
-from aqt_cli import checks, project
+from aqt_cli import checks, cli, project
 from aqt_ui.config import UiConfig
 from aqt_ui.core import Core
 from aqt_ui.guard import Guard, Mode
@@ -164,6 +164,32 @@ def test_recorder_reports_the_lock_when_its_socket_is_unreachable():
         assert answer["socket"] == str(config.socket_path) and answer["error"] == str(config.state / "trail.lock")
     finally:
         writer.close()
+
+
+def test_setup_stops_when_the_socket_serves_another_trail(start_writer, monkeypatch):
+    other = load_config()
+    init_state(other, log_id="trail_other")
+    start_writer()
+    local = load_config(state=other.state.with_name("local"))
+    init_state(local, log_id="trail_local")
+    monkeypatch.setenv("AQT_TRAIL_STATE", str(local.state))
+    monkeypatch.setenv("AQT_SINK", f"unix:{other.socket_path}")
+    said = []
+    ctx = checks.Context(yes=True, say=said.append)
+    result = checks.check_trail_init(ctx)
+    assert result.result == "fail" and not result.can_apply
+    assert "trail_other" in result.explanation and "trail_local" in result.explanation
+    monkeypatch.setattr(cli, "apply_steps", lambda *a: pytest.fail("setup must stop before applying steps"))
+    assert cli.setup(ctx) == 1
+    core = core_for()
+    try:
+        reply = core.recorder.ensure()
+        assert not reply["ok"] and all(ident in reply["details"]["error"] for ident in ("trail_local", "trail_other"))
+        status = core.trail.writer()
+        assert not status["running"] and status["identities"] == {"local": "trail_local", "writer": "trail_other"}
+        assert not (local.state / "trail.lock").exists()
+    finally:
+        core.recorder.close()
 
 
 def test_recorder_setup_explains_missing_identity_and_preserves_log():

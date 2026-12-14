@@ -144,8 +144,14 @@ def wizard_complete(step, practice_progress: Callable[[], tuple[str | None, bool
         if step != current["step"] or not (step in ("cover", "recorder", "project", "tray") or may_skip_practice):
             raise Stale(Text("ui.setup.continue_current", "Return to setup and finish the current step."))
         if step == "recorder":
+            from aqt_evidence.sink import WriterIdentityError
+
             checks, _ = _cli()
-            if not checks._writer_head(checks._trail(), timeout=0.3):
+            try:
+                head = checks._writer_head(checks._trail(), timeout=0.3)
+            except WriterIdentityError as error:
+                raise Stale(str(error)) from error
+            if not head:
                 raise Stale(Text("ui.setup.start_recorder", "Choose Continue to set up the recorder first."))
         replace_text(_wizard_path(), json.dumps([*current["done"], step]) + "\n")
         return wizard_state(practice_progress, connected=connected)

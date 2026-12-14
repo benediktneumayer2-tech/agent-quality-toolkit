@@ -115,6 +115,14 @@ def apply_steps(ctx: Context, checks, name: str, title: str) -> int:
 
 
 def setup(ctx: Context) -> int:
+    from aqt_evidence.sink import WriterIdentityError
+    from .checks import _trail, _writer_head
+
+    try:
+        _writer_head(_trail())
+    except WriterIdentityError as error:
+        ctx.say(f"aqt setup: {error}")
+        return 1
     return apply_steps(ctx, CHECKS, "aqt setup", "aqt status")
 
 

@@ -2,19 +2,77 @@
 
 import base64
 import json
+import os
 import stat
 from contextlib import closing
 
 import pytest
 
-from aqt_evidence import SocketSink, canonical_json, generate_key, platform
+from aqt_evidence import SinkError, SocketSink, canonical_json, generate_key, platform
 from aqt_trail import cli
 from aqt_trail.client import TrailClient, spool_append
-from aqt_trail.config import spool_path
+from aqt_trail.config import load_config, spool_path
 from aqt_trail.server import drain_local_spool
 from aqt_trail.state import init_state, open_writer, read_records
 
 from conftest import event, observed_stub
+
+
+@pytest.mark.parametrize("client_type", [TrailClient, SocketSink])
+@pytest.mark.parametrize("code", ["internal", "unavailable"])
+def test_write_error_reply_spools_original_and_drains_once(server, config, monkeypatch, client_type, code):
+    writer = server.writer
+    fail = True
+    fsync = os.fsync
+
+    def fail_writer_once(fd):
+        nonlocal fail
+        if fd == writer._fd and fail:
+            fail = False
+            raise OSError("test log write failed")
+        fsync(fd)
+
+    if code == "internal":
+        monkeypatch.setattr(os, "fsync", fail_writer_once)
+    else:
+        writer.failed = "test writer unavailable"
+    record = event("retry")
+    client = client_type(config.socket_path)
+    try:
+        assert client.append(record) == record and client.last_spooled
+    finally:
+        writer.failed = None
+    assert [row["id"] for row in read_records(spool_path())] == [record["id"]]
+    assert cli.main(["drain"]) == 0
+    assert sum(row["id"] == record["id"] for row in read_records(config.trail_path)) == 1
+    assert spool_path().read_bytes() == b""
+
+
+def test_write_error_reply_reports_when_local_spool_write_fails(config, tmp_path, monkeypatch):
+    path = tmp_path / "cannot-write"
+    path.mkdir()
+    client = TrailClient(config.socket_path, spool=path)
+    monkeypatch.setattr(client, "request", lambda payload: {"ok": False, "code": "internal", "message": "write failed"})
+    with pytest.raises(SinkError, match=r"could not write.*spool"):
+        client.append(event())
+    assert not client.last_spooled
+
+
+def test_drain_keeps_batch_when_socket_serves_another_trail(server, config, monkeypatch, capsys):
+    local = load_config(state=config.state.with_name("local"))
+    init_state(local, log_id="trail_local")
+    monkeypatch.setenv("AQT_TRAIL_STATE", str(local.state))
+    monkeypatch.setenv("AQT_SINK", f"unix:{config.socket_path}")
+    spool_append(event("belongs-to-local"))
+    original = spool_path().read_bytes()
+    other_log = config.trail_path.read_bytes()
+
+    assert cli.main(["drain", "--state", str(local.state)]) != 0
+    output = capsys.readouterr()
+    assert all(ident in output.out + output.err for ident in ("trail_local", "trail_test"))
+    assert drain_local_spool(server.writer) is None
+    assert spool_path().read_bytes() == original and config.trail_path.read_bytes() == other_log
+    assert not (local.state / "trail.lock").exists()
 
 
 def test_reinit_preserves_existing_log_without_metadata(config):
@@ -103,6 +161,8 @@ def test_legacy_drain_keeps_whole_batch_when_refusals_have_no_positions(config, 
     def legacy_reply(self, payload):
         if payload["op"] == "ping":
             return {"ok": True, "version": "0.4.0"}
+        if payload["op"] == "head":
+            return {"ok": True, "log_id": config.meta()["log_id"]}
         return {"ok": True, "appended": 1, "already_stored": 0, "refused": 1, "gap": None}
 
     monkeypatch.setattr(TrailClient, "request", legacy_reply)

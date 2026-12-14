@@ -15,7 +15,7 @@ from pathlib import Path
 
 from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_context, load_public_key, load_signer,
                           new_id, new_record, platform, require_human, state_dir, subject)
-from aqt_evidence.sink import spool_batch, spool_status
+from aqt_evidence.sink import SpoolWriteError, spool_batch, spool_status
 
 from . import __version__, anchors, importers
 from .alcoa import alcoa_report, export_dry_run, render as render_alcoa
@@ -216,6 +216,8 @@ def cmd_hook(args, config):
                 _, _, refused = _send(config, records, timeout=2.0)
                 if refused:
                     warning = TRAIL_REPORT_FAILED
+            except SpoolWriteError:
+                warning = "AQT could not write the hook report to the trail or save it in the spool."
             except Exception:  # noqa: BLE001 - reporting must not undo the decision
                 warning = TRAIL_REPORT_FAILED
         reply = hook_reply(payload, refusal, hook_warning(payload, warning, session=session))
@@ -309,7 +311,7 @@ def cmd_drain(args, config):
     path = spool_path()
     if _service_up(config):
         with spool_batch(path) as batch:
-            value = batch.send(_client(config, 30.0).request, source=str(path))
+            value = batch.send(_client(config, 30.0).request, source=str(path), meta_path=config.meta_path)
     else:
         with _direct(config) as writer, spool_batch(path) as batch:
             if batch.lines:
