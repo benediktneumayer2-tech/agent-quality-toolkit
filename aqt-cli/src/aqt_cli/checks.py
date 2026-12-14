@@ -248,7 +248,7 @@ def unit_text() -> str:
     for name in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "AQT_TRAIL_STATE"):
         if os.environ.get(name):   # the service must use the same trail as this shell
             lines.append(f"Environment={_quote(f'{name}={os.environ[name]}')}")
-    lines += ["Restart=on-failure", "RestartSec=3", "", "[Install]", "WantedBy=default.target", ""]
+    lines += ["Restart=always", "RestartSec=3", "", "[Install]", "WantedBy=default.target", ""]
     return "\n".join(lines)
 
 
@@ -281,7 +281,7 @@ def writer_log() -> Path:
 
 def agent_plist() -> bytes:
     value = {"Label": LABEL, "ProgramArguments": [*trail_command(), "serve"], "RunAtLoad": True,
-             "KeepAlive": {"SuccessfulExit": False}, "ProcessType": "Background",
+             "KeepAlive": True, "ProcessType": "Background",
              "StandardOutPath": str(writer_log()), "StandardErrorPath": str(writer_log())}
     environment = {name: os.environ[name] for name in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR",
                                                        "AQT_TRAIL_STATE") if os.environ.get(name)}
@@ -352,10 +352,13 @@ def task_command() -> list[str]:
 
 def task_xml(command: list[str], user: str) -> str:
     """The task definition: at the user's logon, with the user's normal rights while logged on, no
-    time limit, one instance; started again every 5 minutes when it is not running, and up to three
-    times a minute apart when it fails to start."""
+    time limit, one instance. A one-minute timer covers clean exits even before the next logon.
+    A deliberate stop disables the task before ending it."""
+    from datetime import UTC, datetime, timedelta
     from subprocess import list2cmdline
     from xml.sax.saxutils import escape
+
+    first_retry = (datetime.now(UTC) + timedelta(minutes=1)).isoformat(timespec="seconds")
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -365,8 +368,12 @@ def task_xml(command: list[str], user: str) -> str:
     <LogonTrigger>
       <Enabled>true</Enabled>
       <UserId>{escape(user)}</UserId>
-      <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
     </LogonTrigger>
+    <TimeTrigger>
+      <StartBoundary>{first_retry}</StartBoundary>
+      <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+      <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">

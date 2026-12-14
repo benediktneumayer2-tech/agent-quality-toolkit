@@ -16,7 +16,7 @@ from aqt_evidence import (AgentContext, HumanCheckError, SinkError, Text, actor,
 from . import sources
 from .config import Config
 from .similarity import similar
-from .store import Store
+from .store import IndexConflict, Store
 from .util import excerpt, file_hash, fmt_time, now as utc_now, parse_time, type_matches
 
 KINDS = ("corrective", "preventive")
@@ -75,7 +75,7 @@ class Capa:
         self.context = context or detect_agent_context
         self.missing_paths: list[Path] = []
         if self.store.is_empty() and self._has_capa_records():
-            self.store.rebuild(self.readable_paths())
+            self.rebuild()
 
     # ------------------------------------------------------------- plumbing
     def evidence(self) -> list[dict]:
@@ -134,11 +134,15 @@ class Capa:
 
     def write(self, record: dict) -> dict:
         try:
-            stored = self.sink.append(record)
+            with self.store.transaction():
+                self.store.check_conflict(record)
+                stored = self.sink.append(record)
+                self.store.apply(stored)
         except SinkError as error:
             raise CapaError(Text("capa.error.sink_refused", "evidence sink refused the record: {error}",
                                  error=str(error))) from error
-        self.store.apply(stored)
+        except IndexConflict as error:
+            raise CapaError(str(error)) from error
         return stored
 
     def _dev(self, dev_id: str):
@@ -191,25 +195,28 @@ class Capa:
     def accept(self, candidate_id: str, *, reason: str, severity: str | None = None,
                category: str | None = None, title: str | None = None, description: str | None = None) -> dict:
         who = self.require_human("candidate.accept")
-        cand = self._candidate(candidate_id)
-        return self._open(who, "accepted", title=title or cand["title"], description=description,
-                          severity=severity or cand["severity"], category=category or cand["category"],
-                          reason=reason, candidate=cand,
-                          source={"type": cand["source_type"], "ref": cand["source_ref"], "rule": cand["rule"]})
+        with self.store.numbering():
+            cand = self._candidate(candidate_id)
+            return self._open(who, "accepted", title=title or cand["title"], description=description,
+                              severity=severity or cand["severity"], category=category or cand["category"],
+                              reason=reason, candidate=cand,
+                              source={"type": cand["source_type"], "ref": cand["source_ref"], "rule": cand["rule"]})
 
     def dismiss(self, candidate_id: str, *, reason: str) -> dict:
         who = self.require_human("candidate.dismiss")
-        cand = self._candidate(candidate_id)
-        kind = "git-commit" if cand["source_ref"].startswith("git:") else "record"
-        return self.write(new_record("capa.deviation", who, "dismissed", reason=reason, tz=self.cfg.tz,
-                                     subject=subject(kind, cand["source_ref"]),
-                                     links=[{"rel": "source", "ref": cand["source_ref"]}],
-                                     data={"candidate": cand}))
+        with self.store.numbering():
+            cand = self._candidate(candidate_id)
+            kind = "git-commit" if cand["source_ref"].startswith("git:") else "record"
+            return self.write(new_record("capa.deviation", who, "dismissed", reason=reason, tz=self.cfg.tz,
+                                         subject=subject(kind, cand["source_ref"]),
+                                         links=[{"rel": "source", "ref": cand["source_ref"]}],
+                                         data={"candidate": cand}))
 
     def new_deviation(self, *, title: str, description: str | None, severity: str, category: str,
                       subject_ref: str | None = None, links: list[dict] | None = None, reason: str | None = None) -> dict:
-        return self._open(self.caller_actor(), "opened", title=title, description=description, severity=severity,
-                          category=category, reason=reason, subject_ref=subject_ref, extra_links=links or [])
+        with self.store.numbering():
+            return self._open(self.caller_actor(), "opened", title=title, description=description, severity=severity,
+                              category=category, reason=reason, subject_ref=subject_ref, extra_links=links or [])
 
     def _open(self, who: dict, verb: str, *, title: str, description: str | None, severity: str, category: str,
               reason: str | None, candidate: dict | None = None, source: dict | None = None,
@@ -367,16 +374,17 @@ class Capa:
         if match_source:
             match["source_type"] = match_source
         criterion = {"type": "no-recurrence", "match": match, "window": window, "max": int(max_recurrences)}
-        action_id = f"CAPA-{int(dev_id.split('-')[1]):04d}-{self.store.next_action_seq(dev_id)}"
-        target_obj = {"path": rel, "before_sha256": before, "after_sha256": None}
-        if self.cfg.project_id:
-            target_obj["project"] = self.cfg.project_id
-        return self.write(new_record(
-            "capa.action", self.caller_actor(), "planned", subject=subject("agent-control", rel, sha256=before),
-            before={"sha256": before} if before else None, tz=self.cfg.tz,
-            links=[{"rel": "deviation", "ref": dev["dev_id"]}],
-            data={"action_id": action_id, "dev_id": dev_id, "kind": kind, "description": description,
-                  "target": target_obj, "effectiveness_criterion": criterion}))
+        with self.store.numbering():
+            action_id = f"CAPA-{int(dev_id.split('-')[1]):04d}-{self.store.next_action_seq(dev_id)}"
+            target_obj = {"path": rel, "before_sha256": before, "after_sha256": None}
+            if self.cfg.project_id:
+                target_obj["project"] = self.cfg.project_id
+            return self.write(new_record(
+                "capa.action", self.caller_actor(), "planned", subject=subject("agent-control", rel, sha256=before),
+                before={"sha256": before} if before else None, tz=self.cfg.tz,
+                links=[{"rel": "deviation", "ref": dev["dev_id"]}],
+                data={"action_id": action_id, "dev_id": dev_id, "kind": kind, "description": description,
+                      "target": target_obj, "effectiveness_criterion": criterion}))
 
     def implement(self, action_id: str, *, expected_sha256: str | None = None, reason: str | None = None) -> dict:
         """Record the change of the action's file. With ``expected_sha256`` (the content the caller was shown), a file
@@ -707,4 +715,8 @@ class Capa:
                 "investigation": json.loads(inv["json"]) if inv else None, "actions": acts, "timeline": timeline}
 
     def rebuild(self) -> int:
-        return self.store.rebuild(self.readable_paths())
+        try:
+            with self.store.transaction():
+                return self.store.rebuild(self.readable_paths())
+        except (IndexConflict, SinkError, OSError) as error:
+            raise CapaError(str(error)) from error
