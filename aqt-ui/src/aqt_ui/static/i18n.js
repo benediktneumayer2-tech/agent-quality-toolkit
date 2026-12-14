@@ -1487,6 +1487,11 @@ export const DE = {
   "AQT records what Claude Code reports.": "AQT zeichnet auf, was Claude Code meldet.",
   "Its hooks still report each step. Such sessions show as “Not observed”.": "Seine Hooks melden weiter jeden Schritt. Solche Sitzungen erscheinen als „Nicht beobachtet“.",
   "Programs, connections and file changes of such sessions are not recorded.": "Programme, Verbindungen und Dateiänderungen solcher Sitzungen werden nicht aufgezeichnet.",
+  // the first start fits the platform and the folder's hooks; the session journal (Astra 5 and 6)
+  "AQT's hooks for Claude Code are missing in {project}, so it reports no steps there. You can add them under More › Projects.": "In {project} fehlen die Hooks von AQT für Claude Code, daher meldet es dort keine Schritte. Du kannst sie unter Mehr › Projekte ergänzen.",
+  "AQT keeps a journal of each observed session on this computer, with program arguments and, depending on the file, its changes. It is not in the log export, and excerpt_chars = 0 limits excerpts in the log only, not this journal.": "AQT führt zu jeder beobachteten Sitzung ein Journal auf diesem Computer, mit Programmargumenten und, je nach Datei, ihren Änderungen. Es ist nicht im Export des Protokolls, und excerpt_chars = 0 begrenzt nur Auszüge im Protokoll, nicht dieses Journal.",
+  "Not Claude Code yet.": "Claude Code noch nicht.",
+  "With AQT's extension enabled, pi reports its tool steps in connected folders.": "Mit der AQT-Erweiterung meldet pi seine Werkzeugschritte in verbundenen Ordnern.",
   "Recorded with a practice label. No agent received anything.": "Mit Übungsvermerk aufgezeichnet. Kein Agent hat etwas erhalten.",
   "If it does not verify again": "Wenn die Prüfung wieder scheitert",
   "Start Claude Code": "Claude Code starten",

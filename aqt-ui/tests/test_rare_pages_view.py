@@ -133,6 +133,85 @@ def test_setup_resumed_at_the_summary_checks_observation(app_module):
     assert "/api/setup/box" in page["requested"]
 
 
+NEW = "/home/demo/code/new"
+BOX = {"linux": {"available": True, "reason_code": "available", "fix": "none"},
+       "macos": {"available": True, "reason_code": "available", "fix": "none"},
+       "windows": {"available": False, "reason_code": "unsupported", "fix": "unsupported"},
+       "no box": {"available": False, "reason_code": "probe_failed", "fix": "unsupported"}}
+HOOKS_MISSING = "AQT's hooks for Claude Code are missing in {project}, so it reports no steps there. You can add them under More › Projects."
+JOURNAL = ("AQT keeps a journal of each observed session on this computer, with program arguments and, depending on the file, "
+           "its changes. It is not in the log export, and excerpt_chars = 0 limits excerpts in the log only, not this journal.")
+
+
+def first_start(app_module, platform, *, hooks=True, box=None, steps=(), lang="en"):
+    """The first run's start screen right after Connect, with AQT's Claude Code hooks ticked or unticked there."""
+    connect = {"ok": True, "root": NEW, "errors": {}, "done": ["ui.project", "instructions"] + (["claude.hooks"] if hooks else []),
+               "checks": [{"id": "claude.hooks", "result": "ok" if hooks else "fail"}, {"id": "ui.project", "result": "ok"}]}
+    responses = {**RESPONSES, "/api/setup/state": {"step": "project", "done": ["cover", "recorder", "you"], "resume": True},
+                 "/api/projects/connect": connect, "/api/setup/box": BOX[box or platform],
+                 "/api/sessions": {"sessions": [], "id": "s-first-0001"}}
+    return render(app_module, "/welcome", lang, platform=platform, responses=responses, sessions=[], steps=[
+        {"set": "project-path", "value": NEW}, {"click": "Show what AQT adds"}, *([] if hooks else [{"uncheck": "pi-claude.hooks"}]),
+        {"click": "Connect this folder"}, *steps])
+
+
+@pytest.mark.parametrize("platform", ["linux", "macos", "windows"])
+def test_the_first_start_explains_this_platform_and_starts_observed(app_module, platform):
+    """Astra 5: the first start uses the words Sessions uses for this platform: the Linux box (every program, bubblewrap,
+    strace) only on Linux, and Windows starts observed without a box, as Sessions does, not unobserved."""
+    page = first_start(app_module, platform)
+    words, linux = page["words"], platform == "linux"
+    assert "Start Claude Code in new, observed." in words
+    assert ("Records every program, connection and file change of the session. You find them under Sessions." in words) is linux
+    assert ("bubblewrap" in page["text"]) is linux and ("strace" in page["text"]) is linux
+    if platform == "macos":
+        assert ("Opens a terminal with the agent in new. It runs in a closed box; AQT records from outside which connections it "
+                "opens and which files change, and the programs it sees running.") in words
+        assert "What an observed session may use" in words and "the macOS keychain, where Claude Code normally keeps its login" in " ".join(words)
+    if platform == "windows":
+        assert ("Opens a terminal with the agent in new. On Windows it does not run in a closed box; AQT records the programs it "
+                "starts, its connections and the file changes in the watched folders.") in words
+        assert "What AQT watches" in words and "Not contained" in words
+        assert "This computer cannot run the closed box that AQT watches agents in." not in words
+        started = first_start(app_module, platform, steps=[{"click": "Start Claude Code"}])
+        assert started["bodies"][-1] == {"project": NEW, "harness": "claude"}         # observed, as from Sessions
+
+
+def test_the_first_run_shows_whether_claude_codes_hooks_are_in_the_folder(app_module):
+    """Astra 5: hooks unticked at Connect are not shown as reporting, on the start screen or in the summary."""
+    restart = "Already running Claude Code in this folder? Close it: a new start loads AQT's hooks."
+    assert restart in first_start(app_module, "linux")["words"]
+    for box in ("linux", "no box"):
+        words = first_start(app_module, "linux", hooks=False, box=box)["words"]
+        assert HOOKS_MISSING.format(project="new") in words and restart not in words
+        assert "Its hooks still report each step. Such sessions show as “Not observed”." not in words
+    without = {**PROJECT, "checks": [{**c, "result": "fail"} if c["id"] == "claude.hooks" else c for c in PROJECT["checks"]]}
+    responses = {**RESPONSES, "/api/setup/state": {"step": "tray", "resume": True}, "/api/setup/box": BOX["linux"],
+                 "/api/settings/autostart": {"available": False}}
+    summary = render(app_module, "/welcome", platform="linux", projects=[PROJECT["root"]], responses=responses)["words"]
+    assert "Claude Code in shop, however you start it." in summary
+    responses["/api/projects"] = {**RESPONSES["/api/projects"], "projects": [without]}
+    summary = render(app_module, "/welcome", platform="linux", projects=[PROJECT["root"]], responses=responses)["words"]
+    assert "Claude Code in shop, however you start it." not in summary
+    assert not [word for word in summary if word.startswith("AQT checks pages that Claude Code fetches")]
+    assert HOOKS_MISSING.format(project="shop") in " ".join(summary)
+    german = render(app_module, "/welcome", "de", platform="linux", projects=[PROJECT["root"]], responses=responses)["words"]
+    assert "In shop fehlen die Hooks von AQT für Claude Code, daher meldet es dort keine Schritte." in " ".join(german), german
+
+
+def test_before_the_first_observed_start_the_page_says_what_the_journal_keeps(app_module):
+    """Astra 6: the start screen of the first run, and the start keys until a session was observed, say that each observed
+    session keeps a local journal outside the log export, and what excerpt_chars = 0 does not limit."""
+    assert JOURNAL in first_start(app_module, "linux")["words"]
+    assert JOURNAL in first_start(app_module, "windows")["words"]
+    assert JOURNAL not in first_start(app_module, "linux", box="no box")["words"]          # nothing observed there
+    connected = [PROJECT["root"]]
+    assert JOURNAL in render(app_module, "/sessions", sessions=[], projects=connected)["words"]
+    assert JOURNAL not in render(app_module, "/sessions", projects=connected)["words"]       # a session was observed already
+    german = render(app_module, "/sessions", "de", sessions=[], projects=connected)["words"]
+    assert any(word.startswith("AQT führt zu jeder beobachteten Sitzung ein Journal") for word in german), german
+
+
 def test_trail_session_records_use_a_label_that_fits_unobserved_sessions(app_module):
     route = "/api/trail/records?offset=0&limit=100"
     data = RESPONSES[route]

@@ -4475,7 +4475,7 @@ function previewList(out, data, { onDone, onLater, laterLabel, setup, onConnecte
   const connect = h("button", { class: "key signal wide", type: "button", disabled: nothing && !setup ? true : !Object.keys(boxes).length && !nothing },
     h("span", { class: "key-words", text: nothing ? (setup ? t("Use this folder") : t("Nothing to add")) : setup ? t("Connect this folder") : t("Connect project") }), icon("chevron-right"));
   connect.addEventListener("click", async () => {
-    if (nothing && setup) { await onConnected({ root: data.root, done: [], errors: {} }); return; }
+    if (nothing && setup) { await onConnected({ root: data.root, done: [], errors: {}, checks: data.items }); return; }
     const chosen = Object.entries(boxes).filter(([, el]) => el.checked).map(([id]) => id);
     if (!chosen.length) { put(clear(result), h("div", { class: "result stale", text: t("Choose at least one item.") })); return; }
     connect.disabled = true;
@@ -4772,6 +4772,10 @@ async function renderWelcome(main) {
     const codex = harnessesOn(S.platform).includes("codex");
     const projects = connectedProjects();
     const codexProjects = (S.projects || []).filter((p) => ["waiting", "reported"].includes(p?.codex_reporting?.state));
+    // Claude Code reports only where AQT's hooks are (they can be unticked at Connect)
+    const missing = (S.projects || []).filter((p) => claudeHooksIn(p) === false).map((p) => p.root);
+    const hooked = projects.filter((root) => !missing.includes(root));
+    const names = (roots) => roots.map(baseName).join(", ");
     const boxAvailable = W.box?.unknown ? undefined : W.box?.available;
     const canObserve = S.platform === "windows" || boxAvailable === true;
     const observation = canObserve ? t("AQT watches from outside: programs, connections, file changes.")
@@ -4782,9 +4786,12 @@ async function renderWelcome(main) {
       h("dl", {},
         level(canObserve ? "eye" : "eye-off", t(canObserve ? "Observed" : "Observation"),
           codex ? t("Claude Code, Codex or pi, started from AQT.") : t("Claude Code or pi, started from AQT."), observation),
-        level("message-2", t("Reported"), projects.length === 1 ? t("Claude Code in {project}, however you start it.", { project: baseName(projects[0]) })
-          : projects.length ? t("Claude Code in your connected folders, however you start it.") : t("No folder is connected yet."),
-          projects.length ? [t("AQT checks pages that Claude Code fetches. With AQT's extension enabled, pi reports its tool steps in connected folders."),
+        level("message-2", t("Reported"), !projects.length ? t("No folder is connected yet.") : !hooked.length ? t("Not Claude Code yet.")
+          : hooked.length === projects.length && projects.length > 1 ? t("Claude Code in your connected folders, however you start it.")
+          : t("Claude Code in {project}, however you start it.", { project: names(hooked) }),
+          projects.length ? [hooked.length ? t("AQT checks pages that Claude Code fetches. With AQT's extension enabled, pi reports its tool steps in connected folders.")
+            : t("With AQT's extension enabled, pi reports its tool steps in connected folders."),
+            missing.length ? [h("br"), t(HOOKS_MISSING, { project: names(missing) })] : null,
             codexProjects.map((p) => {
               const report = p.codex_reporting;
               const missed = codexMissedWords(report);
@@ -5019,6 +5026,7 @@ async function renderWelcome(main) {
   async function afterConnect(done) {
     W.project = done.root;
     W.connected = (done.done || []).filter((id) => id !== "ui.project");
+    W.hooks = claudeHooksIn(done);           // unticked at Connect: not there
     W.problem = "";
     // the hooks reach AQT through the aqt command: AQT installs its launcher where it can
     const command = ((S.setup && S.setup.checks) || []).find((c) => c.id === "command");
@@ -5069,10 +5077,12 @@ async function renderWelcome(main) {
         W.box && W.box.reason_code ? h("p", { class: "small muted break", text: `${t("Reason")}: ${W.box.reason_code}` }) : null] });
   }
 
-  // 3 Project (c): what the agent may read, write and reach, then "Start Claude Code" (an observed session).
+  // 3 Project (c): what the agent may read, write and reach, then "Start Claude Code" (an observed session). Windows
+  // observes without the closed box, as Sessions does; macOS and Windows use the words of Sessions and Settings.
   function startScreen() {
     const name = baseName(W.project);
-    const observed = !W.box || W.box.available;
+    const platform = S.platform === "macos" || S.platform === "windows" ? S.platform : "linux";
+    const observed = platform === "windows" || !W.box || W.box.available;
     const error = W.problem || (W.box?.declined && W.box.message);
     const out = h("div", { class: "fr-out break", "aria-live": "polite" }, error ? frLine("failed", error) : null);
     const login = h("div", { class: "cl-slot" });
@@ -5100,14 +5110,15 @@ async function renderWelcome(main) {
         W.commandProblem = status === 200 && data.ok ? null : commandProblem(data);
         draw(false);
       })) : null;
-    const restart = h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: t("Already running Claude Code in this folder? Close it: a new start loads AQT's hooks.") }));
+    const restart = noteLine(W.hooks === false ? t(HOOKS_MISSING, { project: name })
+      : t("Already running Claude Code in this folder? Close it: a new start loads AQT's hooks."));
     const codex = harnessesOn(S.platform).includes("codex") ? h("p", { class: "rev" }, icon("info-circle", "s"),
       h("span", { text: t("Codex is observed too when AQT starts it. Held pages and change checks work for Claude Code only.") })) : null;
     if (!observed) {
       return frScreen({ step: "project", title: t("AQT records what Claude Code reports."),
         lede: [W.box.declined ? t("AQT needs this setup step to observe sessions.")
           : t("This computer cannot run the closed box that AQT watches agents in."),
-        t("Its hooks still report each step. Such sessions show as “Not observed”.")],
+        W.hooks === false ? null : t("Its hooks still report each step. Such sessions show as “Not observed”.")],
         body: [connected, command, h("div", { class: "fr-alt" }, frRaised(t("Start Claude Code"), "player-play", () => start(false)),
           h("p", { class: "conseq", text: t("Opens a terminal with Claude Code in this folder, without the closed box.") })), restart, out],
         does: t("Programs, connections and file changes of such sessions are not recorded."),
@@ -5118,22 +5129,27 @@ async function renderWelcome(main) {
           h("p", { class: "small muted break", text: t("Project folder: {path}", { path: W.project }) })] });
     }
     const grant = (glyph, label, words) => h("div", { class: "fr-grant" }, icon(glyph), h("dt", { text: label }), h("dd", { text: words }));
+    const linux = platform === "linux";
+    const grants = linux ? h("div", { class: "screen au-screen fr-grants" }, h("p", { class: "legend", text: t("What Claude Code may do there") }),
+      h("dl", {}, grant("pencil", t("Write"), t("This project and its linked Git data, Claude Code's own state, a download cache and temporary files.")),
+        grant("eye", t("Read"), t("System programs, Claude Code, AQT's recorder and installed developer tools.")),
+        grant("lock", t("Cannot see"), t("The rest of your home folder, SSH keys, passwords, browser data and local services.")),
+        grant("world", t("Reach"), t("The internet, only through AQT. AQT notes every connection."))))
+      : h("div", { class: "screen au-screen fr-grants" }, h("p", { class: "legend", text: t(platform === "windows" ? AW.watchesTitle : "What an observed session may use") }),
+        h("dl", {}, defaultGrants(platform).map(([, label, glyph, items]) => grant(glyph, t(label), items.map((x) => t(x)).join(" · ")))));
     return frScreen({ step: "project", title: t("Start Claude Code in {project}, observed.", { project: name }),
-      lede: [t("AQT opens a terminal with Claude Code in a closed box."), t("AQT records from outside what happens there.")],
+      lede: linux ? [t("AQT opens a terminal with Claude Code in a closed box."), t("AQT records from outside what happens there.")]
+        : t(startWords(platform), { project: name }),
       body: [connected, W.box && W.box.fixed ? h("p", { class: "fr-done-line" }, stateMark("finished"), h("span", { text: t("AQT can observe your agent now.") })) : null,
-        command,
-        h("div", { class: "screen au-screen fr-grants" }, h("p", { class: "legend", text: t("What Claude Code may do there") }),
-          h("dl", {}, grant("pencil", t("Write"), t("This project and its linked Git data, Claude Code's own state, a download cache and temporary files.")),
-            grant("eye", t("Read"), t("System programs, Claude Code, AQT's recorder and installed developer tools.")),
-            grant("lock", t("Cannot see"), t("The rest of your home folder, SSH keys, passwords, browser data and local services.")),
-            grant("world", t("Reach"), t("The internet, only through AQT. AQT notes every connection.")))),
-        restart, codex, login, out],
-      does: t("Records every program, connection and file change of the session. You find them under Sessions."),
+        command, grants, noteLine(t(JOURNAL_NOTE)), restart, codex, login, out],
+      does: linux ? t("Records every program, connection and file change of the session. You find them under Sessions.")
+        : t("Records the session until you close Claude Code. Closing AQT does not end it."),
       key: frKey(t("Start Claude Code"), async () => { if (await claudeLoginFirst("claude", login, () => start(true))) await start(true); }, "player-play"),
       after: frQuiet(t("Start it later"), async () => { if (await markStep("project")) await advance(); }),
       details: [h("p", { class: "small muted break", text: t("Project folder: {path}", { path: W.project }) }),
-        h("p", { class: "small muted break", text: t("The box gives Claude Code write access to the project, linked Git worktree data, its own state, a download cache kept between observed sessions, and a temporary home and /tmp. It gives read access to /usr, /etc, /opt, Claude Code's installation, AQT's recorder and developer tools such as uv, Node and Rust. Extra folders use the access you chose for the project. The rest of your home folder, SSH and GnuPG keys, password stores, browser profiles, the desktop session and the Docker socket stay hidden.") }),
-        h("p", { class: "small muted break", text: t("The box uses bubblewrap (bwrap) and a private network. AQT's proxy records web connections and strace records programs.") })] });
+        linux ? h("p", { class: "small muted break", text: t("The box gives Claude Code write access to the project, linked Git worktree data, its own state, a download cache kept between observed sessions, and a temporary home and /tmp. It gives read access to /usr, /etc, /opt, Claude Code's installation, AQT's recorder and developer tools such as uv, Node and Rust. Extra folders use the access you chose for the project. The rest of your home folder, SSH and GnuPG keys, password stores, browser profiles, the desktop session and the Docker socket stay hidden.") }) : null,
+        linux ? h("p", { class: "small muted break", text: t("The box uses bubblewrap (bwrap) and a private network. AQT's proxy records web connections and strace records programs.") })
+          : platform === "windows" ? h("p", { class: "small muted break", text: t(AW.foldersWindows) }) : null] });
   }
   function startedScreen() {
     const observed = !W.session || W.session.observed;
@@ -5295,6 +5311,14 @@ async function loadSessions() {
   return S.sessions;
 }
 function connectedProjects() { return (S.projects || []).map((p) => (typeof p === "string" ? p : p && !p.missing ? p.root : null)).filter(Boolean); }
+// Whether AQT's Claude Code hooks are in a folder, from its checks: true, false, or null when the checks are not known.
+function claudeHooksIn(project) {
+  const row = project && Array.isArray(project.checks) ? project.checks.find((c) => c && c.id === "claude.hooks") : null;
+  return row ? row.result === "ok" : null;
+}
+const HOOKS_MISSING = "AQT's hooks for Claude Code are missing in {project}, so it reports no steps there. You can add them under More › Projects.";
+const JOURNAL_NOTE = "AQT keeps a journal of each observed session on this computer, with program arguments and, depending on the file, its changes. It is not in the log export, and excerpt_chars = 0 limits excerpts in the log only, not this journal.";
+function noteLine(words) { return h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: words })); }
 // A folder connected from setup or Projects counts at once (Activity and Overview start keys), not only after a reload.
 function rememberProject(root) { if (root && !connectedProjects().includes(root)) S.projects = [...(S.projects || []), root]; }
 function sessionListKey(sessions) { return JSON.stringify(sessions?.map((s) => [s.id, s.state, s.counts])); }
@@ -5393,7 +5417,8 @@ function startModule({ project } = {}) {
   const codexLogin = S.platform === "macos" && can ? h("p", { class: "conseq act-codex-login", hidden: !S.codexFileLoginMissing,
     text: t("AQT's box hides the Keychain. For a file-based Codex sign-in, run {command} in Terminal.",
       { command: "codex -c cli_auth_credentials_store=file login" }) }) : null;
-  return put(box, pick, codexLogin, h("div", { class: "act-start-keys" }, keys), conseq,
+  const observedOnce = (S.sessions || []).some((x) => x && x.observed && x.observed !== "none");
+  return put(box, pick, codexLogin, h("div", { class: "act-start-keys" }, keys), conseq, observedOnce ? null : noteLine(t(JOURNAL_NOTE)),
     can ? null : h("p", { class: "rev" }, icon("lock"), h("span", {}, `${t("Read-only")}. `, t("Open AQT yourself to start a session."))),
     login, out);
 }

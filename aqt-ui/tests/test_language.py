@@ -20,7 +20,7 @@ def german_keys(source: str, name: str) -> set[str]:
 def test_every_label_has_a_german_entry():
     app = (STATIC / "app.js").read_text()
     used = set(re.findall(r"\bt\(" + LITERAL, app))
-    used |= {m for name in ("TRUST_NOTE", "CAPA_NOTE") for m in re.findall(name + r" = " + LITERAL, app)}
+    used |= {m for name in ("TRUST_NOTE", "CAPA_NOTE", "HOOKS_MISSING", "JOURNAL_NOTE") for m in re.findall(name + r" = " + LITERAL, app)}
     assert len(used) > 300
     missing = used - german_keys((STATIC / "i18n.js").read_text(), "DE")
     assert not missing, sorted(missing)
