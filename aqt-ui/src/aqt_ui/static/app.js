@@ -5587,7 +5587,7 @@ async function claudeLoginSetting() {
 // /sessions: what your agents did. Start a session, the running ones, the past ones (newest first) with the log check:
 // AQT writes the hash of each session log to the log when the session ends, and the check compares the two now.
 const CHECK_WORDS_LOG = { match: ["finished", "Log matches the record"], differs: ["blocked", "Log changed after AQT recorded it"],
-  running: ["working", "Checked when it ends"], pending: ["later", "End proof pending"],
+  running: ["working", "Checked when it ends"], pending: ["later", "Waiting for acceptance"],
   not_recorded: ["later", "Not in the log yet"], no_log: ["off", "No session log: started outside AQT"] };
 async function renderSessions(main, reload = true) {
   if (reload) await loadSessions();
@@ -5782,7 +5782,7 @@ function statePart(s, state) {
       h("span", { class: "act-state-words", text: t(state.words, { time: clock(state.time) }) }), duration),
     reason ? h("p", { class: "act-reason", text: reason }) : null,
     state.note ? h("p", { class: "act-reason", text: t(state.note) }) : null,
-    s.end_proof === "pending" ? h("p", { class: "act-reason", text: t("End proof pending") }) : null,
+    s.end_proof === "pending" ? h("p", { class: "act-reason", text: t("Waiting for acceptance") }) : null,
     state.state === "running" && (observedLevel(s) !== "none" || startedByAqt(s)) ? stopPart(s) : null);
 }
 function stopPart(s) {
@@ -5912,7 +5912,7 @@ function detailsPart(s, o) {
       [t("Started"), fmtTime(s.started)],
       s.ended ? [t("Ended"), fmtTime(s.ended)] : null,
       s.log_hash ? [t("Session log"), hashButton(s.log_hash, 24)] : null,
-    ]), s.log_hash && s.end_proof !== "pending"
+    ]), s.log_hash && s.end_proof === "delivered"
       ? h("p", { class: "rev", text: t("The hash of the session log is also written to the audit trail.") }) : null),
     how.length ? h("section", { class: "detail-part" }, h("h3", { text: t("How AQT observed") }),
       h("ul", { class: "act-how" }, how.map((x) => h("li", { text: x })))) : null,

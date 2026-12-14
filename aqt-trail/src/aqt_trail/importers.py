@@ -61,6 +61,8 @@ _QUOTED = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+)({_QUOTED_VALUE})")
 _ASSIGNMENT = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+[\"']?)({_VALUE})")
 _FLAG = re.compile(rf"(?i)(?<![A-Za-z0-9_-])(--?[A-Za-z0-9_-]*?(?:{_KEYWORDS})[A-Za-z0-9_-]*+)"
                    rf"([ \t]++)({_QUOTED_VALUE}|[^\s\"'-][^\s\"']*)")
+_ARG_ASSIGNMENT = re.compile(rf"{_NAME}=.+", re.IGNORECASE | re.DOTALL)
+_CURL_USER_ARG = re.compile(r"(--user=[^:]*:).+", re.DOTALL)
 _MASK_WINDOW = 4096  # characters masked beyond the excerpt limit, so a secret at its end is still masked
 
 
@@ -92,9 +94,10 @@ def mask_argv(argv: list[str], *, replacement: str = "[masked]") -> list[str]:
     """Apply the excerpt rules with argument boundaries supplied by the OS."""
     masked = []
     for arg in argv:
-        assignment = _ASSIGNMENT.match(arg)
-        if assignment and assignment[1].startswith("-") and assignment[2].startswith("="):
+        if assignment := _ARG_ASSIGNMENT.fullmatch(arg):
             masked.append(f"{assignment[1]}={replacement}")
+        elif user := _CURL_USER_ARG.fullmatch(arg):
+            masked.append(mask(user[1] + replacement, replacement=replacement))
         else:
             masked.append(mask(arg, replacement=replacement))
     for index, (option, value) in enumerate(zip(argv, argv[1:]), 1):
@@ -266,8 +269,11 @@ def hook_session(payload: dict, raw: bytes, *, excerpt_chars: int, refusal: str 
                 tool["parent_call_id"] = payload["parent_tool_call_id"][:200]
             if payload.get("tool_origin") == "user":
                 tool["origin"] = "user"
-            if type(payload.get("duration_ms")) in (int, float):
-                tool["duration_ms"] = payload["duration_ms"]
+            duration = payload.get("duration_ms")
+            if type(duration) is int:
+                tool["duration_ms"] = duration
+            elif type(duration) is float:
+                tool["duration_ms"] = str(duration)  # Canonical records store fractional numbers as strings.
         fields["tool"] = {key: value for key, value in tool.items() if value is not None}
     if "prompt" in payload:
         fields["prompt_sha256"] = value_hash(payload["prompt"])
