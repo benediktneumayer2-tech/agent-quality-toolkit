@@ -31,8 +31,11 @@ if [ "${1:-}" = "--docker" ]; then
         exec su checker -c "/src/scripts/clean_install_check.sh"'
 fi
 GIVEN=""
-if [ "${1:-}" = "--dist" ] && [ $# -eq 2 ] && [ -d "$2" ]; then
-    GIVEN="$(cd "$2" && pwd)"
+if [ "${1:-}" = "--dist" ] && [ $# -eq 2 ]; then
+    if [ ! -d "$2" ] || ! GIVEN="$(cd -- "$2" && pwd)"; then
+        echo "cannot access --dist folder: $2" >&2
+        exit 2
+    fi
     shift 2
 fi
 [ $# -eq 0 ] || { echo "usage: $0 [--docker | --dist DIR]" >&2; exit 2; }
@@ -81,7 +84,7 @@ if [ -n "$GIVEN" ]; then
     echo "== wheels from $GIVEN"
     for wheel in "$GIVEN"/*.whl; do
         case "$(basename "$wheel")" in aqt_egress-*) [ "$NEW_PYTHON" = 1 ] || continue ;; esac
-        cp "$wheel" "$DIST/"
+        cp "$wheel" "$DIST/" || { fail "copy wheel $wheel"; exit 1; }
     done
     shopt -s nullglob
     WHEELS=("$DIST"/*.whl)

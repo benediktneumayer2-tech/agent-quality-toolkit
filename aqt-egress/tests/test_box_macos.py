@@ -23,6 +23,8 @@ from aqt_egress import box
 from terminal_session import terminal, wait_for_output
 
 MACOS = pytest.mark.skipif(not platform.IS_MACOS, reason="Seatbelt (sandbox-exec) exists only on macOS")
+EXTERNAL_NETWORK = pytest.mark.skipif(os.environ.get("EGRESS_TEST_EXTERNAL_NETWORK") != "1",
+                                      reason="set EGRESS_TEST_EXTERNAL_NETWORK=1 to test internet access")
 
 
 # -- the profile, on every POSIX system -------------------------------------------------------------------------
@@ -274,8 +276,8 @@ while True:
 
 
 @MACOS
-@pytest.mark.skipif(os.environ.get("GITHUB_ACTIONS") != "true", reason="needs the internet: CI runners only")
-def test_macos_box_internet_through_the_proxy_only(env):
+@EXTERNAL_NETWORK
+def test_macos_box_external_https_integration_through_the_proxy_only(env):
     script = ("say() { echo \"$1=$2\"; }; "
               "say proxied \"$(curl -sS -m 20 -o /dev/null -w '%{http_code}' https://example.com/ 2>&1 | tail -1)\"; "
               "say direct \"$(curl -sS -m 20 --noproxy '*' -o /dev/null -w '%{http_code}' https://example.com/ 2>&1"

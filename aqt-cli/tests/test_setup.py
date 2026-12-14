@@ -11,6 +11,10 @@ from aqt_cli.cli import main, setup
 from conftest import LINUX_SYSTEMD, enrol
 
 
+def test_writer_unit_restarts_after_a_clean_exit():
+    assert "Restart=always" in checks.unit_text().splitlines()
+
+
 class Tools:
     """Runs the real tools, except ``aqt-signoff init``: its passphrase prompt is replaced by the API."""
 

@@ -15,7 +15,7 @@ import pytest
 
 from aqt_evidence import platform, read_jsonl
 
-from test_box_macos import trail
+from test_box_macos import EXTERNAL_NETWORK, trail
 
 MACOS = pytest.mark.skipif(not platform.IS_MACOS, reason="this acceptance runs the real macOS Seatbelt box")
 # the box sign-in a person saved with `claude setup-token`; the Keychain is faked in the launcher
@@ -211,7 +211,7 @@ crash = Path("crash").exists()
 fallback = Path("fallback").exists()
 if not crash:
     subprocess.run(["/usr/bin/curl", "--fail", "--silent", "--show-error", "--limit-rate", "160", "--max-time", "25",
-                    "--output", "example.html", "https://example.com/"], check=True)
+                    "--cacert", "fixture-ca.pem", "--output", "example.html", test["fetch_url"]], check=True)
     # a program with the sign-in on its command line: the session log writes [hidden]
     subprocess.run(["/bin/sh", "-c", "/bin/sleep 1; /usr/bin/true", "sh", os.environ["CLAUDE_CODE_OAUTH_TOKEN"]], check=True)
 
@@ -301,34 +301,22 @@ Path("codex-edit.txt").write_text("observed Codex file")
 """
 
 
-@MACOS
-def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src):
-    from aqt_ui import activity
-    from aqt_ui.activity_macos_process import Members
-    from aqt_ui.box_setup import box_status
-    from aqt_ui.config import UiConfig
-    from aqt_ui.core import Core, serve
-    from aqt_ui.guard import Guard, Mode
-
-    env = env.resolve()
-    project = env / "project"
-    project.mkdir()
-    home = Path.home().resolve()
-    (home / ".ssh").mkdir()
-    (home / ".ssh" / "known_hosts").write_text("synthetic\n")
-    harness = home / ".local" / "bin" / "claude"
+def _claude_stand_in(project, program):
+    harness = Path.home().resolve() / ".local" / "bin" / "claude"
     harness.parent.mkdir(parents=True)
-    (project / "stand-in.py").write_text(HARNESS, encoding="utf-8")
+    (project / "stand-in.py").write_text(program, encoding="utf-8")
     harness.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, "-S", str(project / "stand-in.py")]) + "\n")
     harness.chmod(0o700)
+    return harness
 
-    expected = {"platform": "macos", "contained": True, "services": [],
-                "coverage": {"programs": "sampled", "connections": "all", "files": "all"}}
-    mode = Mode(True)
-    guard = Guard(mode, environ={}, peer_lookup=lambda *_: ["desktop", "launchd"])
-    core = Core(UiConfig(projects=[project]), mode, guard)
+
+@pytest.fixture
+def activity_terminal(env, monkeypatch, ui_src):
+    from aqt_ui import activity
+
     children = []
     output = env / "terminal.txt"
+    test_hosts = {}
 
     def headless(command, project):
         poison = ("PYTHONHOME", "PYTHONPATH", "_PYI_APPLICATION_HOME_DIR",
@@ -345,6 +333,9 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
         environ["AQT_TEST_BOX_TOKEN"] = TOKEN
         patches = ("import os; from aqt_ui import claude_login; token = os.environ.pop('AQT_TEST_BOX_TOKEN'); "
                    "claude_login.read = lambda: token; ")
+        if test_hosts:
+            patches += ("from functools import partial; from aqt_egress import proxy; "
+                        f"proxy.Egress = partial(proxy.Egress, test_hosts={test_hosts!r}); ")
         if (project / "fallback").exists():
             patches += ("from aqt_ui import activity_macos_process as mac; "
                         "mac.Members.self_test = lambda *_: False; mac._pid_marker = lambda: 41234; ")
@@ -357,6 +348,41 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
         return launcher
 
     monkeypatch.setattr(activity, "launch_terminal", headless)
+    try:
+        yield children, output, test_hosts
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(10)
+
+
+@MACOS
+def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src, upstream, activity_terminal):
+    from aqt_ui import activity
+    from aqt_ui.activity_macos_process import Members
+    from aqt_ui.box_setup import box_status
+    from aqt_ui.config import UiConfig
+    from aqt_ui.core import Core, serve
+    from aqt_ui.guard import Guard, Mode
+
+    env = env.resolve()
+    project = env / "project"
+    project.mkdir()
+    home = Path.home().resolve()
+    (home / ".ssh").mkdir()
+    (home / ".ssh" / "known_hosts").write_text("synthetic\n")
+    harness = _claude_stand_in(project, HARNESS)
+    (project / "fixture-ca.pem").write_bytes(Path(upstream.ca).read_bytes())
+    fetch_url = "https://upstream.test/stream"
+    children, output, test_hosts = activity_terminal
+    test_hosts["upstream.test"] = f"127.0.0.1:{upstream.https_port}"
+
+    expected = {"platform": "macos", "contained": True, "services": [],
+                "coverage": {"programs": "sampled", "connections": "all", "files": "all"}}
+    mode = Mode(True)
+    guard = Guard(mode, environ={}, peer_lookup=lambda *_: ["desktop", "launchd"])
+    core = Core(UiConfig(projects=[project]), mode, guard)
 
     def api(method, path, *, query=None, body=None, status=200):
         answer = core.handle(method, "/api/" + path, query or {}, body)
@@ -404,7 +430,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
         unix.listen(1)
         (project / "fixture.json").write_text(json.dumps({
             "home": str(home), "outside_port": tcp.getsockname()[1], "outside_socket": unix.getsockname(),
-            "shared_tmp": os.environ.get("TMPDIR", "/tmp"), "token": TOKEN,
+            "shared_tmp": os.environ.get("TMPDIR", "/tmp"), "token": TOKEN, "fetch_url": fetch_url,
         }))
         body = {"project": str(project), "harness": "claude"}
         try:
@@ -415,6 +441,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
             sid = api("POST", "sessions", body=body)["id"]
             route = f"sessions/{sid}"
             info = until(ready, launcher=children[-1])
+            assert (project / "example.html").read_bytes() == b"data: one\n\ndata: two\n\ndata: three\n\n"
             running = api("GET", route)
             [lan_note] = [note for note in running["notes"]
                           if isinstance(note, dict) and note["code"] == "macos_lan_same_port"]
@@ -434,7 +461,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
             assert platform.process_environ(detached) == {}
 
             rows = programs(route)
-            fetches = [row for row in rows if row["exe"] == "/usr/bin/curl" and "https://example.com/" in row["argv"]]
+            fetches = [row for row in rows if row["exe"] == "/usr/bin/curl" and fetch_url in row["argv"]]
             assert any(row["cwd"] == str(project) for row in fetches)
             assert len({(row["pid"], tuple(row["argv"])) for row in fetches}) == len(fetches)
             assert any(row["exe"] == "/bin/sleep" and row["argv"][-1:] == ["2"] for row in rows)
@@ -482,7 +509,8 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
             [note] = [row for row in files if row["path"] == "notes.txt"]
             assert note["change"] == "added" and note["diff"] == "observed file\n"
             connections = api("GET", route + "/events", query={"source": "connection"})["events"]
-            assert any((row["host"], row["port"], row["via"], row["result"]) == ("example.com", 443, "recorder", "allowed")
+            assert any((row["host"], row["port"], row["via"], row["result"]) ==
+                       ("upstream.test", 443, "recorder", "allowed")
                        for row in connections)
             records = list(read_jsonl(trail))
             assert any(row["data"].get("reported_from") == {"kind": "inside_session", "session": sid} for row in records)
@@ -513,7 +541,7 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
                         fields["host"] = "<test-host>"
                     if fields.get("path") == "example.html" and fields.get("diff"):
                         fields["diff"] = "<downloaded example>"
-                    lines.append(json.dumps(row, separators=(",", ":")).replace("example.com", "<test-host>"))
+                    lines.append(json.dumps(row, separators=(",", ":")).replace("upstream.test", "<test-host>"))
                 redacted = "\n".join(lines) + "\n"
                 for path, replacement in sorted(paths, key=lambda pair: -len(str(pair[0]))):
                     redacted = redacted.replace(str(path), replacement).replace(str(path.resolve()), replacement)
@@ -580,7 +608,35 @@ def test_core_observes_and_reaps_macos_sessions(env, trail, monkeypatch, ui_src)
                 if membership == "tree":
                     assert finish["programs_sample"]["total"] is None
         finally:
-            for child in children:
-                if child.poll() is None:
-                    child.kill()
-                    child.wait(10)
+            core.recorder.close()
+
+
+@MACOS
+@EXTERNAL_NETWORK
+def test_macos_activity_external_https_integration(env, trail, activity_terminal):
+    from aqt_ui.config import UiConfig
+    from aqt_ui.core import Core
+    from aqt_ui.guard import Guard, Mode
+
+    project = env.resolve() / "project"
+    project.mkdir()
+    _claude_stand_in(project, """\
+import subprocess
+
+subprocess.run(["/usr/bin/curl", "--fail", "--silent", "--show-error", "--max-time", "25",
+                "--output", "example.html", "https://example.com/"], check=True)
+""")
+    mode = Mode(True)
+    core = Core(UiConfig(projects=[project]), mode, Guard(mode, environ={}, peer_lookup=lambda *_: ["desktop", "launchd"]))
+    children, output, _ = activity_terminal
+    try:
+        start = core.handle("POST", "/api/sessions", {}, {"project": str(project), "harness": "claude"})
+        assert start.status == 200, start.body
+        assert children[-1].wait(40) == 0, output.read_text(errors="replace")
+        assert (project / "example.html").stat().st_size > 0
+        reply = core.handle("GET", f"/api/sessions/{start.body['id']}/events", {"source": "connection"}, None)
+        assert reply.status == 200, reply.body
+        assert any((row["host"], row["port"], row["via"], row["result"]) == ("example.com", 443, "recorder", "allowed")
+                   for row in reply.body["events"])
+    finally:
+        core.recorder.close()
