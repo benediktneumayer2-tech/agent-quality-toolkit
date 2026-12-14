@@ -64,6 +64,20 @@ function Start-SessionStandIn([string] $File) {
     Start-Process -FilePath $File -ArgumentList '-t 127.0.0.1' -WindowStyle Hidden -PassThru
 }
 
+function Invoke-WriterStopWithFailedLookup([string] $Helper, [string] $Runtime) {
+    $env:AQT_INSTALL_HELPER = $Helper
+    $env:AQT_INSTALL_RUNTIME = $Runtime
+    $powershell = Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
+    $command = @'
+$ErrorActionPreference = 'Stop'
+function Get-ScheduledTask { throw 'Injected scheduled task lookup failure' }
+& ([scriptblock]::Create([IO.File]::ReadAllText($env:AQT_INSTALL_HELPER))) Stop
+exit $LASTEXITCODE
+'@
+    $output = & $powershell -NoProfile -NonInteractive -Command $command 2>&1
+    return @{ ExitCode = $LASTEXITCODE; Output = ($output -join "`n") }
+}
+
 function Get-InstallEntry {
     $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Agent Quality Toolkit'
     if (Test-Path -LiteralPath $path) { Get-ItemProperty -LiteralPath $path }
@@ -332,6 +346,30 @@ $launcher = Start-SessionStandIn $launcherExe
 try {
     $beforeCancel = @(Get-InstalledFiles $root)
     if ($launcher.HasExited) { throw 'The session stand-in did not stay running' }
+
+    # Record the expected failure on the push from the pre-fix head.
+    $helperPath = 'aqt-desktop/src-tauri/windows/writer-task.ps1'
+    $baseline = $env:AQT_WRITER_HELPER_BASELINE
+    if ($baseline) {
+        $baselineHelper = Join-Path $work 'writer-task-baseline.ps1'
+        $baselineSource = git -C $PSScriptRoot show "${baseline}:$helperPath"
+        if ($LASTEXITCODE -ne 0) { throw "Could not read the writer helper at $baseline" }
+        $baselineSource | Set-Content -LiteralPath $baselineHelper
+        $result = Invoke-WriterStopWithFailedLookup $baselineHelper $runtime
+        if ($result.ExitCode -ne 1 -or $result.Output -notlike '*Injected scheduled task lookup failure*') {
+            throw "Unexpected baseline result (exit $($result.ExitCode)): $($result.Output)"
+        }
+        Write-Host "EXPECTED FAIL ($baseline) Writer Stop expected exit 3 after lookup failed, got $($result.ExitCode)"
+    }
+    $helper = Join-Path (Split-Path -Parent $PSScriptRoot) 'src-tauri/windows/writer-task.ps1'
+    $result = Invoke-WriterStopWithFailedLookup $helper $runtime
+    $standIn = "session-stand-in.exe ($($launcher.Id))"
+    if ($result.ExitCode -ne 3 -or !$result.Output.Contains($standIn) -or
+        $result.Output -notlike '*Injected scheduled task lookup failure*') {
+        throw "Expected exit 3 and $standIn after lookup failed (exit $($result.ExitCode)): $($result.Output)"
+    }
+    Write-Host "PASS Writer Stop returned exit 3 and named $standIn after lookup failed"
+
     if ((Invoke-Installer $Installer '/S /UPDATE /R /ARGS') -eq 0) { throw 'Silent update should have cancelled' }
     if ($launcher.HasExited) { throw 'The installer stopped the session stand-in' }
     Assert-SameFiles $beforeCancel @(Get-InstalledFiles $root)

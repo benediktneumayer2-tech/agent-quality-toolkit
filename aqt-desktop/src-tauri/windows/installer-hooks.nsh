@@ -50,7 +50,7 @@ FunctionEnd
   StrCpy $AqtRuntimeAction "Stop"
   Call AqtWriterTask
   ${If} $AqtRuntimeExit == "3"
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "AQT or an agent session started by AQT is still running. Close it, then choose Retry. Cancel keeps the installed version." /SD IDCANCEL IDRETRY aqt_wait_runtime
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "AQT or an agent session started by AQT is still running.$\r$\n$\r$\n$AqtRuntimeOutput$\r$\n$\r$\nClose it or end the task aqt-trail in Task Scheduler, then choose Retry. Cancel keeps the installed version." /SD IDCANCEL IDRETRY aqt_wait_runtime
     StrCpy $AqtRuntimeAction "Start"
     Call AqtWriterTask
     SetErrorLevel 1
