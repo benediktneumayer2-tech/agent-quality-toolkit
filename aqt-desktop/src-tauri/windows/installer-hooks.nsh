@@ -14,7 +14,8 @@
 !define AQT_WRITER_SCRIPT "${__FILEDIR__}\writer-task.ps1"
 !define AQT_WRITER_HELPER "$PLUGINSDIR\aqt-writer-task.ps1"
 !define AQT_WRITER_RESUME "${AQT_WRITER_HELPER}.resume"
-!define AQT_RUNTIME_DIR "$INSTDIR\runtime\aqt"
+!define AQT_RUNTIME_PARENT "$INSTDIR\runtime"
+!define AQT_RUNTIME_DIR "${AQT_RUNTIME_PARENT}\aqt"
 !define AQT_RETIRED_RUNTIME "${AQT_RUNTIME_DIR}.installer-old"
 !define AQT_RETIRED_MARKER "${AQT_RETIRED_RUNTIME}.owned"
 Var AqtRuntimeAction
@@ -72,10 +73,51 @@ Function AqtCleanRetiredRuntime
   aqt_cleanup_done:
 FunctionEnd
 
+!macro AQT_CHECK_RUNTIME_DIR DIR ON_MISSING
+  System::Call 'kernel32::GetFileAttributesW(w "${DIR}") i .s ?e'
+  Pop $AqtRuntimeOutput
+  Pop $AqtRuntimeExit
+  ${If} $AqtRuntimeExit = -1
+    ${If} $AqtRuntimeOutput = 2 ; ERROR_FILE_NOT_FOUND
+    ${OrIf} $AqtRuntimeOutput = 3 ; ERROR_PATH_NOT_FOUND
+      Goto ${ON_MISSING}
+    ${EndIf}
+    Goto aqt_unverified_runtime
+  ${EndIf}
+  ; Require FILE_ATTRIBUTE_DIRECTORY and reject FILE_ATTRIBUTE_REPARSE_POINT.
+  IntOp $AqtRuntimeExit $AqtRuntimeExit & 0x410
+  IntCmp $AqtRuntimeExit 0x10 0 aqt_unverified_runtime aqt_unverified_runtime
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
-  ; Uninstalling in place can leave the locked runtime without aqt.exe.
-  IfFileExists "${AQT_RUNTIME_DIR}\*.*" 0 aqt_runtime_ready
   aqt_wait_runtime:
+  !insertmacro AQT_CHECK_RUNTIME_DIR "${AQT_RUNTIME_PARENT}" aqt_runtime_ready
+  !insertmacro AQT_CHECK_RUNTIME_DIR "${AQT_RUNTIME_DIR}" aqt_runtime_ready
+  !insertmacro AQT_CHECK_RUNTIME_DIR "${AQT_RUNTIME_DIR}\_internal" aqt_unverified_runtime
+
+  ; Tauri remembers the install location even after an in-place uninstall.
+  ReadRegStr $AqtRuntimeOutput SHCTX "${MANUPRODUCTKEY}" ""
+  StrCmp $AqtRuntimeOutput "$INSTDIR" 0 aqt_unverified_runtime
+  IfFileExists "${AQT_RUNTIME_DIR}\aqt.exe" 0 aqt_check_legacy_runtime
+  IfFileExists "${AQT_RUNTIME_DIR}\_internal\aqt_evidence\_data\catalogues.json" aqt_runtime_owned aqt_unverified_runtime
+
+  aqt_check_legacy_runtime:
+  ; An in-place uninstall can leave the locked writer and its DLLs. Its task still names the writer.
+  IfFileExists "${AQT_RUNTIME_DIR}\aqtw.exe" 0 aqt_unverified_runtime
+  System::Call 'kernel32::SetEnvironmentVariableW(w "AQT_INSTALL_RUNTIME", w "${AQT_RUNTIME_DIR}") i .s'
+  Pop $AqtRuntimeExit
+  StrCmp $AqtRuntimeExit "0" aqt_unverified_runtime
+  nsExec::Exec /TIMEOUT=15000 `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$task = Get-ScheduledTask -TaskPath '\' -TaskName 'aqt-trail' -ErrorAction Stop; if (@($$task.Actions).Count -eq 1 -and $$task.Actions.Execute -ieq (Join-Path $$env:AQT_INSTALL_RUNTIME 'aqtw.exe') -and $$task.Actions.Arguments -match '^-m\s+aqt_trail\.cli\s+.+\sserve\s*$$') { exit 0 }; exit 1"`
+  Pop $AqtRuntimeExit
+  StrCmp $AqtRuntimeExit "0" aqt_runtime_owned
+
+  aqt_unverified_runtime:
+  StrCpy $AqtRuntimeOutput "AQT could not verify the existing runtime folder. Installation stopped."
+  DetailPrint "$AqtRuntimeOutput"
+  MessageBox MB_OK|MB_ICONSTOP "$AqtRuntimeOutput" /SD IDOK
+  Goto aqt_restore_task
+
+  aqt_runtime_owned:
   StrCpy $AqtRuntimeAction "Stop"
   Call AqtWriterTask
   ${If} $AqtRuntimeExit == "3"
@@ -106,6 +148,7 @@ FunctionEnd
 
   aqt_retry_runtime:
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$AqtRuntimeOutput$\r$\n$\r$\nClose AQT or its agent session, or end aqt-trail in Task Scheduler. Then choose Retry. Cancel keeps the installed version." /SD IDCANCEL IDRETRY aqt_wait_runtime
+  aqt_restore_task:
   IfFileExists "${AQT_WRITER_RESUME}" 0 aqt_cancel_install
   StrCpy $AqtRuntimeAction "Start"
   Call AqtWriterTask
