@@ -125,18 +125,11 @@ fn settings_file(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|dir| dir.join("desktop.json"))
 }
 
-static SETTINGS_IO: Mutex<()> = Mutex::new(());
+static AUTOSTART_IO: Mutex<()> = Mutex::new(());
 
 pub(crate) fn settings(app: &AppHandle) -> Value {
-    let _io = SETTINGS_IO.lock().unwrap();
-    read_settings(app)
-}
-
-fn read_settings(app: &AppHandle) -> Value {
     settings_file(app)
-        .and_then(|file| std::fs::read_to_string(file).ok())
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .filter(Value::is_object)
+        .and_then(|file| preferences::read(&file).ok())
         .unwrap_or_else(|| json!({}))
 }
 
@@ -145,21 +138,69 @@ pub fn close_to_tray(app: &AppHandle) -> bool {
 }
 
 pub(crate) fn save(app: &AppHandle, key: &str, value: Value) -> Result<(), String> {
-    let _io = SETTINGS_IO.lock().unwrap();
     let file = settings_file(app).ok_or("no folder for the app's settings")?;
-    let mut all = read_settings(app);
-    all[key] = value;
-    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-    let temporary = file.with_extension("json.tmp");
-    std::fs::write(&temporary, serde_json::to_vec_pretty(&all).unwrap())
-        .and_then(|()| std::fs::rename(temporary, &file))
-        .map_err(|e| format!("{}: {e}", file.display()))
+    preferences::save(&file, key, value).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+mod preferences {
+    use std::{fs, io::{self, ErrorKind}, path::Path};
+
+    use serde_json::{json, Value};
+
+    pub(super) fn read(file: &Path) -> io::Result<Value> {
+        let text = match fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return match fs::symlink_metadata(file) {
+                    Err(missing) if missing.kind() == ErrorKind::NotFound => Ok(json!({})),
+                    _ => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        let settings: Value = serde_json::from_str(&text)?;
+        if !settings.is_object() {
+            return Err(io::Error::new(ErrorKind::InvalidData, "settings must be a JSON object"));
+        }
+        Ok(settings)
+    }
+
+    pub(super) fn save(file: &Path, key: &str, value: Value) -> io::Result<()> {
+        let folder = file.parent().unwrap();
+        fs::create_dir_all(folder)?;
+        // All writers lock the sibling file, whose identity survives replacing desktop.json.
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+            .open(file.with_extension("json.lock"))?;
+        lock.lock()?;
+        let mut all = read(file)?;
+        all[key] = value;
+        let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
+        serde_json::to_writer_pretty(&mut temporary, &all)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(file).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    #[test]
+    fn saving_desktop_settings_preserves_an_unreadable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("desktop.json");
+        for original in [b"{\"machines\":".as_slice(), b"[]", b"\xff"] {
+            fs::write(&file, original).unwrap();
+            assert!(save(&file, "close_to_tray", json!(false)).is_err());
+            assert_eq!(fs::read(&file).unwrap(), original);
+        }
+        fs::remove_file(&file).unwrap();
+        save(&file, "machines", json!(["test-machine"])).unwrap();
+        save(&file, "close_to_tray", json!(false)).unwrap();
+        assert_eq!(read(&file).unwrap(), json!({"machines": ["test-machine"], "close_to_tray": false}));
+    }
 }
 
 pub(crate) const AUTOSTART_ROUTE: &str = "/api/settings/autostart";
 
 fn apply_autostart(app: &AppHandle, on: bool) -> Result<(), String> {
-    let _io = SETTINGS_IO.lock().unwrap();
+    let _io = AUTOSTART_IO.lock().unwrap();
     let launcher = app.autolaunch();
     if launcher.is_enabled().unwrap_or(!on) == on {
         return Ok(());

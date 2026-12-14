@@ -473,6 +473,8 @@ export const MESSAGES = {
   "ui.project.choose_git_init": {"en": "Choose Create a Git repository here to enable change checks.", "de": "Wähle Hier ein Git-Repository anlegen, um Änderungen prüfen zu können."},
   "ui.project.choose_connected": {"en": "Choose a connected project folder.", "de": "Wähle einen verbundenen Projektordner."},
   "ui.project.git_init_failed": {"en": "AQT could not create the repository. Open Details.", "de": "AQT konnte das Repository nicht anlegen. Öffne Details."},
+  "ui.project.removal_pending": {"en": "Finish removing AQT from this folder first.", "de": "Schließe zuerst das Entfernen von AQT aus diesem Ordner ab."},
+  "ui.project.removal_incomplete": {"en": "Removal is pending. {error}", "de": "Das Entfernen steht noch aus. {error}"},
   "ui.timestamp.https": {"en": "Enter an HTTPS address for the time-stamp service.", "de": "Gib eine HTTPS-Adresse für den Zeitstempeldienst ein."},
   "ui.timestamp.save_failed": {"en": "AQT could not save the time-stamp service. Open Details.", "de": "AQT konnte den Zeitstempeldienst nicht speichern. Öffne Details."},
   "ui.timestamp.choose_settings": {"en": "Open Settings to choose a time-stamp service.", "de": "Öffne die Einstellungen, um einen Zeitstempeldienst auszuwählen."},

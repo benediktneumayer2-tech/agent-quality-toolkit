@@ -24,12 +24,13 @@ import os
 import tempfile
 import threading
 import tomllib
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from aqt_evidence import platform
 
-CONFIG_LOCK = threading.RLock()
+_LOCKS_HELD = threading.local()
 
 
 def config_home() -> Path:
@@ -39,6 +40,55 @@ def config_home() -> Path:
 def ui_config_path() -> Path:
     value = os.environ.get("AQT_UI_CONFIG")
     return Path(value).expanduser() if value else config_home() / "ui.toml"
+
+
+def check_project_folder(path: Path) -> None:
+    from .activity_grants import safe_grant
+
+    safe_grant(path, Path.home().resolve(), connecting=True)
+
+
+def check_project_target(root: Path, path: Path, label: str) -> Path:
+    """Resolve a project write target, including links in any of its parent folders."""
+    check_project_folder(root)
+    try:
+        real = path.resolve()
+    except RuntimeError as error:
+        raise ValueError(f"{label} cannot be resolved: {error}") from error
+    if not real.is_relative_to(root) or real == root:
+        raise ValueError(f"{label} links outside the project folder")
+    return real
+
+
+@contextmanager
+def settings_lock(path: Path):
+    """Lock a stable sibling of a file that settings writers replace atomically."""
+    path = path.resolve()
+    lock = path.with_name(path.name + ".lock")
+    if not hasattr(_LOCKS_HELD, "paths"):
+        _LOCKS_HELD.paths = set()
+    held = _LOCKS_HELD.paths
+    if lock in held:
+        yield
+        return
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(platform.open_nofollow(lock, os.O_CREAT | os.O_RDWR), "r+b") as handle:
+        platform.lock(handle)
+        held.add(lock)
+        try:
+            yield
+        finally:
+            held.remove(lock)
+            platform.unlock(handle)
+
+
+def read_text_if_exists(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return None
 
 
 def replace_text(path: Path, text: str) -> None:
@@ -92,38 +142,44 @@ def remove_project(path: Path, folder) -> list[str]:
         target = Path(str(folder)).expanduser().resolve()
     except (OSError, RuntimeError, ValueError):
         return []
-    doc = tomlkit.parse(path.read_text(encoding="utf-8"))
-    changes = doc.get("changes")
-    projects = changes.get("projects") if changes is not None and hasattr(changes, "get") else None
-    if projects is None or not hasattr(projects, "__iter__"):
-        return []
-
     def same(item) -> bool:
         try:
             return Path(str(item)).expanduser().resolve() == target
         except (OSError, RuntimeError, ValueError):
             return False
-    removed = [str(item) for item in projects if same(item)]
-    if removed:
-        for index in reversed([i for i, item in enumerate(projects) if same(item)]):
-            del projects[index]
+    with settings_lock(path):
+        text = read_text_if_exists(path)
+        if text is None:
+            return []
+        doc = tomlkit.parse(text)
+        changes = doc.get("changes", {})
+        projects = changes.get("projects", [])
+        if not isinstance(projects, list):
+            raise ValueError("[changes].projects must be a list.")
+        removed = [str(item) for item in projects if same(item)]
         checks = changes.get("change_checks", {})
-        for key in list(checks):
-            if same(key):
+        flags = [key for key in checks if same(key)]
+        if removed or flags:
+            for index in reversed([i for i, item in enumerate(projects) if same(item)]):
+                del projects[index]
+            for key in flags:
                 del checks[key]
-        replace_text(path.resolve(), doc.as_string())
-    return removed
+            replace_text(path.resolve(), doc.as_string())
+        return removed
 
 
-def load_config(path: str | os.PathLike | None = None) -> UiConfig:
+def load_config(path: str | os.PathLike | None = None, *, allow_missing: bool = False) -> UiConfig:
     path = path or os.environ.get("AQT_UI_CONFIG")
     candidate = Path(path).expanduser() if path else config_home() / "ui.toml"
-    if not candidate.exists():
-        if path:
-            raise FileNotFoundError(f"config file {candidate} not found")
+    try:
+        with candidate.open("rb") as handle:
+            doc = tomllib.load(handle)
+    except FileNotFoundError as error:
+        if candidate.is_symlink():
+            raise
+        if path and not allow_missing:
+            raise FileNotFoundError(f"config file {candidate} not found") from error
         return UiConfig()
-    with open(candidate, "rb") as handle:
-        doc = tomllib.load(handle)
     config = UiConfig(path=candidate)
     for key in ("port", "review_due_days", "qualification_warn_days"):
         if key in doc:
@@ -133,6 +189,8 @@ def load_config(path: str | os.PathLike | None = None) -> UiConfig:
     config.quality_module = doc.get("quality_module") is True
     changes = doc.get("changes") or {}
     projects = changes.get("projects") or []
+    if not isinstance(projects, list):
+        raise ValueError("[changes].projects must be a list.")
     config.projects = [Path(str(item)).expanduser() for item in projects]
     config.change_checks = {Path(key).expanduser().resolve(): value
                             for key, value in (changes.get("change_checks") or {}).items() if isinstance(value, bool)}

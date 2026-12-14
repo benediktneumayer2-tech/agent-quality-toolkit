@@ -22,6 +22,7 @@ import stat
 import subprocess
 import tempfile
 import tomllib
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -163,6 +164,15 @@ def backup_dir(root: Path) -> Path:
 
 
 # -- writing ---------------------------------------------------------------------------------
+def project_target(ctx: ProjectContext, path: Path) -> Path:
+    from aqt_ui.config import check_project_target
+
+    try:
+        return check_project_target(ctx.root, path, show(ctx, path))
+    except ValueError as error:
+        raise SettingsError(str(error)) from error
+
+
 def _backup(ctx: ProjectContext, path: Path) -> Path:
     inside = Path(os.path.abspath(path)).is_relative_to(ctx.root)
     folder = backup_dir(ctx.root) if inside else backup_dir(ctx.root).parent / "user"   # e.g. ui.toml
@@ -177,27 +187,33 @@ def _backup(ctx: ProjectContext, path: Path) -> Path:
     return target
 
 
-def write_file(ctx: ProjectContext, path: Path, text: str) -> None:
-    """Create ``path``, or replace it atomically (through a symlink, keeping the mode) after a backup."""
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "x", encoding="utf-8") as handle:
-            handle.write(text)
-        ctx.say(f"wrote {show(ctx, path)}")
-        return
-    real = path.resolve()
-    backup = _backup(ctx, real)
+def write_file(ctx: ProjectContext, path: Path, text: str, *, registration: bool = False) -> None:
+    """Replace a project file or an explicitly selected user registration, backing up existing content."""
+    real = path.resolve() if registration else project_target(ctx, path)
+    try:
+        mode = real.stat().st_mode
+    except FileNotFoundError:
+        mode, backup = None, None
+        if path.is_symlink():
+            raise
+    else:
+        backup = _backup(ctx, real)
+    real.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=f".{real.name}.", suffix=".aqt-tmp", dir=real.parent)
+    temporary = Path(temp)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
-        os.chmod(temp, stat.S_IMODE(real.stat().st_mode))
-        os.replace(temp, real)
-    except BaseException:
-        if os.path.exists(temp):
-            os.unlink(temp)
-        raise
-    ctx.say(f"wrote {show(ctx, path)} (backup: {show(ctx, backup)})")
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            temporary.chmod(stat.S_IMODE(mode))
+        if not registration and project_target(ctx, path) != real:
+            raise SettingsError(f"{show(ctx, path)} changed while AQT was writing it")
+        os.replace(temporary, real)
+    finally:
+        temporary.unlink(missing_ok=True)
+    ctx.say(f"wrote {show(ctx, path)}" + (f" (backup: {show(ctx, backup)})" if backup else ""))
 
 
 # -- Claude Code settings: hooks and deny rules -----------------------------------------------
@@ -230,10 +246,13 @@ def _structure_problem(data, *, claude: bool) -> str | None:
 
 def read_settings(ctx: ProjectContext, path: Path, *, claude: bool = True) -> dict | None:
     """The parsed settings file, None when it does not exist."""
-    if not path.exists():
-        return None
+    from aqt_ui.config import read_text_if_exists
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = read_text_if_exists(path)
+        if text is None:
+            return None
+        data = json.loads(text)
     except (OSError, UnicodeDecodeError, ValueError) as error:
         raise SettingsError(f"{show(ctx, path)} is not valid JSON ({error})") from error
     problem = _structure_problem(data, claude=claude)
@@ -338,7 +357,9 @@ def deny_rules() -> list[str]:
 def claude_state(ctx: ProjectContext) -> tuple[dict, list[tuple], list[str]]:
     """({path: settings} of the user, project and local file, missing hooks, missing deny rules)."""
     sources = {}
-    for path in (user_settings(), ctx.root / ".claude" / "settings.json", ctx.root / LOCAL_SETTINGS):
+    for path in (ctx.root / ".claude/settings.json", ctx.root / LOCAL_SETTINGS):
+        project_target(ctx, path)
+    for path in (user_settings(), ctx.root / ".claude/settings.json", ctx.root / LOCAL_SETTINGS):
         data = read_settings(ctx, path)
         if data is not None:
             sources[path] = data
@@ -428,8 +449,7 @@ def _codex_state(ctx: ProjectContext) -> tuple[dict, list[str], str]:
     from aqt_trail.importers import CODEX_HOOK_EVENTS
 
     path = ctx.root / CODEX_HOOKS
-    if not path.resolve().is_relative_to(ctx.root):
-        raise SettingsError(f"{show(ctx, path)} links outside the project folder")
+    project_target(ctx, path)
     data = read_settings(ctx, path, claude=False) or {}
     missing = [event for event in CODEX_HOOK_EVENTS
                if not any(h.get("type") == "command" and _command(h.get("command")) == CODEX_HOOK
@@ -478,22 +498,38 @@ def step_codex_hooks(ctx: ProjectContext) -> None:
 def pi_extension_path(ctx: ProjectContext) -> Path:
     from aqt_trail.hooks import pi_agent_dir
 
-    return pi_agent_dir(ctx.root) / "extensions" / "aqt" / "index.js"
+    configured = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser()
+    base = ctx.root / configured
+    # Keep a project-relative profile's original path until it has passed the project target check.
+    return (base if base.is_relative_to(ctx.root) else pi_agent_dir(ctx.root)) / "extensions" / "aqt" / "index.js"
+
+
+def _pi_target(ctx: ProjectContext) -> tuple[Path, bool]:
+    path = pi_extension_path(ctx)
+    local = path.is_relative_to(ctx.root)
+    if local:
+        project_target(ctx, path)
+        project_target(ctx, path.with_name("projects.json"))
+        path = path.parents[2].resolve() / "extensions" / "aqt" / "index.js"
+    if path.resolve() != path or path.with_name("projects.json").resolve() != path.with_name("projects.json"):
+        raise SettingsError("AQT's pi extension folder or files are linked elsewhere.")
+    return path, local
 
 
 def _pi_registration(path: Path) -> dict:
     from aqt_trail.hooks import PI_EXTENSION_MARKER
+    from aqt_ui.config import read_text_if_exists
 
     registry = path.with_name("projects.json")
-    if path.resolve() != path or registry.resolve() != registry:
-        raise SettingsError("AQT's pi extension folder or files are linked elsewhere.")
-    if path.exists() and not path.read_text(encoding="utf-8").startswith(PI_EXTENSION_MARKER):
+    extension = read_text_if_exists(path)
+    if extension is not None and not extension.startswith(PI_EXTENSION_MARKER):
         raise SettingsError("The pi extension at this path belongs to another installation.")
-    if not registry.exists():
-        return {"command": [], "projects": {}}
     try:
-        data = json.loads(registry.read_bytes())
-        if not path.exists() or not isinstance(data["projects"], dict) or not isinstance(data["command"], list):
+        text = read_text_if_exists(registry)
+        if text is None:
+            return {"command": [], "projects": {}}
+        data = json.loads(text)
+        if extension is None or not isinstance(data["projects"], dict) or not isinstance(data["command"], list):
             raise ValueError("unexpected registration")
         return data
     except (ValueError, KeyError, TypeError) as error:
@@ -508,8 +544,8 @@ def check_pi_extension(ctx: ProjectContext) -> Result:
     if not pi_executable():
         return Result(SKIP, "Install pi to use AQT's pi extension.")
 
-    path = pi_extension_path(ctx)
     try:
+        path, _local = _pi_target(ctx)
         data = _pi_registration(path)
         config = str((ctx.ui_config or ui_config_path()).absolute())
         if data["projects"].get(str(ctx.root)) == config and path.read_text(encoding="utf-8") == PI_EXTENSION.read_text(encoding="utf-8"):
@@ -521,34 +557,65 @@ def check_pi_extension(ctx: ProjectContext) -> Result:
 
 def step_pi_extension(ctx: ProjectContext) -> None:
     from aqt_trail.hooks import PI_EXTENSION
-    from aqt_ui.config import CONFIG_LOCK
+    from aqt_ui.config import read_text_if_exists, settings_lock
 
-    with CONFIG_LOCK:
-        path = pi_extension_path(ctx)
+    path, local = _pi_target(ctx)
+    registry = path.with_name("projects.json")
+    if local:
+        project_target(ctx, registry.with_name("projects.json.lock"))
+    with settings_lock(registry):
+        if _pi_target(ctx) != (path, local):
+            raise SettingsError("AQT's pi extension folder changed while waiting for the settings lock.")
         data = _pi_registration(path)
         name = command_name()
         command = str(bundled_hook_launcher() or shutil.which(name) or name)
         text = PI_EXTENSION.read_text(encoding="utf-8")
-        if not path.exists() or path.read_text(encoding="utf-8") != text:
-            write_file(ctx, path, text)
+        if read_text_if_exists(path) != text:
+            write_file(ctx, path, text, registration=not local)
         data["command"] = [command]
         data["projects"][str(ctx.root)] = str((ctx.ui_config or ui_config_path()).absolute())
-        write_file(ctx, path.with_name("projects.json"), json.dumps(data, indent=2) + "\n")
+        write_file(ctx, registry, json.dumps(data, indent=2) + "\n", registration=not local)
 
 
-def _pi_uninstall_edits(ctx: ProjectContext) -> list[tuple[Path, str | None]]:
+@contextmanager
+def pi_uninstall_edits(ctx: ProjectContext):
+    """Keep the shared pi registration locked until the caller applies its cleanup edits."""
+    if not installed("aqt-trail"):
+        yield [], False
+        return
+    from aqt_ui.config import settings_lock
+
+    path, local = _pi_target(ctx)
+    registry = path.with_name("projects.json")
+    try:
+        path.parent.stat()
+    except FileNotFoundError:
+        yield [], False
+        return
+    if local:
+        project_target(ctx, registry.with_name("projects.json.lock"))
+    with settings_lock(registry):
+        if _pi_target(ctx) != (path, local):
+            raise SettingsError("AQT's pi extension folder changed while waiting for the settings lock.")
+        yield _pi_uninstall_edits(ctx, path), not local
+
+
+def _pi_uninstall_edits(ctx: ProjectContext, path: Path) -> list[tuple[Path, str | None]]:
     from aqt_trail.hooks import PI_EXTENSION_MARKER
+    from aqt_ui.config import read_text_if_exists
 
-    path = pi_extension_path(ctx)
-    if path.resolve() != path or not path.is_file() or not path.read_text(encoding="utf-8").startswith(PI_EXTENSION_MARKER):
+    registry = path.with_name("projects.json")
+    extension = read_text_if_exists(path)
+    has_registry = read_text_if_exists(registry) is not None
+    if (extension is None or not extension.startswith(PI_EXTENSION_MARKER)) and not has_registry:
         return []
     data = _pi_registration(path)
-    if data["projects"].pop(str(ctx.root), None) is None:
-        return []
-    registry = path.with_name("projects.json")
+    was_registered = str(ctx.root) in data["projects"]
+    data["projects"].pop(str(ctx.root), None)
     if data["projects"]:
-        return [(registry, json.dumps(data, indent=2) + "\n")]
-    return [(registry, None), (path, None)]
+        return [(registry, json.dumps(data, indent=2) + "\n")] if was_registered else []
+    # If cleanup stopped after removing the last registration, the owned extension can still be here.
+    return [(file, None) for file, present in ((registry, has_registry), (path, extension is not None)) if present]
 
 
 # -- agent instructions ----------------------------------------------------------------------
@@ -612,6 +679,7 @@ def _instruction_edits(ctx: ProjectContext) -> list[tuple[Path, str, str]]:
     """(file, state, new text) for each instruction file; state: current, missing, outdated or new."""
     block, edits = instructions_block(change_checks=ctx.change_checks), []
     for path in instruction_files(ctx):
+        project_target(ctx, path)
         if not path.exists():
             edits.append((path, "new", block + "\n"))
             continue
@@ -627,6 +695,8 @@ def _instruction_edits(ctx: ProjectContext) -> list[tuple[Path, str, str]]:
 def check_instructions(ctx: ProjectContext) -> Result:
     try:
         edits = _instruction_edits(ctx)
+    except SettingsError as error:
+        return _settings_fail(error)
     except ValueError as error:
         return Result(FAIL, str(error), f"leave one {BEGIN} … {END} pair (or none) in the file", can_apply=False)
     names = ", ".join(show(ctx, path) for path, _state, _text in edits)
@@ -705,6 +775,10 @@ def check_change(ctx: ProjectContext) -> Result:
     from aqt_change.config import PROJECT_FILE, parse_project_settings
     from aqt_change.errors import ChangeError
     path, key = ctx.root / PROJECT_FILE, service_key_id()
+    try:
+        project_target(ctx, path)
+    except SettingsError as error:
+        return _settings_fail(error)
     if not path.exists():
         busy = plans_in_progress(ctx)
         if busy:
@@ -762,13 +836,15 @@ def _listed(projects, root: Path) -> bool:
 
 def _ui_edit(ctx: ProjectContext) -> tuple[str, str | None, str]:
     """(state, new text or None, fix): state ok, new, append, rewrite or manual."""
+    from aqt_ui.config import read_text_if_exists
+
     path, entry = ctx.ui_config or ui_config_path(), _project_entry(ctx.root)
     add = f"add {json.dumps(entry)} to projects under [changes] in {show(ctx, path)}"
     line = f"projects = [{json.dumps(entry)}]"
-    if not path.exists():
+    text = read_text_if_exists(path)
+    if text is None:
         return "new", ("# aqt-ui configuration, written by aqt project init. All keys: the aqt-ui README.\n"
                        f"[changes]\n{line}\n"), "aqt project init"
-    text = path.read_text(encoding="utf-8")
     doc = tomllib.loads(text)
     changes = doc.get("changes")
     if changes is None:
@@ -822,16 +898,19 @@ def check_ui(ctx: ProjectContext) -> Result:
 
 
 def step_ui(ctx: ProjectContext) -> None:
-    state, text, fix = _ui_edit(ctx)
-    if text is None:
-        raise StepSkipped(fix)
-    if not ctx.change_checks:
-        import tomlkit
-        from aqt_ui.config import set_project_checks
-        doc = tomlkit.parse(text)
-        set_project_checks(doc, ctx.root, False)
-        text = doc.as_string()
-    write_file(ctx, ctx.ui_config or ui_config_path(), text)
+    from aqt_ui.config import set_project_checks, settings_lock
+
+    path = ctx.ui_config or ui_config_path()
+    with settings_lock(path):
+        _, text, fix = _ui_edit(ctx)
+        if text is None:
+            raise StepSkipped(fix)
+        if not ctx.change_checks:
+            import tomlkit
+            doc = tomlkit.parse(text)
+            set_project_checks(doc, ctx.root, False)
+            text = doc.as_string()
+        write_file(ctx, path, text, registration=True)
 
 
 def _ui_does(ctx: ProjectContext) -> str:
@@ -851,6 +930,10 @@ def check_git_hook(ctx: ProjectContext) -> Result:
         return Result(SKIP, Text("cli.project.no_git", "not a git repository"))
     hook = _commit_msg_hook(ctx)
     if not hook.exists():
+        try:
+            project_target(ctx, hook)
+        except SettingsError as error:
+            return _settings_fail(error)
         return Result(WARN, Text("cli.project.git_hook.missing", "no git commit-msg hook: commits are not checked for valid "
                                  "AQT-* trailers (optional)"),
                       f"{agent_command()} change hooks install-git")
@@ -868,6 +951,7 @@ def step_git_hook(ctx: ProjectContext) -> None:
     from aqt_change.hooks import install_git_hook
     from aqt_change.ledger import Ledger
     launcher = bundled_hook_launcher() or command_name()
+    project_target(ctx, _commit_msg_hook(ctx))
     ctx.say(f"wrote {show(ctx, install_git_hook(Ledger.open(ctx.root), name=launcher))}")
 
 
@@ -902,9 +986,10 @@ def _without_hooks(data: dict, commands: set[str]) -> bool:
 
 def _git_uninstall_edit(hook: Path) -> tuple[Path, str | None] | None:
     """Remove only the installer shim, preserving a user's hook or additions to the shim."""
-    if not hook.is_file() or hook.is_symlink():
+    try:
+        text = hook.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
         return None
-    text = hook.read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines(keepends=True)
     marker = "# installed by aqt-change: checks AQT-* commit trailers"
     for index, line in enumerate(lines[:-1]):
@@ -932,6 +1017,7 @@ def uninstall_project_edits(ctx: ProjectContext, *, change_only: bool = False) -
         deny = {_deny_rule_id(rule) for rule in deny_rules()}
     edits: list[tuple[Path, str | None]] = []
     for path in (ctx.root / ".claude/settings.json", ctx.root / LOCAL_SETTINGS):
+        project_target(ctx, path)
         data = read_settings(ctx, path)
         if data is None:
             continue
@@ -947,36 +1033,36 @@ def uninstall_project_edits(ctx: ProjectContext, *, change_only: bool = False) -
         from aqt_trail.hooks import CODEX_HOOK
 
         path = ctx.root / CODEX_HOOKS
+        project_target(ctx, path)
         data = read_settings(ctx, path, claude=False)
         if data and _without_hooks(data, {CODEX_HOOK}):
             edits.append((path, json.dumps(data, indent=2, ensure_ascii=False) + "\n"))
     for path in instruction_files(ctx):
+        project_target(ctx, path)
         if path.exists():
             text = path.read_text(encoding="utf-8")
             new = _change_instructions(text, False) if change_only else with_block(text, "")
             if new != text:
                 edits.append((path, new))
-    for path, _ in edits:
-        if not path.resolve().is_relative_to(ctx.root):
-            raise ValueError(f"{show(ctx, path)} links outside the project folder")
     if not change_only and ctx.git and installed("aqt-change"):
         git_edit = _git_uninstall_edit(_commit_msg_hook(ctx))
         if git_edit is not None:
+            project_target(ctx, git_edit[0])
             edits.append(git_edit)
-    if not change_only and installed("aqt-trail"):
-        edits.extend(_pi_uninstall_edits(ctx))
     return edits
 
 
-def apply_project_edits(ctx: ProjectContext, edits: list[tuple[Path, str | None]]) -> None:
+def apply_project_edits(ctx: ProjectContext, edits: list[tuple[Path, str | None]], *, registration: bool = False) -> None:
     for path, text in edits:
         if text is None:
+            if not registration:
+                project_target(ctx, path)
             _backup(ctx, path)
+            if not registration:
+                project_target(ctx, path)
             path.unlink()
         else:
-            write_file(ctx, path, text)
-        if path == ctx.root / CODEX_HOOKS:
-            _codex_install_marker(ctx).unlink(missing_ok=True)
+            write_file(ctx, path, text, registration=registration)
 
 
 def enable_change_checks(ctx: ProjectContext) -> None:
@@ -988,16 +1074,13 @@ def enable_change_checks(ctx: ProjectContext) -> None:
         raise ValueError(str(result.explanation))
     edits = []
     for path in instruction_files(ctx):
+        project_target(ctx, path)
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         new = _change_instructions(text, True)
         if new != text:
-            if not path.resolve().is_relative_to(ctx.root):
-                raise ValueError(f"{show(ctx, path)} links outside the project folder")
             edits.append((path, new))
     if not settings_target(ctx).exists() and (ctx.root / LOCAL_SETTINGS).is_file():
         ctx.local = True
-    if not settings_target(ctx).resolve().is_relative_to(ctx.root):
-        raise ValueError(f"{show(ctx, settings_target(ctx))} links outside the project folder")
     _merge_settings(ctx, hooks=True, deny=False, change_only=True)
     apply_project_edits(ctx, edits)
     if not settings_path.exists():

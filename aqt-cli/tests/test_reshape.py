@@ -12,6 +12,7 @@ from aqt_cli import project
 from aqt_cli.cli import main
 from aqt_evidence import AgentContext, generate_key
 from aqt_signoff import Signoff, StaticPassphrase, cli as signoff_cli, load_settings
+from aqt_ui.config import load_config
 from aqt_ui.guard import Mode
 
 from conftest import PASSPHRASE
@@ -198,6 +199,75 @@ def test_remove_during_a_change_keeps_evidence_and_unrelated_entries(desk, repo,
     local.write_text(initial_local)
     assert main(["project", "remove", str(repo), "--reason", body["reason"]]) == 0
     assert comparable(records(evidence)[-1]) == comparable(api)
+
+
+@pytest.mark.parametrize("appended", [False, True])
+def test_removal_stays_pending_until_its_record_is_confirmed(desk, repo, monkeypatch, appended):
+    from aqt_evidence import SinkError
+    from aqt_ui.views import settings
+
+    core, evidence = desk
+    connect(core, repo, change_checks=True)
+    start = len(records(evidence))
+    route = "/api/projects/remove"
+    body = {"project": str(repo), "reason": "Finished", "passphrase": PASSPHRASE}
+
+    sink = settings.open_sink()
+
+    class LostReply:
+        def append(self, record):
+            if appended:
+                sink.append(record)
+            raise SinkError("temporary recording failure")
+
+    with monkeypatch.context() as injection:
+        injection.setattr(settings, "open_sink", LostReply)
+        assert not post(core, route, body)[1]["ok"]
+
+    assert not hooks(repo)
+    assert repo not in load_config(project.ui_config_path()).projects
+    reopened = core_for()
+    assert get(reopened, "/api/projects")[1]["pending_removals"] == [{"root": str(repo), "steps": ["record"]}]
+    (repo / "CLAUDE.md").write_text("# Notes after cleanup\n", encoding="utf-8")
+    status, answer = post(reopened, route, body)
+    assert status == 200 and answer["ok"] and answer["unlisted"], answer
+    assert (repo / "CLAUDE.md").read_text(encoding="utf-8") == "# Notes after cleanup\n"
+    assert get(reopened, "/api/projects")[1]["pending_removals"] == []
+    [record] = records(evidence)[start:]
+    assert record["id"] == answer["record_id"] and record["type"] == "ui.project.removed"
+    assert ".claude/settings.json" in record["data"]["files"]
+
+
+def test_repeat_removal_rechecks_files_after_cleanup_stops(desk, repo, monkeypatch):
+    core, evidence = desk
+    connect(core, repo, change_checks=True)
+    start = len(records(evidence))
+    route = "/api/projects/remove"
+    body = {"project": str(repo), "reason": "Finished", "passphrase": PASSPHRASE}
+    replace = project.os.replace
+
+    def refuse_instructions(source, target):
+        if target == repo / "CLAUDE.md":
+            raise OSError("temporary write failure")
+        return replace(source, target)
+
+    with monkeypatch.context() as injection:
+        injection.setattr(project.os, "replace", refuse_instructions)
+        assert not post(core, route, body)[1]["ok"]
+    assert not hooks(repo) and len(records(evidence)) == start
+    assert repo in load_config(project.ui_config_path()).projects
+    reopened = core_for()
+    assert get(reopened, "/api/projects")[1]["pending_removals"] == [
+        {"root": str(repo), "steps": ["cleanup", "unregister", "record"]}]
+
+    with (repo / "CLAUDE.md").open("a", encoding="utf-8") as handle:
+        handle.write("\n# Notes after first attempt\n")
+    status, answer = post(reopened, route, body)
+    assert status == 200 and answer["ok"] and answer["unlisted"], answer
+    assert (repo / "CLAUDE.md").read_text(encoding="utf-8").strip() == "# Notes after first attempt"
+    assert len(list(project.backup_dir(repo).glob("settings.json.*"))) == 1
+    [record] = records(evidence)[start:]
+    assert {".claude/settings.json", "CLAUDE.md"} <= set(record["data"]["files"])
 
 
 def test_key_rotation_matches_the_command_and_keeps_old_signatures(desk, tmp_path, monkeypatch):

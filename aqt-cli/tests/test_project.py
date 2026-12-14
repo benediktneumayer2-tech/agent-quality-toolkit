@@ -1,4 +1,5 @@
 import json
+import multiprocessing
 import os
 import subprocess
 import tomllib
@@ -66,6 +67,82 @@ def backups(root):
 def user_backups(root):
     folder = project.backup_dir(root).parent / "user"
     return sorted(folder.iterdir()) if folder.exists() else []
+
+
+def _register_after_read(store, root, began, read, release):
+    ctx = ctx_for(root)
+    reader = "_ui_edit" if store == "ui" else "_pi_registration"
+    load = getattr(project, reader)
+
+    def held_read(*args):
+        value = load(*args)
+        read.set()
+        if not release.wait(15):
+            raise RuntimeError("timed out waiting to write the test registration")
+        return value
+
+    setattr(project, reader, held_read)
+    began.set()
+    step = project.step_ui if store == "ui" else project.step_pi_extension
+    step(ctx)
+
+
+@pytest.mark.parametrize("store", ["ui", "pi"])
+def test_project_registrations_survive_parallel_writers(tmp_path, monkeypatch, store):
+    profile = (tmp_path / "pi-profile").resolve()
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(profile))
+    roots = [(tmp_path / name).resolve() for name in ("existing", "first", "second")]
+    for root in roots:
+        root.mkdir()
+    step = project.step_ui if store == "ui" else project.step_pi_extension
+    step(ctx_for(roots[0]))
+    spawn = multiprocessing.get_context("spawn")
+    first_began, first_read, first_write = (spawn.Event() for _ in range(3))
+    second_began, second_read, second_write = (spawn.Event() for _ in range(3))
+    first = spawn.Process(target=_register_after_read, args=(store, roots[1], first_began, first_read, first_write))
+    second = spawn.Process(target=_register_after_read, args=(store, roots[2], second_began, second_read, second_write))
+    first.start()
+    try:
+        assert first_began.wait(10)
+        assert first_read.wait(10)
+        second.start()
+        assert second_began.wait(10)
+        second_read.wait(1)  # Without a cross-process lock, both writers now hold the same old list.
+        first_write.set()
+        first.join(10)
+        assert first.exitcode == 0
+        second_write.set()
+        second.join(10)
+        assert second.exitcode == 0
+    finally:
+        first_write.set()
+        second_write.set()
+        for process in (first, second):
+            if process.pid is not None:
+                process.join(2)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(2)
+    if store == "ui":
+        path = ui_toml()
+        found = tomllib.loads(path.read_text(encoding="utf-8"))["changes"]["projects"]
+    else:
+        path = project.pi_extension_path(ctx_for(roots[0])).with_name("projects.json")
+        found = json.loads(path.read_bytes())["projects"]
+    assert set(map(Path, found)) == set(roots)
+    original = path.read_bytes()
+    read_text = Path.read_text
+
+    def unreadable(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("test settings read error")
+        return read_text(candidate, *args, **kwargs)
+
+    with monkeypatch.context() as injection:
+        injection.setattr(Path, "read_text", unreadable)
+        with pytest.raises(PermissionError, match="test settings read error"):
+            step(ctx_for(roots[0]))
+    assert path.read_bytes() == original
 
 
 # -- the whole run -----------------------------------------------------------------------------

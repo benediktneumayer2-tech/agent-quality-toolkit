@@ -317,7 +317,7 @@ PADS = {
                           {"ss-reason": "Only trying it out", "ss-pass": PASS}, "/api/projects/change-checks",
                           {"project": PROJECT["root"], "on": False, "passphrase": PASS, "reason": "Only trying it out"}),
     "remove-aqt": ("/projects/0", {}, {"click": "Remove AQT from this folder…"}, "Remove AQT from shop",
-                   ["You confirm", "Removed", "Stays", "Reason", "Passphrase", "What exactly is recorded?"], "Remove AQT",
+                   ["You confirm", "To remove", "Stays", "Reason", "Passphrase", "What exactly is recorded?"], "Remove AQT",
                    {"ss-reason": "The project moved", "ss-pass": PASS}, "/api/projects/remove",
                    {"project": PROJECT["root"], "reason": "The project moved", "passphrase": PASS}),
     "replace-key": ("/settings", {}, {"click": "Replace my key…"}, "Replace my key",
@@ -375,6 +375,24 @@ def test_connect_offers_change_checks_unticked(app_module):
                                                   {"checked": "pi-git.hook"}])
     assert [read["checked"] for read in page["reads"]] == [False, True, False], page["reads"]
     assert "Change checks" in page["words"] and "(plan approval, release signing)" in page["words"]
+
+
+def test_unlisted_project_with_pending_removal_can_be_retried(app_module):
+    responses = {**RESPONSES, "/api/projects": {**RESPONSES["/api/projects"], "projects": [],
+                 "pending_removals": [{"root": PROJECT["root"], "steps": ["record"]}]}}
+    for lang, title, step in [("en", "Removal pending for shop", "Write the removal record"),
+                              ("de", "Entfernen von shop steht noch aus", "Entfernung protokollieren")]:
+        words = render(app_module, "/projects", lang, responses=responses)["words"]
+        assert title in words and step in words
+    page = render(app_module, "/projects", responses=responses, steps=[{"click": "Finish removing AQT…"}])
+    assert page["pads"][0]["title"] == "Remove AQT from shop"
+
+
+def test_removal_without_cleanup_confirmation_never_disconnects(app_module):
+    responses = {**RESPONSES, "/api/projects/remove": {"ok": True, "record_id": "rec_rm"}}
+    page = render(app_module, "/projects/0", responses=responses, steps=[{"click": "Remove AQT from this folder…"},
+                  {"set": "ss-reason", "value": "Finished"}, {"set": "ss-pass", "value": PASS}, {"click": "Remove AQT"}])
+    assert page["posted"] == ["/api/projects/remove"] and page["location"] == "/projects/0"
 
 
 def test_without_change_checks_a_project_shows_no_changes_and_its_items(app_module):

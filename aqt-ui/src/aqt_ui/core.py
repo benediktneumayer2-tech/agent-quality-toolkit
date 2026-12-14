@@ -67,7 +67,7 @@ from aqt_evidence import HumanCheckError, Text, platform
 
 from . import __version__
 from .activity import ActivityProblem, Sessions, words as activity_words
-from .config import CONFIG_LOCK, UiConfig, load_config, ui_config_path
+from .config import UiConfig, load_config, settings_lock, ui_config_path
 from .guard import Guard, Mode, parent_peer, startup_mode
 from .recorder import Recorder
 from .views import (NotInstalled, Stale, UsageProblem, ViewProblem, coded_fields, install_command, installed, message,
@@ -512,10 +512,11 @@ class Core:
             def connect(body):
                 items = body.get("items")
                 on = settings.toggle({"on": body.get("change_checks", False)})
-                with CONFIG_LOCK:
+                path = self.config.path or ui_config_path()
+                with settings_lock(path):
                     result = setup.project_connect(
                         str(body.get("path") or ""), items if isinstance(items, list) else [],
-                        change_checks=on, config_path=self.config.path or ui_config_path())
+                        change_checks=on, config_path=path)
                 self.reload_config()                 # ui.toml may list the project now
                 return result
             return self._setup_step(req, connect)
@@ -543,10 +544,7 @@ class Core:
                 return result
             return self._setup_step(req, git_init)
         if route == ("POST", "projects", "disconnect"):
-            def disconnect(body):
-                with CONFIG_LOCK:
-                    return self._disconnect(body)
-            return self._setup_step(req, disconnect)
+            return self._setup_step(req, self._disconnect)
         if route == ("POST", "settings", "quality-module"):
             def quality_module(body):
                 result = settings.set_quality_module(self.config.path or ui_config_path(), settings.toggle(body))
@@ -600,16 +598,21 @@ class Core:
         """Stop listing a connected folder (POST /api/projects/disconnect {project}). Its hooks, rules and records
         stay; connecting it again lists it again."""
         from .config import remove_project
-        self.reload_config()
-        folder = body.get("project")
-        try:
-            target = Path(str(folder)).expanduser().resolve() if isinstance(folder, str) and folder else None
-            listed = target is not None and target in {Path(p).expanduser().resolve() for p in self.config.projects}
-        except (OSError, RuntimeError, ValueError):
-            listed = False
-        if not listed or self.config.path is None:
-            raise UsageProblem(Text("ui.project.choose_connected", "Choose a connected project folder."))
-        removed = remove_project(self.config.path, target)
+        from .views.setup import check_no_pending_removal
+
+        path = self.config.path or ui_config_path()
+        with settings_lock(path):
+            self.reload_config()
+            folder = body.get("project")
+            try:
+                target = Path(folder).expanduser().resolve() if isinstance(folder, str) and folder else None
+                listed = target is not None and target in {p.resolve() for p in self.config.projects}
+            except (OSError, RuntimeError, ValueError):
+                listed = False
+            if not listed or self.config.path is None:
+                raise UsageProblem(Text("ui.project.choose_connected", "Choose a connected project folder."))
+            check_no_pending_removal(path, target)
+            removed = remove_project(path, target)
         self.reload_config()
         return {"ok": bool(removed), "root": str(target), "removed": removed}
 
