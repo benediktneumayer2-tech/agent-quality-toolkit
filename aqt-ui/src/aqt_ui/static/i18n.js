@@ -2034,7 +2034,7 @@ export const DE = {
   "Add a person": "Eine Person hinzufügen",
   "All records": "Alle Einträge",
   "Another person enrols in their own terminal, with their own passphrase.": "Eine weitere Person meldet sich in ihrem eigenen Terminal an, mit ihrer eigenen Passphrase.",
-  "Asks for your passphrase and a reason; both go on record. Connect the folder again at any time.": "Fragt nach deiner Passphrase und einer Begründung; beides wird aufgezeichnet. Du kannst den Ordner jederzeit wieder verbinden.",
+  "The passphrase unlocks your key. AQT records your reason and the affected files. Connect the folder again at any time.": "Die Passphrase entsperrt deinen Schlüssel. AQT protokolliert deine Begründung und die betroffenen Dateien. Du kannst den Ordner jederzeit wieder verbinden.",
   "Both are recorded under your ID. Switching it on switches a control off, so it asks for your passphrase.": "Beides wird unter deiner Kennung aufgezeichnet. Einschalten schaltet eine Kontrolle ab, daher fragt es nach deiner Passphrase.",
   "Change checks": "Änderungsprüfungen",
   "Change checks (plan approval, release signing)": "Änderungsprüfungen (Plangenehmigung, Freigabe-Unterschrift)",

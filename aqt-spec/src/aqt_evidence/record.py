@@ -10,10 +10,12 @@ from __future__ import annotations
 import os
 import re
 import time
+from copy import deepcopy
 from datetime import UTC, date, datetime
 from typing import Any
 
 from .canonical import CanonicalError, canonical_json, content_hash
+from .messages import Text
 
 SPEC_VERSION = "0.1"
 ACTOR_KINDS = frozenset({"human", "agent", "service"})
@@ -87,12 +89,25 @@ def hide_secrets(value: Any) -> Any:
     return value
 
 
+class SecretTextError(ValueError):
+    def __init__(self) -> None:
+        super().__init__(Text("evidence.record.secret_text", "Remove the secret-looking text before signing."))
+
+
+def reject_secret_text(value: Any) -> None:
+    """Refuse to bind content that the record masker would change."""
+    if hide_secrets(deepcopy(value)) != value:
+        raise SecretTextError()
+
+
 def new_record(type: str, actor: dict, action: str, *, subject: dict | None = None,
                reason: str | None = None, meaning: str | None = None, before: dict | None = None,
                after: dict | None = None, links: list[dict] | None = None, data: dict | None = None,
                tz: str | None = None, time: str | None = None) -> dict:
-    """Create a record. ``time`` defaults to now; an audit-trail writer may restamp it. Claude Code OAuth tokens in
-    any field are written as ``[hidden]`` (``hide_secrets``)."""
+    """Create a record from a copy. Mask tokens in unsigned records and refuse masking with a detached signature.
+
+    ``time`` defaults to now; an audit-trail writer may restamp it.
+    """
     record: dict[str, Any] = {
         "aqt": SPEC_VERSION, "id": new_id(), "type": type, "time": time or utc_now(),
         "actor": actor, "action": action,
@@ -101,11 +116,14 @@ def new_record(type: str, actor: dict, action: str, *, subject: dict | None = No
                        ("reason", reason), ("meaning", meaning), ("links", links), ("data", data)):
         if value is not None:
             record[key] = value
-    hide_secrets(record)
-    errors = validate_record(record)
+    masked = hide_secrets(deepcopy(record))
+    signature = data.get("signature") if isinstance(data, dict) else None
+    if isinstance(signature, dict) and "statement" in signature and masked != record:
+        raise SecretTextError()
+    errors = validate_record(masked)
     if errors:
         raise ValueError("; ".join(errors))
-    return record
+    return masked
 
 
 def unsigned(record: dict) -> dict:

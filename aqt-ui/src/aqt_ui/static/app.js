@@ -4327,7 +4327,7 @@ function removePart(project, can) {
   });
   return pageGroup(t("Remove AQT"), h("div", { class: "module" }, key,
     h("p", { class: "conseq", text: t("Takes AQT's hooks, rules and instructions out of the folder and stops listing it. The folder .aqt with the change history stays.") }),
-    h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("Asks for your passphrase and a reason; both go on record. Connect the folder again at any time.") })), out));
+    h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("The passphrase unlocks your key. AQT records your reason and the affected files. Connect the folder again at any time.") })), out));
 }
 // Disconnect a folder that is gone: AQT stops listing it; it can be connected again.
 function disconnectPart(project, can) {

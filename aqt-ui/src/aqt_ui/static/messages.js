@@ -19,6 +19,7 @@ export const MESSAGES = {
   "evidence.chain.unknown_key": {"en": "seq {seq}: signature by an unknown key", "de": "Seq {seq}: Unterschrift mit einem unbekannten Schlüssel"},
   "evidence.human.agent_context": {"en": "refused: this command looks like it runs inside an agent session ({markers}); run it yourself in a terminal", "de": "abgewiesen: dieser Befehl läuft offenbar in einer Agenten-Sitzung ({markers}); ihn selbst in einem Terminal ausführen"},
   "evidence.human.no_tty": {"en": "refused: a human decision needs an interactive terminal", "de": "abgewiesen: eine menschliche Entscheidung braucht ein interaktives Terminal"},
+  "evidence.record.secret_text": {"en": "Remove the secret-looking text before signing.", "de": "Entferne vor dem Unterschreiben den Text, der wie ein Zugangsschlüssel aussieht."},
   // aqt-change: gate reason details, trail trust
   "change.gate.allowed_by_user_config": {"en": "outside the plan's paths, allowed only by always_allowed_paths in the user configuration (not in {file}): {paths}", "de": "außerhalb der Pfade des Plans, nur durch always_allowed_paths in der Benutzerkonfiguration erlaubt (nicht in {file}): {paths}"},
   "change.gate.approval_invalid": {"en": "aqt-signoff rejected the approval signature", "de": "aqt-signoff hat die Unterschrift der Genehmigung zurückgewiesen"},

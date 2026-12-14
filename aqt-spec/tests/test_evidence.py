@@ -64,9 +64,20 @@ def test_new_record_hides_claude_code_tokens_in_every_field():
     assert "sk-ant-o" not in text and not validate_record(record)
     assert record["data"] == {"command": "echo [hidden]", "argv": ["--token", "[hidden]"], "out": ("([hidden])",),
                               "[hidden]": 1}
+    assert data == {"command": f"echo {access}", "argv": ["--token", refresh], "out": (f"({access})",), access: 1}
     assert record["reason"] == "saw [hidden]"
     plain = new_record("trail.event", owner(), "act", data={"key": "sk-ant-api03-other-and-sk-ant-oat1-short"})
     assert plain["data"]["key"] == "sk-ant-api03-other-and-sk-ant-oat1-short"
+
+
+def test_new_record_refuses_to_mask_a_detached_statement():
+    token = "sk-ant-oat01-" + "Ab3_x-" * 15
+    statement = {"reason": token}
+    data = {"signature": {"statement": statement, "alg": "ed25519"}}
+    with pytest.raises(ValueError, match="Remove the secret-looking text") as error:
+        new_record("signoff.signature", owner(), "sign", data=data)
+    assert token not in str(error.value)
+    assert statement["reason"] == token
 
 
 def test_signature_round_trip_and_tamper(signer, tmp_path):

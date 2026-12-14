@@ -37,7 +37,7 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from . import platform
 from .canonical import canonical_json
-from .record import unsigned
+from .record import reject_secret_text, unsigned
 
 STATEMENT_VERSION = "0.1"          # detached signed statements (spec section 6.3)
 KEY_LABEL = "AQT ENCRYPTED PRIVATE KEY"
@@ -253,6 +253,7 @@ def public_key_from_raw(raw: bytes) -> tuple[str, Ed25519PublicKey]:
 def sign_statement(statement: dict, signer: Signer) -> dict:
     """Detached signed statement ``{statement, alg, key, value}`` (spec §6.3), as stored in
     ``data.signature``. The value covers ``canonical_json(statement)``."""
+    reject_secret_text(statement)
     return {"statement": statement, "alg": "ed25519", "key": signer.key_id,
             "value": signer.sign(canonical_json(statement))}
 

@@ -27,8 +27,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from aqt_evidence import (Signer, Text, actor, bytes_hash, coded, content_hash, new_record, record_hash, subject,
-                          utc_now, verify_chain)
+from aqt_evidence import (Signer, Text, actor, bytes_hash, coded, content_hash, new_record, record_hash,
+                          reject_secret_text, subject, utc_now, verify_chain)
 
 from . import tsa
 from .config import DEFAULTS
@@ -709,8 +709,9 @@ def build_review(sheet: dict, records: list[dict], *, reviewer_id: str, signer: 
             "signer_registered": info is not None}
     if not require_independent_reviewer:
         data["independence_required"] = False
-    review_subject = subject("trail-review", fresh["id"], sha256=content_hash(review_body(data)))
     signer_info = {"id": reviewer_id, "name": name or reviewer_id, "role": role or "reviewer"}
+    reject_secret_text((data, signer_info, reason, tz))
+    review_subject = subject("trail-review", fresh["id"], sha256=content_hash(review_body(data)))
     statement = build_statement(record_type="trail.review", signer=signer_info, key=signer.key_id,
                                 meaning="reviewed", reason=reason, subject=review_subject, signed_at=utc_now(), tz=tz)
     data["signature"] = sign_statement(statement, signer)
