@@ -43,8 +43,10 @@ public static class AqtUpdateSmoke {
 }
 '@
 
-function Invoke-Installer([string] $File, [string] $Arguments, [scriptblock] $DuringRun) {
-    $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+function Invoke-Installer([string] $File, [string] $Arguments, [scriptblock] $DuringRun, [string] $ErrorLog) {
+    $launchOptions = @{}
+    if ($ErrorLog) { $launchOptions.RedirectStandardError = $ErrorLog }
+    $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru @launchOptions
     try {
         if ($DuringRun) { & $DuringRun $process }
         # Wait for the installer itself. /R can leave the relaunched desktop app running.
@@ -238,6 +240,35 @@ if ((Invoke-Installer $oldInstaller '/S') -ne 0) { throw 'v0.4.0 install failed'
 $root = Get-InstallRoot $baselineVersion
 if ($root -ne $freshRoot) { throw 'Fresh and upgrade installations used different directories' }
 $runtime = Join-Path $root 'runtime\aqt'
+
+if ($Trial -eq 'updater') {
+    # (i) An AQT install entry alone cannot identify a replacement folder at the runtime path.
+    $savedRuntime = "${runtime}.before-foreign-test"
+    Move-Item -LiteralPath $runtime -Destination $savedRuntime
+    $null = New-Item -ItemType Directory -Path $runtime
+    $foreignFile = Join-Path $runtime 'keep.txt'
+    Set-Content -LiteralPath $foreignFile -Value 'Unrelated files belong here.'
+    $foreignFiles = @(Get-InstalledFiles $runtime)
+    $errorLog = Join-Path $work 'foreign-runtime.stderr'
+    $code = Invoke-Installer $Installer '/S /UPDATE' -ErrorLog $errorLog
+    if (!(Test-Path -LiteralPath $foreignFile -PathType Leaf)) {
+        throw "The installer removed a file from the foreign runtime folder (exit $code)"
+    }
+    Assert-SameFiles $foreignFiles @(Get-InstalledFiles $runtime)
+    $expectedMessage = 'AQT could not verify the existing runtime folder. Installation stopped.'
+    $message = ([string](Get-Content -LiteralPath $errorLog -Raw)).Trim()
+    if ($code -ne 1 -or $message -cne $expectedMessage) {
+        throw "Expected the installer to stop with exit 1 and '$expectedMessage', got exit $code and '$message'"
+    }
+    $null = Get-InstallRoot $baselineVersion
+    if ((Test-Path -LiteralPath "${runtime}.installer-old") -or (Test-Path -LiteralPath "${runtime}.installer-old.owned")) {
+        throw 'The installer left a retired runtime or marker for the foreign folder'
+    }
+    Remove-Item -LiteralPath $runtime -Recurse -Force
+    Move-Item -LiteralPath $savedRuntime -Destination $runtime
+    Write-Host "PASS (i) Foreign runtime preserved. $message"
+}
+
 $cli = Join-Path $runtime 'aqt.exe'
 $writerExe = Join-Path $runtime 'aqtw.exe'
 $env:Path = "$runtime;$env:Path"
