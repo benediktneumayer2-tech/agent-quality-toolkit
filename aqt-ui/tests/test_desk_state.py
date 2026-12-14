@@ -78,6 +78,19 @@ def test_quiet_when_all_is_well_even_with_cases_for_later():
     assert d["rec"] == {"on": True, "word": "Rec", "title": "Recording runs"} and d["lit"] is False
 
 
+@pytest.mark.parametrize(("spool", "headline"), [
+    ({"spooled": None, "waiting": None, "unreadable": None, "refused": None, "error": "could not read spool"},
+     "Spool status unknown"),
+    ({"spooled": 0, "waiting": 0, "unreadable": 0, "refused": 1}, "Spool needs a look"),
+])
+def test_spool_attention_opens_recording_settings(spool, headline):
+    view = overview()
+    view["status"]["writer"]["spool"] = spool
+    status = desk(overview=view)
+    assert status["headline"] == headline
+    assert status["action"] == {"label": "See why", "path": "/settings#recording"}
+
+
 def test_paused_with_cases_keeps_one_count_and_the_headline_speaks_for_its_own_case():
     d = desk(overview=overview(running=False, needs=[entry("writer_down", "now"), entry("case_held", "now")]),
              problems=[{"id": "writer", "result": "fail", "can_apply": True}])

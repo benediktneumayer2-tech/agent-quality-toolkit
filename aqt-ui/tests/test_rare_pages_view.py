@@ -122,6 +122,27 @@ def render(app_module, path, lang="en", **extra):
 MODULE_ON = {"quality_module": True}
 
 
+@pytest.mark.parametrize(("lang", "counts", "review"), [
+    ("en", "Waiting 0 · Unreadable 2 · Refused 1", "Review saved lines"),
+    ("de", "Wartend 0 · Unlesbar 2 · Abgewiesen 1", "Gesicherte Zeilen prüfen"),
+])
+def test_settings_shows_archived_spool_without_a_send_action(app_module, lang, counts, review):
+    spool = {"spooled": 0, "waiting": 0, "unreadable": 2, "refused": 1, "refused_path": "/tmp/spool.refused.jsonl"}
+    overview = {**OVERVIEW, "status": {**STATUS, "writer": {**STATUS["writer"], "spool": spool}}}
+    page = render(app_module, "/settings", lang, overview=overview)
+    assert counts in page["words"] and review in page["words"]
+    assert "File them now" not in page["words"] and "Jetzt übernehmen" not in page["words"]
+
+
+def test_settings_shows_an_unknown_spool_count(app_module):
+    spool = {"spooled": None, "waiting": None, "unreadable": None, "refused": None, "error": "could not read spool"}
+    overview = {**OVERVIEW, "status": {**STATUS, "writer": {**STATUS["writer"], "spooled": None, "spool": spool}}}
+    page = render(app_module, "/settings", "de", overview=overview)
+    assert "Status des Zwischenspeichers unbekannt" in page["words"]
+    assert "Wartend Unbekannt · Unlesbar Unbekannt · Abgewiesen Unbekannt" in page["words"]
+    assert "Jetzt übernehmen" not in page["words"]
+
+
 def test_setup_resumed_at_the_summary_checks_observation(app_module):
     responses = {**RESPONSES, "/api/setup/state": {"step": "tray", "resume": True},
                  "/api/setup/box": {"available": False, "reason_code": "strace_missing", "fix": "admin_prompt"},

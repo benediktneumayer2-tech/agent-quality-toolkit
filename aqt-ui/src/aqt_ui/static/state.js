@@ -17,6 +17,8 @@ export const WORDS = {
   faultSub: "Records may have been changed or lost. Do not edit the log; find the cause first.",
   commandSub: "Your agents cannot report to AQT until this is fixed.",
   checkSub: "AQT works only in part until this is fixed.",
+  spoolUnknown: "Spool status unknown", spoolAttention: "Spool needs a look",
+  spoolSub: "Review the counts and saved lines in Recording.",
   continueSetup: "Continue setup", seeWhy: "See why", restart: "Restart recording", howToStart: "See how to start it", fix: "Fix",
   recOn: "Rec", recOff: "Rec off", recordingRuns: "Recording runs", recordingPaused: "Recording is paused",
   oneProject: "1 project connected", manyProjects: "{n} projects connected", noProject: "No project connected yet",
@@ -68,10 +70,11 @@ export function deskState({ overview, problems = [], decisions = true, projects 
   const status = overview.status || {};
   const count = (overview.needs || []).filter((x) => laneOf(x) === "now").length;
   const recording = recordingOf(status);
+  const spool = status.writer?.spool;
   const setupOpen = !!(overview.setup && overview.setup.needed);
   const inDoubt = IN_DOUBT.includes(status.state);
   const writerCheck = problems.find((x) => x.id === "writer");
-  const startRecording = recording === "paused"
+  const startRecording = status.writer?.problem ? { label: W.seeWhy, path: "/settings#recording" } : recording === "paused"
     ? { label: decisions && writerCheck && writerCheck.can_apply ? W.restart : W.howToStart, path: "/case/trail:writer_down",
       apply: decisions && writerCheck && writerCheck.can_apply ? "writer" : null }
     : { label: W.howToStart, path: "/case/trail:trail_missing" };
@@ -100,6 +103,9 @@ export function deskState({ overview, problems = [], decisions = true, projects 
       install: command && app && !!(problem.data && problem.data.in_app === "aqt_command") };
   } else if (count) {
     [kind, label, headline, sub, action] = ["now", count === 1 ? W.oneNow : W.manyNow, null, null, null];
+  } else if (spool?.error || spool?.unreadable || spool?.refused) {
+    [kind, label, headline, sub, action] = ["health", W.needsFix, spool.error ? W.spoolUnknown : W.spoolAttention,
+      W.spoolSub, { label: W.seeWhy, path: "/settings#recording" }];
   } else {
     [kind, label, headline, sub, action] = ["quiet", W.quiet, W.nothing, W.quietSub, null];
   }

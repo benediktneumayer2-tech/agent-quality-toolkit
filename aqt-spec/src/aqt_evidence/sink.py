@@ -52,7 +52,18 @@ class SinkError(RuntimeError):
 
 
 class SinkUnavailable(SinkError):
-    """The aqt-trail socket could not be reached (nothing was stored by the service)."""
+    """The writer could not be reached or could not confirm a write. Retrying by record ID is safe."""
+
+
+class SpoolWriteError(SinkError):
+    def __init__(self, path, error: OSError):
+        super().__init__(f"could not write record to spool {path}: {error}")
+
+
+class WriterIdentityError(SinkError):
+    def __init__(self, message: str, *, local_id: str | None = None, writer_id: str | None = None):
+        super().__init__(message)
+        self.identities = {"local": local_id, "writer": writer_id} if local_id and writer_id else None
 
 
 class RecordLineError(SinkError):
@@ -64,6 +75,7 @@ class RecordLineError(SinkError):
 
 
 ERROR_CODES = ("invalid_record", "unauthorized", "duplicate_id", "unavailable", "internal")
+RETRYABLE_WRITE_CODES = ("internal", "unavailable")
 PROBE_TIMEOUT = 0.5  # seconds for the discovery ping; a local writer answers in about a millisecond
 _warned: set[str] = set()
 
@@ -165,11 +177,17 @@ class SpoolBatch:
             self.handle.flush()
             os.fsync(self.handle.fileno())
 
-    def send(self, request, *, source: str) -> dict:
+    def send(self, request, *, source: str, meta_path: Path | None = None) -> dict:
         if not self.lines:
             return {"appended": 0, "already_stored": 0, **self.counts()}
         try:
-            reply = request({"op": "drain", "records": self.records, "source": source})
+            payload = {"op": "drain", "records": self.records, "source": source}
+            if meta_path is not None:
+                identity = local_trail_id(meta_path)
+                if identity is not None:
+                    check_writer_identity(identity, request({"op": "head"}))
+                    payload["log_id"] = identity
+            reply = request(payload)
         except SinkError as error:
             return {"appended": 0, "already_stored": 0, **self.counts(), "error": str(error)}
         return self.acknowledge(reply)
@@ -336,11 +354,18 @@ class SocketSink:
         return writer_request(self.path, payload, timeout=self.timeout)
 
     def append(self, record: dict) -> dict:
-        """Send ``record``; on an unreachable socket spool it (unless ``spool=False``).
+        """Send ``record``; on a temporary writer failure spool it (unless ``spool=False``).
         Returns the stored record, or the record itself when spooled."""
         self.last_spooled = False
         try:
             response = self.request({"op": "append", "record": record})
+            if response.get("ok"):
+                return response["record"]
+            code = response.get("code", "error")
+            message = f"{code}: {response.get('message', 'append refused')}"
+            if code in RETRYABLE_WRITE_CODES:
+                raise SinkUnavailable(message)
+            raise SinkError(message)
         except SinkUnavailable:
             if not self.spool:
                 raise
@@ -348,13 +373,13 @@ class SocketSink:
             errors = validate_record(record)
             if errors:
                 raise SinkError("; ".join(errors))
-            append_spool_bytes(spool, canonical_json(record) + b"\n")
+            try:
+                append_spool_bytes(spool, canonical_json(record) + b"\n")
+            except OSError as error:
+                raise SpoolWriteError(spool, error) from error
             self.last_spooled = True
-            _warn_once(_spool_warning(self.path, spool))
+            _warn_once(f"could not write to the aqt-trail writer at {self.path}; records are spooled to {spool}")
             return record
-        if not response.get("ok"):
-            raise SinkError(f"{response.get('code', 'error')}: {response.get('message', 'append refused')}")
-        return response["record"]
 
 
 def _trail_location(environ) -> tuple[Path, Path]:
@@ -371,6 +396,37 @@ def _trail_location(environ) -> tuple[Path, Path]:
     if writer.get("socket"):
         return state, Path(writer["socket"])
     return state, platform.trail_socket(state)
+
+
+def trail_metadata_path() -> Path:
+    return _trail_location(os.environ)[0] / "trail.json"
+
+
+def local_trail_id(meta_path: Path) -> str | None:
+    """Read the public identity without using the service key or taking the writer lock."""
+    try:
+        meta = json.loads(meta_path.read_bytes())
+    except FileNotFoundError:
+        if not os.path.lexists(meta_path):
+            return None
+        raise WriterIdentityError(f"cannot read local trail identity {meta_path}") from None
+    except (OSError, ValueError, RecursionError):
+        raise WriterIdentityError(f"cannot read local trail identity {meta_path}") from None
+    local_id = meta.get("log_id") if isinstance(meta, dict) else None
+    if not isinstance(local_id, str) or not local_id.strip():
+        raise WriterIdentityError(f"missing or invalid log_id in {meta_path}")
+    return local_id
+
+
+def check_writer_identity(local_id: str | None, head: dict) -> None:
+    if local_id is None:
+        return
+    writer_id = head.get("log_id") if isinstance(head, dict) and head.get("ok") else None
+    if not isinstance(writer_id, str) or not writer_id.strip():
+        raise WriterIdentityError(f"the writer did not identify itself for local trail {local_id}")
+    if local_id != writer_id:
+        raise WriterIdentityError(f"The writer serves trail {writer_id}. This trail is {local_id}.",
+                                  local_id=local_id, writer_id=writer_id)
 
 
 def _ping(path) -> dict | None:

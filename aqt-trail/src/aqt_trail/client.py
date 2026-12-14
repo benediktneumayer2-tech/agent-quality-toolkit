@@ -12,8 +12,8 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
-from aqt_evidence import SinkError, writer_request
-from aqt_evidence.sink import append_spool_bytes, spool_batch
+from aqt_evidence import SinkError, validate_record, writer_request
+from aqt_evidence.sink import RETRYABLE_WRITE_CODES, SpoolWriteError, append_spool_bytes, spool_batch
 
 from .config import spool_path
 
@@ -65,11 +65,19 @@ class TrailClient:
         except SinkError:
             if not self.use_spool:
                 raise
-            # The outcome may be unknown (timeout after sending); appends are idempotent
-            # by id, so a later drain returns the stored record instead of a duplicate.
-            spool_append(record, self.spool)
-            self.last_spooled = True
-            return record
-        if not response.get("ok"):
-            raise TrailRefused(response.get("code", "internal"), response.get("message", "append refused"))
-        return response["record"]
+        else:
+            if response.get("ok"):
+                return response["record"]
+            if not self.use_spool or response.get("code") not in RETRYABLE_WRITE_CODES:
+                raise TrailRefused(response.get("code", "internal"), response.get("message", "append refused"))
+        # A writer failure may leave the outcome unknown. A later drain checks the same record ID.
+        errors = validate_record(record)
+        if errors:
+            raise SinkError("; ".join(errors))
+        path = self.spool or spool_path()
+        try:
+            spool_append(record, path)
+        except OSError as error:
+            raise SpoolWriteError(path, error) from error
+        self.last_spooled = True
+        return record

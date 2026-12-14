@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Callable
 
 from aqt_evidence import Text, platform
+from aqt_evidence.sink import WriterIdentityError, check_writer_identity, local_trail_id
 
 from . import tools
 
@@ -182,14 +183,17 @@ def _trail():
 
 
 def _writer_head(config, timeout: float = 1.5) -> dict | None:
-    """The writer's ``head`` answer, or None when no writer answers on the socket."""
+    """The matching writer's head, or None when no writer answers on the socket."""
     from aqt_evidence import SinkError
     from aqt_trail.client import request
     try:
         response = request(config.socket_path, {"op": "head"}, timeout=timeout)
     except (SinkError, OSError, ValueError):
         return None
-    return response if response.get("ok") else None
+    if isinstance(response, dict) and response.get("ok"):
+        check_writer_identity(local_trail_id(config.meta_path), response)
+        return response
+    return None
 
 
 def _wait_for_writer(ctx: Context, config) -> bool:
@@ -738,7 +742,10 @@ def check_trail_init(ctx: Context) -> Result:
     from aqt_trail.writer import WriterBusy
 
     config = _trail()
-    external = _writer_head(config)
+    try:
+        external = _writer_head(config)
+    except WriterIdentityError as error:
+        return Result(FAIL, str(error), data=error.identities, can_apply=False)
     if external:
         if not config.meta_path.exists():
             return Result(OK, f"writer serves trail {external.get('log_id')} on {config.socket_path}")
@@ -836,10 +843,12 @@ def step_agent(ctx: Context) -> None:
 
 
 def step_service(ctx: Context) -> None:
+    config = _trail()
+    _writer_head(config)
     if platform.IS_WINDOWS:
         _step_task(ctx)
         return
-    if not _trail().meta_path.exists():
+    if not config.meta_path.exists():
         raise StepSkipped("create the trail first (aqt-trail init)")
     if platform.IS_MACOS:
         return step_agent(ctx)
@@ -856,7 +865,10 @@ def step_service(ctx: Context) -> None:
 
 def check_writer(ctx: Context) -> Result:
     config = _trail()
-    head = _writer_head(config)
+    try:
+        head = _writer_head(config)
+    except WriterIdentityError as error:
+        return Result(FAIL, str(error), data=error.identities, can_apply=False)
     if head:
         return Result(OK, Text("cli.check.writer.ok", "running on {socket}, head seq {seq}", socket=str(config.socket_path),
                                seq=head.get("seq")),
@@ -871,6 +883,8 @@ def check_writer(ctx: Context) -> Result:
 
 
 def step_writer(ctx: Context) -> None:
+    config = _trail()
+    _writer_head(config)
     if platform.IS_WINDOWS:
         _run_task(ctx)
         return
@@ -881,13 +895,13 @@ def step_writer(ctx: Context) -> None:
             code, output = ctx.launchd("kickstart", launchd_target())
         if code != 0:
             raise StepFailed(f"launchctl could not start {LABEL}: {output}")
-        if not _wait_for_writer(ctx, _trail()):
+        if not _wait_for_writer(ctx, config):
             raise StepFailed(f"the LaunchAgent started, but the writer does not answer yet; see {writer_log()}")
         return
     code, output = ctx.systemd("start", "aqt-trail")
     if code != 0:
         raise StepFailed(f"systemctl --user start aqt-trail: {output}")
-    if not _wait_for_writer(ctx, _trail()):
+    if not _wait_for_writer(ctx, config):
         raise StepFailed("the service started, but the writer does not answer yet; see: "
                          "journalctl --user -u aqt-trail")
 
@@ -901,6 +915,11 @@ def check_spool(ctx: Context) -> Result:
     if data.get("error"):
         return Result(WARN, data["error"], data=data, can_apply=False)
     count = data["spooled"]
+    if count:
+        try:
+            _writer_head(_trail())
+        except WriterIdentityError as error:
+            return Result(WARN, str(error), data=data, can_apply=False)
     if data["unreadable"] or data["refused"]:
         detail = f"spool has {data['waiting']} waiting, {data['unreadable']} unreadable and {data['refused']} refused"
         if data.get("refused_path"):

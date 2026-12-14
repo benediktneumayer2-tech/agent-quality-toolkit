@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 from aqt_evidence import bytes_hash, canonical_json, platform
-from aqt_evidence.sink import spool_batch
+from aqt_evidence.sink import WriterIdentityError, check_writer_identity, local_trail_id, spool_batch, trail_metadata_path
 
 from . import __version__
 from .anchors import checkpoint, record_external_head
@@ -41,9 +41,12 @@ def drain_local_spool(writer: TrailWriter, path: str | os.PathLike | None = None
         with spool_batch(path) as batch:
             if not batch.lines:
                 return None
+            if path == spool_path():
+                # The selected trail may have changed since this service started.
+                check_writer_identity(local_trail_id(trail_metadata_path()), {"ok": True, "log_id": writer.log_id})
             result = writer.drain(batch.records, source=str(path), drainer=drainer)
             return result if batch.acknowledge(result.reply()).get("ok") else None
-    except OSError:
+    except (OSError, WriterIdentityError):
         return None
 
 
@@ -116,6 +119,12 @@ class _Handler(socketserver.BaseRequestHandler):
                 return {"ok": False, "code": refused.code, "message": refused.message}
             return {"ok": True, "checkpoint": point, "anchor": anchor}
         if op == "drain":
+            expected = payload.get("log_id")
+            if expected is not None and not isinstance(expected, str):
+                return {"ok": False, "code": "invalid_record", "message": "drain log_id must be a string"}
+            if expected is not None and expected != writer.log_id:
+                return {"ok": False, "code": "unauthorized",
+                        "message": f"The writer serves trail {writer.log_id}. This trail is {expected}."}
             records = payload.get("records")
             if not isinstance(records, list):
                 return {"ok": False, "code": "invalid_record", "message": "drain needs a list of records"}
