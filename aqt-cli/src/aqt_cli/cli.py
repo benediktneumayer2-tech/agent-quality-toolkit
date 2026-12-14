@@ -35,6 +35,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 from . import __version__, project
 from .checks import CHECKS, FAIL, Context, StepSkipped, needs_step, run_check, run_checks, verdict
@@ -133,7 +134,8 @@ def _project_context(args, **kw) -> project.ProjectContext:
 
 
 def cmd_project(args) -> int:
-    from aqt_ui.config import CONFIG_LOCK, load_config
+    from aqt_ui.config import check_project_folder, load_config, settings_lock
+    from aqt_ui.views import ViewProblem
 
     if args.project_command in ("change-checks", "remove"):
         from aqt_ui.views import setup
@@ -147,18 +149,24 @@ def cmd_project(args) -> int:
 
         return _settings_command(mutate)
     try:
+        if args.project_command == "init":
+            check_project_folder(Path(args.dir or ".").expanduser().absolute())
         ctx = _project_context(args)
         path = project.ui_config_path()
         if args.project_command == "init":
-            with CONFIG_LOCK:
-                config = load_config(path) if path.exists() else None
-                listed = config is not None and any(p.resolve() == ctx.root for p in config.projects)
+            from aqt_ui.views.setup import check_no_pending_removal
+
+            check_project_folder(ctx.root)
+            with settings_lock(path):
+                check_no_pending_removal(path, ctx.root)
+                config = load_config(path, allow_missing=True)
+                listed = any(p.resolve() == ctx.root for p in config.projects)
                 ctx.change_checks = config.change_checks_on(ctx.root) if listed else args.change_checks
                 ctx.yes, ctx.local = args.yes, args.local
                 return project_init(ctx)
         if path.exists():
             ctx.change_checks = load_config(path).change_checks_on(ctx.root)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RuntimeError, ViewProblem) as error:
         print(f"aqt project: {error}", file=sys.stderr)
         return 2
     results = run_checks(ctx, project.PROJECT_CHECKS)

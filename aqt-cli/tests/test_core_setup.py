@@ -51,6 +51,51 @@ def enrol_body(**kw):
             "passphrase": PASSPHRASE, **kw}
 
 
+def test_project_init_refuses_the_same_protected_folder_as_connect(capsys):
+    from aqt_cli.cli import main
+
+    home = Path.home()
+    status, answer = post(core_for(), "/api/projects/connect", {"path": str(home), "items": ["claude.hooks"]})
+    assert status == 400 and not answer["ok"]
+    assert main(["project", "init", str(home), "--yes"]) == 2
+    assert answer["message"] in capsys.readouterr().err
+    assert not (home / ".claude").exists()
+    assert not project.ui_config_path().exists()
+
+
+@pytest.mark.parametrize("item,relative", [("claude.hooks", ".claude/settings.json"),
+                                           ("codex.hooks", ".codex/hooks.json"),
+                                           ("pi.extension", ".pi")])
+def test_project_connect_and_init_refuse_external_links(tmp_path, monkeypatch, capsys, item, relative):
+    from aqt_cli.cli import main
+
+    root = (tmp_path / "project").resolve()
+    link = root / relative
+    link.parent.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    if item == "pi.extension":
+        outside.mkdir()
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", ".pi/agent")
+        monkeypatch.setattr("aqt_trail.hooks.pi_executable", lambda: "pi")
+    else:
+        outside.write_text("{}\n", encoding="utf-8")
+    try:
+        link.symlink_to(outside, target_is_directory=outside.is_dir())
+    except OSError:
+        pytest.skip("creating a symlink is unavailable")
+
+    status, answer = post(core_for(), "/api/projects/connect", {"path": str(root), "items": [item]})
+    assert status == 200 and not answer["ok"], answer
+    refusal = answer["errors"][item]
+    assert "links outside the project folder" in refusal
+    assert main(["project", "init", str(root), "--yes"]) == 1
+    assert refusal in capsys.readouterr().out
+    if outside.is_dir():
+        assert not list(outside.iterdir())
+    else:
+        assert outside.read_text(encoding="utf-8") == "{}\n"
+
+
 def set_up_machine(core, systemd, start_writer):
     systemd.available = True
     systemd.on_start = start_writer

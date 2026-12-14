@@ -4189,6 +4189,7 @@ async function renderProjects(main) {
     connectFlow(flow, { onDone: () => route(), onLater: () => { clear(flow); start.hidden = false; start.focus(); } });
   }) : null;
   put(col, start || readOnlyLine(t("Read-only: connecting a project is not possible here.")), flow);
+  for (const pending of data.pending_removals || []) put(col, removePart(pending, can));
   if (!data.projects.length) {
     put(col, h("p", { class: "act-empty", text: t("No project connected yet. AQT shows what it will add, file by file, before anything is written.") }));
   } else {
@@ -4221,6 +4222,8 @@ async function renderProject(main) {
   put(clear(main), col);
   put(col, h("p", { class: "kind" }, stateMark(PROJECT_MARK[state.tone]), h("span", { text: `${t("Project")} · ${state.words}` })),
     h("h1", { class: "sentence", id: "case-sentence", tabindex: "-1", text: name }));
+  const pending = (data.pending_removals || []).find((entry) => entry.root === project.root);
+  if (pending) { put(col, removePart(pending, can)); return; }
   if (project.missing) {
     put(col, h("p", { class: "prose", text: project.error || t("The folder does not exist any more. Disconnect it, or move it back.") }), disconnectPart(project, can));
     return;
@@ -4277,6 +4280,7 @@ async function renderProject(main) {
 function removedFiles() {
   return [h("ul", { class: "evidence-list" }, [
     t("In .claude/settings.json and settings.local.json: the hooks whose command runs aqt, and the deny rules AQT added."),
+    t("AQT's hooks in .codex/hooks.json and this folder's registration in pi."),
     t("In CLAUDE.md and AGENTS.md: the part between <!-- aqt:begin --> and <!-- aqt:end -->."),
     t("The Git commit-msg hook AQT installed, if there is one.")].map((line) => h("li", { text: line }))),
   detailText(t("The folder .aqt stays, with the change history and the project's settings, and so does everything else."))];
@@ -4303,30 +4307,37 @@ function changeChecksRow(project, can) {
 }
 // Remove AQT from this folder: its hooks, rules, instructions and Git hook leave the folder and AQT stops listing it;
 // .aqt stays. It replaces 0.3's Disconnect, which only stopped listing a folder (kept for a folder that is gone).
+const REMOVAL_STEP = { cleanup: "Clean up AQT's project files and hooks", unregister: "Take the folder off the project list",
+  record: "Write the removal record" };
 function removePart(project, can) {
   const name = baseName(project.root);
+  const pending = project.steps;
+  const title = pending ? t("Removal pending for {project}", { project: name }) : t("Remove AQT");
+  const steps = pending ? h("ul", { class: "evidence-list" }, pending.map((step) => h("li", { text: t(REMOVAL_STEP[step]) }))) : null;
   const out = h("div", { "aria-live": "polite" });
-  if (!can) return pageGroup(t("Remove AQT"), readOnlyLine(t("Read-only: open AQT yourself to remove AQT from a folder.")));
-  const key = wideKey(t("Remove AQT from this folder…"), "link-off", async () => {
+  if (!can) return pageGroup(title, steps, readOnlyLine(t("Read-only: open AQT yourself to remove AQT from a folder.")));
+  const key = wideKey(t(pending ? "Finish removing AQT…" : "Remove AQT from this folder…"), "link-off", async () => {
     const done = await controlPad({ label: t("Remove AQT from {project}", { project: name }), button: t("Remove AQT"),
-      signs: t("AQT leaves {project}: its agent there is no longer recorded, held or asked for approvals, and the folder is no longer listed here.", { project: name }),
+      signs: t("Remove AQT's project hooks, rules and instructions from {project}, then take the folder off the list.", { project: name }),
       extra: h("div", { class: "removed" },
-        h("p", { class: "legend", text: t("Removed") }),
+        h("p", { class: "legend", text: t("To remove") }),
         h("ul", { class: "evidence-list" }, [t("AQT's hooks and rules in the agent's settings"), t("The AQT part of the agent instructions"),
           t("AQT's Git hook, if there is one")].map((line) => h("li", { text: line }))),
         h("p", { class: "legend", text: t("Stays") }),
         h("ul", { class: "evidence-list" }, h("li", { text: t("The folder .aqt with the change history, and everything else") }))) },
     { label: name }, (body) => post("/api/projects/remove", { project: project.root, reason: body.reason, passphrase: body.passphrase }), removedFiles());
     if (!done) { key.focus(); return; }
-    // the core unlists the folder with it; an older answer that does not say so is followed by a plain Disconnect
-    if (done.unlisted !== true) await post("/api/projects/disconnect", { project: project.root }).catch(() => null);
+    if (done.unlisted !== true || !done.record_id) {
+      put(clear(out), h("p", { class: "result refused", text: t("AQT could not confirm the removal.") }));
+      return;
+    }
     S.projects = (S.projects || []).filter((p) => (typeof p === "string" ? p : p.root) !== project.root);
     toast(t("AQT was removed from {project}.", { project: name }));
     await refresh().catch(() => null);
     go("/projects");
   });
-  return pageGroup(t("Remove AQT"), h("div", { class: "module" }, key,
-    h("p", { class: "conseq", text: t("Takes AQT's hooks, rules and instructions out of the folder and stops listing it. The folder .aqt with the change history stays.") }),
+  return pageGroup(title, h("div", { class: "module" }, steps, key,
+    pending ? null : h("p", { class: "conseq", text: t("Takes AQT's hooks, rules and instructions out of the folder and stops listing it. The folder .aqt with the change history stays.") }),
     h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("The passphrase unlocks your key. AQT records your reason and the affected files. Connect the folder again at any time.") })), out));
 }
 // Disconnect a folder that is gone: AQT stops listing it; it can be connected again.
@@ -4348,7 +4359,7 @@ function disconnectPart(project, can) {
         put(clear(out), h("p", { class: "result refused", text: `${t("Not done:")} ${refusalWords(data && data.reason_code, data && data.reason_text) || msgOf(data, "message") || `HTTP ${status}`}` }));
       }), h("button", { class: "tbtn", type: "button", text: t("Cancel"), onclick: () => draw(false) }))]
       : [wideKey(t("Disconnect this folder…"), "link-off", () => draw(true))],
-    h("p", { class: "conseq", text: t("AQT stops listing the folder. Nothing is recorded about it.") }),
+    h("p", { class: "conseq", text: t("AQT stops listing the folder. Existing Claude or Codex hooks can still report when the folder returns.") }),
     h("p", { class: "rev" }, icon("arrow-back-up", "s"), h("span", { text: t("Connect it again at any time, once the folder is back.") })), out);
   };
   if (!can) return pageGroup(t("Disconnect"), readOnlyLine(t("Read-only: open AQT yourself to disconnect a folder.")));
