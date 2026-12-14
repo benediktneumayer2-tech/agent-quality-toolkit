@@ -12,6 +12,7 @@ from aqt_cli import project
 from aqt_cli.cli import main
 from aqt_evidence import AgentContext, generate_key
 from aqt_signoff import Signoff, StaticPassphrase, cli as signoff_cli, load_settings
+from aqt_ui.config import load_config
 from aqt_ui.guard import Mode
 
 from conftest import PASSPHRASE
@@ -224,7 +225,7 @@ def test_removal_stays_pending_until_its_record_is_confirmed(desk, repo, monkeyp
         assert not post(core, route, body)[1]["ok"]
 
     assert not hooks(repo)
-    assert str(repo) not in project.ui_config_path().read_text(encoding="utf-8")
+    assert repo not in load_config(project.ui_config_path()).projects
     reopened = core_for()
     assert get(reopened, "/api/projects")[1]["pending_removals"] == [{"root": str(repo), "steps": ["record"]}]
     (repo / "CLAUDE.md").write_text("# Notes after cleanup\n", encoding="utf-8")
@@ -254,7 +255,7 @@ def test_repeat_removal_rechecks_files_after_cleanup_stops(desk, repo, monkeypat
         injection.setattr(project.os, "replace", refuse_instructions)
         assert not post(core, route, body)[1]["ok"]
     assert not hooks(repo) and len(records(evidence)) == start
-    assert str(repo) in project.ui_config_path().read_text(encoding="utf-8")
+    assert repo in load_config(project.ui_config_path()).projects
     reopened = core_for()
     assert get(reopened, "/api/projects")[1]["pending_removals"] == [
         {"root": str(repo), "steps": ["cleanup", "unregister", "record"]}]
