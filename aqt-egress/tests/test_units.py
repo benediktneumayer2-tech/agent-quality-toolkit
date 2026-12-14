@@ -312,6 +312,30 @@ def test_x2_04_records_wait_in_the_private_spool_while_the_writer_is_down(env, t
     assert os.name == "nt" or oct(spool_path().stat().st_mode)[-3:] == "600"            # Windows: no POSIX modes
 
 
+def test_private_spool_preserves_a_writer_refusal(env, monkeypatch, tmp_path):
+    import base64
+    import json
+
+    from aqt_evidence import SocketSink
+    from aqt_egress.records import EgressSink, drain_spool, spool_path
+
+    path = spool_path()
+    path.parent.mkdir(parents=True)
+    original = b'{"id":"rec_old","chain":{}}\r\n'
+    path.write_bytes(original)
+    sink = EgressSink(SocketSink(tmp_path / "unused.sock"))
+    monkeypatch.setattr(sink.socket, "request", lambda payload: {
+        "ok": True, "appended": 0, "already_stored": 0, "refused": 1,
+        "refusal_details": [{"index": 0, "code": "invalid_record", "message": "writer-owned field"}],
+    })
+
+    result = drain_spool(sink)
+    assert result["drained"] == 0 and result["refused"] == 1 and result["waiting"] == 0
+    saved = json.loads(path.with_suffix(".refused.jsonl").read_bytes())
+    assert saved["line"] == 1 and base64.b64decode(saved["raw_base64"]) == original
+    assert saved["reason"] == "writer-owned field" and not path.read_bytes()
+
+
 def test_x2_05_lost_records_are_counted(tmp_path):
     from aqt_egress.records import RecordWriter
 

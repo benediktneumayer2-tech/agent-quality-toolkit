@@ -16,6 +16,7 @@ import os
 import re
 import threading
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -122,6 +123,12 @@ class DrainResult:
     already_stored: list[str] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
     gap: dict | None = None
+    refusal_details: list[dict] = field(default_factory=list)
+
+    def reply(self) -> dict:
+        return {"ok": True, "appended": len(self.appended), "already_stored": len(self.already_stored),
+                "refused": len(self.refused), "gap": self.gap["id"] if self.gap else None,
+                "refusal_details": self.refusal_details}
 
 
 def _parse_time(value: str) -> datetime | None:
@@ -129,6 +136,23 @@ def _parse_time(value: str) -> datetime | None:
         return datetime.strptime(value, TIME_FORMAT)
     except (TypeError, ValueError):
         return None
+
+
+@contextmanager
+def writer_lock(state: Path):
+    path = state / "trail.lock"
+    # Separate-user clients may read the directory, but only the writer can take this lock.
+    fd = platform.open_fd(path, os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "r+b") as handle:
+        platform.fchmod(fd, 0o600)
+        try:
+            platform.lock(handle, blocking=False)
+        except BlockingIOError as error:
+            raise WriterBusy(f"another aqt-trail writer holds {path}") from error
+        try:
+            yield
+        finally:
+            platform.unlock(handle)
 
 
 class TrailWriter:
@@ -140,7 +164,7 @@ class TrailWriter:
         self.clock, self.monotonic, self.clock_jump_ms = clock, monotonic, clock_jump_ms
         self.file_mode = file_mode  # 0640 in separate-user mode so the owner's group can read and verify
         self.lock = threading.RLock()
-        self._lock_file = None
+        self._resources = ExitStack()
         self._fd: int | None = None
         self.seq = -1
         self.head = GENESIS
@@ -151,35 +175,33 @@ class TrailWriter:
         self.failed: str | None = None   # set when a failed write could not be undone; restart to repair
 
     # -- lifecycle ---------------------------------------------------------
-    def open(self) -> "TrailWriter":
-        self.state.mkdir(parents=True, exist_ok=True)
-        # 0600: in separate-user mode the clients group may read the state directory, and flock()
-        # also works on a read-only descriptor, so a readable lock file would let a client block the writer.
-        lock_fd = platform.open_fd(self.state / "trail.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        platform.fchmod(lock_fd, 0o600)
-        self._lock_file = os.fdopen(lock_fd, "r+")
-        try:
-            platform.lock(self._lock_file, blocking=False)
-        except BlockingIOError as error:
-            self._lock_file.close()
-            self._lock_file = None
-            raise WriterBusy(f"another aqt-trail writer holds {self.state / 'trail.lock'}") from error
-        repaired = self._load()
-        self._fd = platform.open_fd(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, self.file_mode)
-        platform.fchmod(self._fd, self.file_mode)
-        if repaired:
-            self.write_internal("trail.event", "log.repaired", data=repaired,
-                                reason="an incomplete last line (never acknowledged) was removed")
+    def open(self, *, locked: ExitStack | None = None) -> "TrailWriter":
+        if self._fd is not None:
+            return self
+        with ExitStack() as resources:
+            if locked is None:
+                self.state.mkdir(parents=True, exist_ok=True)
+                resources.enter_context(writer_lock(self.state))
+            else:
+                resources.enter_context(locked.pop_all())
+            repaired = self._load()
+            fd = platform.open_fd(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, self.file_mode)
+            resources.callback(os.close, fd)
+            platform.fchmod(fd, self.file_mode)
+            self._fd = fd
+            try:
+                if repaired:
+                    self.write_internal("trail.event", "log.repaired", data=repaired,
+                                        reason="an incomplete last line (never acknowledged) was removed")
+            except BaseException:
+                self._fd = None
+                raise
+            self._resources = resources.pop_all()
         return self
 
     def close(self) -> None:
-        if self._fd is not None:
-            os.close(self._fd)
-            self._fd = None
-        if self._lock_file is not None:
-            platform.unlock(self._lock_file)
-            self._lock_file.close()
-            self._lock_file = None
+        self._fd = None
+        self._resources.close()
 
     def __enter__(self):
         return self.open()
@@ -360,7 +382,7 @@ class TrailWriter:
             spooled["drained_by"] = {key: value for key, value in drainer.items() if key != "client_time"}
         with self.lock:
             fresh, batch = [], {}
-            for record in records:
+            for index, record in enumerate(records):
                 problem = self._check(record)
                 if problem is None:
                     known = self.index[record["id"]][2] if record["id"] in self.index else batch.get(record["id"])
@@ -371,8 +393,8 @@ class TrailWriter:
                         problem = ("duplicate_id", f"a different record with id {record['id']} is already stored")
                     else:
                         batch[record["id"]] = record_content_hash(record)
-                fresh.append((record, problem))
-            new = [record for record, problem in fresh if problem is None]
+                fresh.append((index, record, problem))
+            new = [record for _, record, problem in fresh if problem is None]
             if new:
                 times = sorted(record["time"] for record in new)
                 result.gap = self.write_internal(
@@ -380,10 +402,12 @@ class TrailWriter:
                     data={"reason": "writer-unavailable", "count": len(new), "first_time": times[0],
                           "last_time": times[-1], "spool_ids": [record["id"] for record in new], "source": source},
                     observed=drainer)
-            for record, problem in fresh:
+            for index, record, problem in fresh:
                 if problem:
                     refusal = self.refuse(problem[0], problem[1], record, spooled, "drain")
                     result.refused.append(refusal.refusal["id"])
+                    result.refusal_details.append({"index": index, "code": refusal.code,
+                                                   "message": refusal.message[:500]})
                     continue
                 stored = self._write(record, spooled, self._now(), client_time=record["time"])
                 result.appended.append(stored["id"])

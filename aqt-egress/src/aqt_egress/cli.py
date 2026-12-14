@@ -84,20 +84,25 @@ def cmd_prune(args) -> int:
 def cmd_drain(args) -> int:
     from .records import drain_spool
     result = drain_spool()
+    print(f"drained {result['drained']} record(s) into the trail, waiting {result['waiting']}, "
+          f"unreadable {result['unreadable']}, refused {result['refused']}")
+    if result.get("refused_path"):
+        print(f"Original lines saved in {result['refused_path']}")
     if result.get("error"):
-        print(f"aqt-egress: {result.get('waiting', 0)} record(s) still waiting: {result['error']}", file=sys.stderr)
+        print(f"aqt-egress: {result['error']}", file=sys.stderr)
         return 1
-    print(f"drained {result['drained']} record(s) into the trail")
     return 0
 
 
 def status() -> dict:
     """What ``aqt status`` shows: version, CA, box support, last session."""
+    from aqt_evidence.sink import spool_status
     from .box import available
+    from .records import spool_path
     state = egress_state()
     ok, why = available()
     value = {"version": __version__, "ca": (state / "ca" / "mitmproxy-ca-cert.pem").exists(),
-             "box": ok, "box_detail": why, "last_session": None}
+             "box": ok, "box_detail": why, "last_session": None, "spool": spool_status(spool_path(), nofollow=True)}
     try:
         value["last_session"] = json.loads((state / "last-session.json").read_text())
     except (OSError, ValueError):
@@ -115,6 +120,10 @@ def cmd_status(args) -> int:
     print(f"  CA: {'present' if value['ca'] else 'not created yet (the first run creates it)'}")
     print("  last session: " + (f"{last['session']} {last.get('ended', '?')} {last.get('requests', 0)} request(s), "
                                  f"exit {last.get('exit_code')}" if last else "none"))
+    spool = value["spool"]
+    print(f"  spool waiting {spool['waiting']}, unreadable {spool['unreadable']}, refused {spool['refused']}")
+    if spool.get("error"):
+        print(f"  {spool['error']}")
     return 0 if value["box"] else 1
 
 

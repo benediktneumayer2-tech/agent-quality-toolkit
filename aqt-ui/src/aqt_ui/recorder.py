@@ -88,7 +88,13 @@ class Recorder:
             raise WriterBusy(str(lock))
         managed = _has_service_manager(ctx)
         if install:
-            for step in (("trail.init", "service", "writer") if managed else ("trail.init",)):
+            init = steps["trail.init"]
+            state = checks.run_check(ctx, init)
+            if checks.needs_step(init, state):
+                init.step(ctx)
+            elif state.result == checks.FAIL:
+                raise checks.StepFailed(state.explanation)
+            for step in (("service", "writer") if managed else ()):
                 error = setup._apply(checks, ctx, steps[step])
                 if error:
                     raise checks.StepFailed(error)
