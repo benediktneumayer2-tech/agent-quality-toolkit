@@ -255,23 +255,29 @@ def test_sparse_checkout_needs_manual_check_not_no_go(ledger, project):
 
 # --- hidden changes through Git's stat cache ------------------------------------------------------
 
-def _fsmonitor(project, tmp_path):
+def _refresh_stat_cache(project):
+    for name in ("tests/check.py", "src/calc.py"):
+        os.utime(project / name, (1_600_000_000, 1_600_000_000))      # older than the index
+    git(project, "status", "--porcelain")
+
+
+def _fsmonitor(project):
     """A core.fsmonitor hook that always answers 'nothing changed' (protocol v2: token, NUL, no paths)."""
-    hook = tmp_path / "fsmonitor.sh"
-    hook.write_text("#!/bin/sh\nprintf 'token\\0'\n")
-    hook.chmod(0o755)
-    git(project, "config", "core.fsmonitor", str(hook))
+    _refresh_stat_cache(project)
+    # Git runs the hook through a shell in the worktree. A relative path also works in Git for Windows.
+    (project / ".git/fsmonitor.sh").write_bytes(b"printf 'token\\0'\n")
+    git(project, "config", "core.fsmonitor", "sh .git/fsmonitor.sh")
+    git(project, "config", "core.fsmonitorHookVersion", "2")
     git(project, "status", "--porcelain")
-    git(project, "status", "--porcelain")
+    flags = git(project, "ls-files", "-f", "--", "src/calc.py", "tests/check.py").splitlines()
+    assert flags == ["h src/calc.py", "h tests/check.py"], flags
 
 
-def _relaxed_stat(project, tmp_path):
+def _relaxed_stat(project):
     """core.checkStat=minimal and core.trustctime=false: a same-size edit with the old mtime is not seen."""
     git(project, "config", "core.checkStat", "minimal")
     git(project, "config", "core.trustctime", "false")
-    for name in ("tests/check.py", "src/calc.py"):
-        os.utime(project / name, (1_600_000_000, 1_600_000_000))      # older than the index: not racy
-    git(project, "status", "--porcelain")                                        # Git stores the new stat data
+    _refresh_stat_cache(project)
 
 
 def _same_size_edit(path, old, new):
@@ -281,13 +287,14 @@ def _same_size_edit(path, old, new):
     os.utime(path, (stamp, stamp))
 
 
-@pytest.mark.parametrize("hide", [_fsmonitor, _relaxed_stat], ids=["fsmonitor", "checkstat"])
-def test_stat_cache_cannot_hide_a_weakened_check(ledger, project, tmp_path, hide):
+@pytest.mark.parametrize("hide, change", [(_fsmonitor, edit), (_relaxed_stat, _same_size_edit)],
+                         ids=["fsmonitor", "checkstat"])
+def test_stat_cache_cannot_hide_a_weakened_check(ledger, project, hide, change):
     plans.begin(ledger, P)
     receipts.run(ledger, [], plan_path=P, item="V01", echo=False)
-    hide(project, tmp_path)
-    _same_size_edit(project / "src/calc.py", "return a + b", "return a - b")
-    _same_size_edit(project / "tests/check.py", "ok = calc.add(2, 3) == 5", "ok = calc.add(2, 3) != 5")
+    hide(project)
+    change(project / "src/calc.py", "return a + b", "return a - b")
+    change(project / "tests/check.py", "ok = calc.add(2, 3) == 5", "ok = calc.add(2, 3) != 5")
     status = git(project, "status", "--porcelain")
     assert "check.py" not in status and "calc.py" not in status                    # Git sees nothing
     entry = receipts.evaluate(ledger, plans.read_plan(ledger, P)[1])["V01"]
