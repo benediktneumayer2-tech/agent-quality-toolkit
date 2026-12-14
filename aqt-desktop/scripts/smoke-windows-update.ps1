@@ -1,7 +1,7 @@
 # This installs and updates a per-user copy of AQT and registers its logon task on a disposable runner.
 param(
     [Parameter(Mandatory)] [string] $Installer,
-    [Parameter(Mandatory)] [ValidateSet('updater', 'manual-reinstall')] [string] $Trial
+    [Parameter(Mandatory)] [ValidateSet('updater', 'manual-reinstall', 'helper-failure')] [string] $Trial
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -56,6 +56,28 @@ function Invoke-Installer([string] $File, [string] $Arguments, [scriptblock] $Du
     } finally {
         if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }
         $process.Dispose()
+    }
+}
+
+function Invoke-WithConstrainedPowerShell([scriptblock] $Run) {
+    $previousMachinePolicy = [Environment]::GetEnvironmentVariable('__PSLockdownPolicy', 'Machine')
+    $previousProcessPolicy = $env:__PSLockdownPolicy
+    try {
+        # PowerShell's test switch makes the helper command fail when it tries to read its script.
+        [Environment]::SetEnvironmentVariable('__PSLockdownPolicy', '4', 'Machine')
+        $env:__PSLockdownPolicy = '4'
+        foreach ($system in 'System32', 'SysWOW64') {
+            $powershell = Join-Path $env:WINDIR "$system\WindowsPowerShell\v1.0\powershell.exe"
+            $mode = & $powershell -NoProfile -NonInteractive -Command '$ExecutionContext.SessionState.LanguageMode'
+            if ($LASTEXITCODE -ne 0 -or $mode -ne 'ConstrainedLanguage') {
+                throw "$system Windows PowerShell did not enter ConstrainedLanguage"
+            }
+        }
+        Write-Host 'Both Windows PowerShell hosts report ConstrainedLanguage'
+        & $Run
+    } finally {
+        $env:__PSLockdownPolicy = $previousProcessPolicy
+        [Environment]::SetEnvironmentVariable('__PSLockdownPolicy', $previousMachinePolicy, 'Machine')
     }
 }
 
@@ -226,6 +248,30 @@ $pipeName = $Matches[1]
 $writerPid = Wait-TaskWriter $pipeName $writerExe $baselineVersion
 $launcherExe = Join-Path $runtime 'session-stand-in.exe'
 
+if ($Trial -eq 'helper-failure') {
+    # Keep a nested runtime file locked against removal while allowing the manifest to read it.
+    $lockedPath = Join-Path $runtime "_internal\agent_quality_toolkit-$baselineVersion.dist-info\METADATA"
+    $lock = [IO.File]::Open($lockedPath, 'Open', 'Read', 'Read')
+    try {
+        $beforeCancel = @(Get-InstalledFiles $root)
+        $code = Invoke-WithConstrainedPowerShell { Invoke-Installer $Installer '/S /UPDATE' }
+        if ($code -ne 1) { throw "Expected silent Cancel to exit 1, got $code" }
+        Write-Host "aqt.exe present after cancelled update: $(Test-Path -LiteralPath $cli)"
+        Assert-SameFiles $beforeCancel @(Get-InstalledFiles $root)
+        $null = Get-InstallRoot $baselineVersion
+        $reportedVersion = & $cli --version
+        if ($LASTEXITCODE -ne 0 -or $reportedVersion -ne "agent-quality-toolkit $baselineVersion (commands aqt and aqt-toolkit)") {
+            throw "Expected the old CLI to report $baselineVersion, got $reportedVersion"
+        }
+        Write-Host "Preserved CLI reports $reportedVersion"
+        $null = Wait-TaskWriter $pipeName $writerExe $baselineVersion
+        Write-Host 'PASS Helper failure with a persistent lock cancelled and preserved the old install and enabled writer'
+    } finally {
+        $lock.Dispose()
+    }
+    exit 0
+}
+
 if ($Trial -eq 'manual-reinstall') {
     # (h) The browser install's preselected reinstall choice calls the old uninstaller in place.
     $oldUninstaller = Join-Path $root 'uninstall.exe'
@@ -278,34 +324,22 @@ if ($Trial -eq 'manual-reinstall') {
     $writer.Dispose()
     $lockedPath = Join-Path $runtime 'held-during-removal.txt'
     $lock = [IO.File]::Open($lockedPath, 'CreateNew', 'ReadWrite', 'None')
-    $previousMachinePolicy = [Environment]::GetEnvironmentVariable('__PSLockdownPolicy', 'Machine')
-    $previousProcessPolicy = $env:__PSLockdownPolicy
     try {
-        # PowerShell's test switch makes the helper command fail when it tries to read its script.
-        [Environment]::SetEnvironmentVariable('__PSLockdownPolicy', '4', 'Machine')
-        $env:__PSLockdownPolicy = '4'
-        foreach ($system in 'System32', 'SysWOW64') {
-            $powershell = Join-Path $env:WINDIR "$system\WindowsPowerShell\v1.0\powershell.exe"
-            $mode = & $powershell -NoProfile -NonInteractive -Command '$ExecutionContext.SessionState.LanguageMode'
-            if ($LASTEXITCODE -ne 0 -or $mode -ne 'ConstrainedLanguage') {
-                throw "$system Windows PowerShell did not enter ConstrainedLanguage"
-            }
-        }
-        $code = Invoke-Installer $Installer '/S /UPDATE' -DuringRun {
-            param($pending)
-            $deadline = (Get-Date).AddSeconds(100)
-            while (Test-Path -LiteralPath $cli) {
-                if ($pending.WaitForExit(250) -or (Get-Date) -ge $deadline) {
-                    throw 'The removal fallback did not run after the helper failed'
+        $code = Invoke-WithConstrainedPowerShell {
+            Invoke-Installer $Installer '/S /UPDATE' -DuringRun {
+                param($pending)
+                $deadline = (Get-Date).AddSeconds(100)
+                while (Test-Path -LiteralPath $cli) {
+                    if ($pending.WaitForExit(250) -or (Get-Date) -ge $deadline) {
+                        throw 'The removal fallback did not run after the helper failed'
+                    }
                 }
+                if ($pending.HasExited) { throw 'Installer did not wait for the remaining file' }
+                $lock.Dispose()
             }
-            if ($pending.HasExited) { throw 'Installer did not wait for the remaining file' }
-            $lock.Dispose()
         }
     } finally {
         $lock.Dispose()
-        $env:__PSLockdownPolicy = $previousProcessPolicy
-        [Environment]::SetEnvironmentVariable('__PSLockdownPolicy', $previousMachinePolicy, 'Machine')
     }
     if ($code -ne 0 -or (Get-WriterTask).Settings.Enabled) {
         throw 'Installation did not succeed with the writer helper unavailable'
