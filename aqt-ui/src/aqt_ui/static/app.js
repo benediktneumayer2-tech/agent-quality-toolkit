@@ -4783,9 +4783,13 @@ async function renderWelcome(main) {
     const codex = harnessesOn(S.platform).includes("codex");
     const projects = connectedProjects();
     const codexProjects = (S.projects || []).filter((p) => ["waiting", "reported"].includes(p?.codex_reporting?.state));
-    // Claude Code reports only where AQT's hooks are (they can be unticked at Connect)
-    const missing = (S.projects || []).filter((p) => claudeHooksIn(p) === false).map((p) => p.root);
-    const hooked = projects.filter((root) => !missing.includes(root));
+    // Claude Code reports only where AQT's hooks for its steps are (they can be unticked at Connect); a folder whose
+    // hooks were not checked is not counted as reporting
+    const hooks = projects.map((root) => [root, claudeHooksIn((S.projects || []).find((p) => p && p.root === root))]);
+    const hooked = hooks.filter(([, missing]) => reportsSteps(missing)).map(([root]) => root);
+    const pages = hooks.some(([, missing]) => Array.isArray(missing) && !hookGaps(missing).includes("pages"));
+    const unchecked = hooks.some(([, missing]) => missing === null);
+    const gaps = hookGapWords(hooks);
     const names = (roots) => roots.map(baseName).join(", ");
     const boxAvailable = W.box?.unknown ? undefined : W.box?.available;
     const canObserve = S.platform === "windows" || boxAvailable === true;
@@ -4797,12 +4801,13 @@ async function renderWelcome(main) {
       h("dl", {},
         level(canObserve ? "eye" : "eye-off", t(canObserve ? "Observed" : "Observation"),
           codex ? t("Claude Code, Codex or pi, started from AQT.") : t("Claude Code or pi, started from AQT."), observation),
-        level("message-2", t("Reported"), !projects.length ? t("No folder is connected yet.") : !hooked.length ? t("Not Claude Code yet.")
+        level("message-2", t("Reported"), !projects.length ? t("No folder is connected yet.")
+          : !hooked.length ? t(unchecked ? "Claude Code not checked yet." : "Not Claude Code yet.")
           : hooked.length === projects.length && projects.length > 1 ? t("Claude Code in your connected folders, however you start it.")
           : t("Claude Code in {project}, however you start it.", { project: names(hooked) }),
-          projects.length ? [hooked.length ? t("AQT checks pages that Claude Code fetches. With AQT's extension enabled, pi reports its tool steps in connected folders.")
+          projects.length ? [pages ? t("AQT checks pages that Claude Code fetches. With AQT's extension enabled, pi reports its tool steps in connected folders.")
             : t("With AQT's extension enabled, pi reports its tool steps in connected folders."),
-            missing.length ? [h("br"), t(HOOKS_MISSING, { project: names(missing) })] : null,
+            gaps ? [h("br"), gaps] : null,
             codexProjects.map((p) => {
               const report = p.codex_reporting;
               const missed = codexMissedWords(report);
@@ -5037,7 +5042,7 @@ async function renderWelcome(main) {
   async function afterConnect(done) {
     W.project = done.root;
     W.connected = (done.done || []).filter((id) => id !== "ui.project");
-    W.hooks = claudeHooksIn(done);           // unticked at Connect: not there
+    W.hooks = claudeHooksIn(done);           // unticked at Connect: missing
     W.problem = "";
     // the hooks reach AQT through the aqt command: AQT installs its launcher where it can
     const command = ((S.setup && S.setup.checks) || []).find((c) => c.id === "command");
@@ -5121,15 +5126,16 @@ async function renderWelcome(main) {
         W.commandProblem = status === 200 && data.ok ? null : commandProblem(data);
         draw(false);
       })) : null;
-    const restart = noteLine(W.hooks === false ? t(HOOKS_MISSING, { project: name })
-      : t("Already running Claude Code in this folder? Close it: a new start loads AQT's hooks."));
+    const reports = reportsSteps(W.hooks);
+    const restart = noteLine([reports ? t("Already running Claude Code in this folder? Close it: a new start loads AQT's hooks.") : null,
+      hookGapWords([[W.project, W.hooks]])].filter(Boolean).join(" "));
     const codex = harnessesOn(S.platform).includes("codex") ? h("p", { class: "rev" }, icon("info-circle", "s"),
       h("span", { text: t("Codex is observed too when AQT starts it. Held pages and change checks work for Claude Code only.") })) : null;
     if (!observed) {
       return frScreen({ step: "project", title: t("AQT records what Claude Code reports."),
         lede: [W.box.declined ? t("AQT needs this setup step to observe sessions.")
           : t("This computer cannot run the closed box that AQT watches agents in."),
-        W.hooks === false ? null : t("Its hooks still report each step. Such sessions show as “Not observed”.")],
+        reports ? t("Its hooks still report each step. Such sessions show as “Not observed”.") : null],
         body: [connected, command, h("div", { class: "fr-alt" }, frRaised(t("Start Claude Code"), "player-play", () => start(false)),
           h("p", { class: "conseq", text: t("Opens a terminal with Claude Code in this folder, without the closed box.") })), restart, out],
         does: t("Programs, connections and file changes of such sessions are not recorded."),
@@ -5322,12 +5328,40 @@ async function loadSessions() {
   return S.sessions;
 }
 function connectedProjects() { return (S.projects || []).map((p) => (typeof p === "string" ? p : p && !p.missing ? p.root : null)).filter(Boolean); }
-// Whether AQT's Claude Code hooks are in a folder, from its checks: true, false, or null when the checks are not known.
+// AQT's Claude Code hooks in a folder, from its claude.hooks check: the missing ones ([] when all are set), or null
+// when the check did not run or could not say which are missing (shown as not checked, never as set up).
 function claudeHooksIn(project) {
   const row = project && Array.isArray(project.checks) ? project.checks.find((c) => c && c.id === "claude.hooks") : null;
-  return row ? row.result === "ok" : null;
+  if (row && row.result === "ok") return [];
+  const missing = row && row.result === "fail" && row.data ? row.data.missing : null;
+  return Array.isArray(missing) && missing.length ? missing : null;
 }
-const HOOKS_MISSING = "AQT's hooks for Claude Code are missing in {project}, so it reports no steps there. You can add them under More › Projects.";
+// What the missing hooks stop, by tool: aqt-trail reports Claude Code's steps (both step hooks gone: none), aqt-quarantine
+// checks the pages it fetches, aqt-change runs the change check when it finishes.
+const HOOK_GAPS = {
+  unchecked: "AQT has not checked its hooks for Claude Code in {project}.",
+  steps: "AQT's hooks for Claude Code's steps are missing in {project}, so it reports no steps there.",
+  part: "Some of AQT's hooks for Claude Code are missing in {project}, so the log misses part of each session there.",
+  pages: "AQT's page check for Claude Code is missing in {project}, so pages it fetches there are not checked.",
+  changes: "AQT's change check for Claude Code is missing in {project}, so it does not run when Claude Code finishes there.",
+};
+const HOOKS_ADD = "You can check and add them under More › Projects.";
+function hookGaps(missing) {
+  if (!Array.isArray(missing)) return ["unchecked"];
+  const trail = missing.filter((m) => m && m.tool === "aqt-trail").map((m) => m.event);
+  return [trail.includes("PreToolUse") && trail.includes("PostToolUse") ? "steps" : trail.length ? "part" : null,
+    missing.some((m) => m && m.tool === "aqt-quarantine") ? "pages" : null,
+    missing.some((m) => m && m.tool === "aqt-change") ? "changes" : null].filter(Boolean);
+}
+function reportsSteps(missing) { const gaps = hookGaps(missing); return !gaps.includes("unchecked") && !gaps.includes("steps"); }
+// The gaps of some folders ([root, missing] pairs), one sentence per gap naming its folders, and where to fix them.
+function hookGapWords(folders) {
+  const lines = Object.keys(HOOK_GAPS).map((gap) => {
+    const roots = folders.filter(([, missing]) => hookGaps(missing).includes(gap)).map(([root]) => baseName(root));
+    return roots.length ? t(HOOK_GAPS[gap], { project: roots.join(", ") }) : null;
+  }).filter(Boolean);
+  return lines.length ? [...lines, t(HOOKS_ADD)].join(" ") : null;
+}
 const JOURNAL_NOTE = "AQT keeps a journal of each observed session on this computer, with program arguments and, depending on the file, its changes. It is not in the log export, and excerpt_chars = 0 limits excerpts in the log only, not this journal.";
 function noteLine(words) { return h("p", { class: "rev" }, icon("info-circle", "s"), h("span", { text: words })); }
 // A folder connected from setup or Projects counts at once (Activity and Overview start keys), not only after a reload.
@@ -6143,7 +6177,8 @@ function toolNode(u) {
     ]), h("p", { class: "act-said-note" }, icon("message-2"), h("span", { text: tool.tool_origin === "user" ? t("pi reports this command as yours.") : t(AW.toolFrom) }))) : null;
     const saw = u.caused.length ? h("div", { class: "act-saw" },
       h("p", { class: "act-saw-head" }, icon("eye"), h("span", { text: t(AW.aqtSaw) })),
-      h("ol", { class: "act-rows caused", "aria-label": t(AW.aqtSaw) }, u.caused.map(unitNode)))
+      h("ol", { class: "act-rows caused", "aria-label": t(AW.aqtSaw) }, u.caused.map(unitNode)),
+      w.note ? h("p", { class: "act-saw-none quiet" }, icon("info-circle"), h("span", { text: t(w.note) })) : null)
       : w.saw ? h("p", { class: `act-saw-none ${w.saw.tone}` }, icon(w.saw.tone === "warn" ? "alert-triangle" : "eye-off"),
         h("span", { text: w.saw.words.map((x) => t(x)).join(" ") })) : null;
     return h("li", { class: `act-row tool${w.flagged ? " unmatched" : ""}${open ? " open" : ""}${saw ? "" : " alone"}` },
@@ -6525,7 +6560,7 @@ async function observationSection() {
     };
     put(box, settingsPlate(t("Observation"), settingRow({ label: t(AW.obsTitle), effect: t(AW.obsEffect),
       control: (id) => { const key = onOff({ on: !!state.on, enabled: can, labelledBy: id, onChange: change }); key.id = "observe-every"; return key; },
-      more: [out, tech] })));
+      more: [noteLine(t(JOURNAL_NOTE)), out, tech] })));
   } else if (problem && (problem.status === 404 || problem.status === 501)) {
     put(box, h("p", { class: "small muted", text: t("This AQT core cannot observe agents started in a terminal yet.") }));
   } else put(box, errorBox(problem));

@@ -370,7 +370,8 @@ Object.assign(WORDS, {
   keyUnlinked: "AQT saw it, but the agent reported no step for it.",
   unsure: "Not tied to one step",
   keyUnsure: "AQT saw it, but a step that failed or more than one step could have caused it.",
-  shownApart: "AQT saw a change to this file. It is shown apart because it cannot be tied to this step alone.",
+  shownApart: "AQT saw something this step may have caused. It is shown apart because it cannot be tied to this step alone.",
+  presumed: "Presumed: AQT noticed this change only some time after the step. It may also come from something else.",
   noLane: "The agent reported no steps for this session. Only what AQT saw is shown.",
   noneRows: "Reported by the agent's hooks. AQT did not observe this session.",
   toolOk: "done", toolError: "error", toolNone: "no result", toolRefused: "refused and recorded",
@@ -599,8 +600,10 @@ export function groupOutcome(unit) {
 // The steps of a session: each tool call heads the units of the rows it caused, the other units keep their place
 // and are marked unlinked (not in the agent's account) when the session has the agent's account at all. Session
 // events, AQT's own hook runs and the agent's own program are never marked: they explain themselves. A change the
-// core could not tie to one step (maybe_tool_calls: a failed step, or several) is marked unsure instead, and those
-// steps are marked apart.
+// core could not tie to one step (maybe_tool_calls: a failed step, or several, also lookalike commands once masked)
+// is marked unsure instead, as is a folded group of only such rows, and those steps are marked apart. A step whose
+// change the core links only as presumed (tool_call_presumed: noticed well after the step) says so.
+const maybeOf = (e) => !!e && Array.isArray(e.maybe_tool_calls) && e.maybe_tool_calls.length > 0;
 export function laneRows(events, session) {
   const calls = new Map();
   const caused = new Map();
@@ -629,7 +632,8 @@ export function laneRows(events, session) {
   for (const unit of units) {
     const quiet = unit.type === "hooks" || unit.type === "reads" || (unit.type === "event" && (unit.event.source === "session"
       || unit.event.source === "reads" || unit.own));
-    unit.unsure = lane && unit.type === "event" && Array.isArray(unit.event.maybe_tool_calls) && unit.event.maybe_tool_calls.length > 0;
+    unit.unsure = lane && (unit.type === "event" ? maybeOf(unit.event)
+      : Array.isArray(unit.members) && unit.members.length > 0 && unit.members.every((m) => maybeOf(m.event)));
     unit.unlinked = lane && !quiet && !unit.unsure;
   }
   for (const [id, call] of calls) {
@@ -640,7 +644,7 @@ export function laneRows(events, session) {
     const key = head ? `t${head.seq}` : `tp${firstRow.seq}`;
     units.push({ type: "tool", key, seq, t: head ? head.t : firstRow.t, tool: head, call_id: id, count: rows.length,
       caused: foldRows(rows, session, { prefix: `${key}:` }), unmatched: !!(head && head.unmatched) && rows.length === 0,
-      apart: apart.has(id) });
+      apart: apart.has(id), presumed: rows.some((e) => e.tool_call_presumed === true) });
   }
   units.sort((a, b) => a.seq - b.seq);
   return { units, lane };
@@ -670,7 +674,7 @@ export function toolWords(unit, session) {
     } else saw = { tone: "quiet", words: [READ_TOOLS.has(tool.tool) ? W.nothingRead : W.nothingLinked] };
   }
   return { name: unit.tool ? toolName(tool.tool) : null, summary: tool.summary || "", result, saw, pending: !unit.tool,
-    flagged: !!saw && saw.tone === "warn" };
+    flagged: !!saw && saw.tone === "warn", note: unit.presumed ? W.presumed : null };
 }
 
 // Files that Git or the agent will run or obey later, the newest row of each, oldest first: pinned on top.

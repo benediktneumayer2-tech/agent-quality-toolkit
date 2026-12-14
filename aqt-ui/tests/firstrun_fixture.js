@@ -151,7 +151,9 @@
         return ok({ ok: true });
       case "POST /api/projects/connect":
         if (!FR.projects.includes(body.path)) FR.projects.push(body.path);
-        return ok({ ok: true, root: body.path, errors: {}, done: body.items, backups: 1, backup_dir: "~/.local/state/aqt/backups/demo-shop", checks: [] });
+        return ok({ ok: true, root: body.path, errors: {}, done: body.items, backups: 1, backup_dir: "~/.local/state/aqt/backups/demo-shop",
+          checks: [(body.items || []).includes("claude.hooks") ? { id: "claude.hooks", result: "ok" }      // as the core checks again
+            : { id: "claude.hooks", result: "fail", data: { missing: ["PreToolUse", "PostToolUse"].map((event) => ({ tool: "aqt-trail", event })) } }] });
       case "GET /api/setup/box": return ok(FR.box);
       case "POST /api/setup/box/fix":
         if (body.allow !== true) return ok({ ok: false, reason_code: "permission_required" });

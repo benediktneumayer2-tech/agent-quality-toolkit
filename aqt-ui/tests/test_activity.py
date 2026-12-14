@@ -575,6 +575,84 @@ def test_a_file_change_is_not_tied_to_a_failed_edit_or_to_one_of_several(tmp_pat
     assert not [call for call, row in calls.items() if row.get("unmatched")]
 
 
+def test_a_masked_command_finds_its_shell_and_lookalikes_stay_open(tmp_path):
+    """Nachprüfung 5.1: the journal keeps a command line with its secret masked, the agent reports it unmasked. Both
+    are compared masked, so the step still heads its shell (also inside Claude Code's eval wrapper). Two steps whose
+    commands look the same once masked and that both ran when a shell started leave that shell, its programs and
+    connections open; at other times each step heads its own. No step is flagged, and nothing raw reaches the
+    journal."""
+    from aqt_ui.activity_reports import ToolReports
+
+    log = SessionLog(tmp_path)
+    reports = ToolReports(log)
+
+    def at(clock):
+        return f"2026-01-01T{clock}.000+00:00"
+
+    def step(call, command, start, end):
+        base = {"tool_use_id": call, "tool_name": "Bash", "cwd": "/project"}
+        reports.hook({**base, "hook_event_name": "PreToolUse", "tool_input": {"command": command}}, received_at=at(start))
+        reports.hook({**base, "hook_event_name": "PostToolUse", "tool_input": {}}, received_at=at(end))
+
+    def shell(command, clock, pid):
+        return log.emit("program", pid=pid, ppid=7, argv=["bash", "-c", command], exe="/bin/bash", t=at(clock))
+
+    curl = "curl -u ci:{} https://example.invalid/status"
+    with log.claim():
+        step("alone", "mysql --password DUMMY_VALUE_ONE --execute status", "10:00:00", "10:00:05")
+        alone = shell("source /tmp/snapshot.sh && eval 'mysql --password DUMMY_VALUE_ONE --execute status' "
+                      "< /dev/null", "10:00:01", 10)
+        step("first", curl.format("DUMMY_VALUE_TWO"), "10:01:00", "10:01:09")
+        step("second", curl.format("DUMMY_VALUE_THREE"), "10:01:01", "10:01:09")
+        one = shell(curl.format("DUMMY_VALUE_TWO"), "10:01:02", 20)
+        two = shell(curl.format("DUMMY_VALUE_THREE"), "10:01:03", 21)
+        child = log.emit("program", pid=30, ppid=20, argv=["curl", "-u", "ci:DUMMY_VALUE_TWO"], exe="/usr/bin/curl",
+                         t=at("10:01:04"))
+        connection = log.emit("connection", pid=30, host="example.invalid", t=at("10:01:05"))
+        step("later", curl.format("DUMMY_VALUE_FOUR"), "10:02:00", "10:02:05")
+        later = shell(curl.format("DUMMY_VALUE_FOUR"), "10:02:01", 40)
+        reports.link()
+    rows, _ = log.read()
+    assert rows[alone]["tool_call"] == "alone" and not rows[alone].get("maybe_tool_calls")
+    for seq in (one, two, child, connection):
+        assert rows[seq].get("tool_call") is None and rows[seq]["maybe_tool_calls"] == ["first", "second"], rows[seq]
+    assert rows[later]["tool_call"] == "later" and not rows[later].get("maybe_tool_calls")
+    assert not [row["call_id"] for row in rows.values() if row["source"] == "tool" and row.get("unmatched")]
+    assert "DUMMY_VALUE" not in log.events.read_text()
+
+
+def test_a_later_change_under_one_edit_is_presumed(tmp_path):
+    """Nachprüfung 5.2: a file change AQT noticed with the snapshots right after a single successful edit stays under
+    it. One it noticed only minutes later stays there too (a snapshot can come late), but marked as presumed."""
+    from aqt_ui.activity_reports import ToolReports
+
+    log = SessionLog(tmp_path)
+    reports = ToolReports(log)
+
+    def step(call, path, start, end):
+        base = {"tool_use_id": call, "tool_name": "Edit", "cwd": "/project"}
+        reports.hook({**base, "hook_event_name": "PreToolUse", "tool_input": {"file_path": path}},
+                     received_at=f"2026-01-01T{start}.000+00:00")
+        reports.hook({**base, "hook_event_name": "PostToolUse", "tool_input": {}},
+                     received_at=f"2026-01-01T{end}.000+00:00")
+
+    with log.claim():
+        step("soon", "app.py", "10:00:00", "10:00:01")
+        soon = log.emit("file", root="/project", path="app.py", t="2026-01-01T10:00:06.000+00:00")
+        step("late", "notes.txt", "10:00:00", "10:00:01")
+        late = log.emit("file", root="/project", path="notes.txt", t="2026-01-01T10:05:00.000+00:00")
+        reports.link()
+        rows, _ = log.read()
+        assert rows[soon]["tool_call"] == "soon" and not rows[soon].get("tool_call_presumed")
+        assert rows[late]["tool_call"] == "late" and rows[late]["tool_call_presumed"] is True
+        # the same row noticed again later (the file changed once more) becomes presumed too
+        log.update(soon, t="2026-01-01T10:04:00.000+00:00")
+        reports.link()
+    rows, _ = log.read()
+    assert rows[soon]["tool_call"] == "soon" and rows[soon]["tool_call_presumed"] is True
+    assert not [row["call_id"] for row in rows.values() if row["source"] == "tool" and row.get("unmatched")]
+
+
 def test_read_tool_row_records_path_and_completion(tmp_path):
     from aqt_ui.activity_reports import ToolReports
 

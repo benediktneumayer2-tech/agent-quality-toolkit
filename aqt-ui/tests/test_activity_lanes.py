@@ -164,7 +164,45 @@ def test_a_change_no_single_step_explains_stays_apart():
     assert step["caused"] == [] and apart["unsure"] and not apart["unlinked"]
     assert sorted(flat(units)) == [e["seq"] for e in log]
     assert act("m.toolWords(input[0], input[1]).saw", [step, s]) == {"tone": "quiet", "words": [
-        "AQT saw a change to this file. It is shown apart because it cannot be tied to this step alone."]}
+        "AQT saw something this step may have caused. It is shown apart because it cannot be tied to this step alone."]}
+
+
+@node
+def test_a_shell_that_lookalike_steps_could_have_run_stays_open():
+    """Nachprüfung 5.1: two steps whose commands look the same once masked both could have run a shell. The shell, its
+    programs and its connections stay in place as not tied to one step (never as outside the agent's account), also
+    when its connections fold into one host; both steps say that what they may have caused is shown apart."""
+    s, log = lanes()
+    bash = next(e for e in log if e["source"] == "tool" and e["summary"] == "npm install decimal.js@10.4.3")
+    other = next(e for e in log if e["source"] == "tool" and e["tool"] == "Bash" and e is not bash)
+    rows = [e for e in log if e.get("tool_call") == bash["call_id"]]
+    both = [bash["call_id"], other["call_id"]]
+    log = [{**e, "tool_call": None, "maybe_tool_calls": both} if e in rows else
+           {**e, "tool_call": None} if e.get("tool_call") == other["call_id"] else e for e in log]
+    units = act("m.laneRows(input[0], input[1]).units", [log, s])
+    steps = [u for u in units if u["type"] == "tool" and u["call_id"] in both]
+    assert [u["caused"] for u in steps] == [[], []] and all(u["apart"] for u in steps)
+    seqs = {e["seq"] for e in rows}
+    kept = [u for u in units if u["type"] != "tool" and set(flat([u])) & seqs]
+    assert kept and all(u["unsure"] and not u["unlinked"] for u in kept), [(u["type"], u["unsure"]) for u in kept]
+    assert any(u["type"] == "host" for u in kept)
+    assert sorted(flat(units)) == sorted(e["seq"] for e in log)
+
+
+@node
+def test_a_change_noticed_late_under_its_step_says_it_is_presumed():
+    """Nachprüfung 5.2: a change the core keeps under a single edit but noticed only well after it (tool_call_presumed)
+    stays under the step, which says that this link is presumed. A change noticed right after says nothing extra."""
+    s, log = lanes()
+    edit = next(e for e in log if e["source"] == "tool" and e["tool"] == "Edit" and e["summary"] == "src/app.py")
+    changed = next(e for e in log if e["source"] == "file" and e.get("tool_call") == edit["call_id"])
+    late = [{**e, "tool_call_presumed": True} if e is changed else e for e in log]
+    for events, note in ((log, None), (late, "Presumed: AQT noticed this change only some time after the step. It may also "
+                                               "come from something else.")):
+        units = act("m.laneRows(input[0], input[1]).units", [events, s])
+        step = next(u for u in units if u["type"] == "tool" and u["call_id"] == edit["call_id"])
+        assert [u["event"]["seq"] for u in step["caused"]] == [changed["seq"]]
+        assert act("m.toolWords(input[0], input[1]).note", [step, s]) == note
 
 
 # -- folding and pinning -------------------------------------------------------------------------------------------------
