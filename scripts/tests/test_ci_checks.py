@@ -112,6 +112,22 @@ def test_desktop_smoke_requires_a_successful_result(tmp_path, stand_ins, monkeyp
         assert result.stdout.splitlines() == [VALID_SMOKE, VALID_SMOKE]
 
 
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_desktop_smoke_keeps_core_diagnostics_out_of_result(tmp_path, stand_ins, monkeypatch, stream):
+    executable(stand_ins / "xvfb-run", 'shift 3\nexec "$@" 2>&1\n')
+    executable(stand_ins / "dbus-run-session", 'shift 2\nexec "$@"\n')
+    app = tmp_path / "app"
+    executable(app, 'if [ "$TEST_STREAM" = stderr ]; then exec >&2; else printf "[aqt core] " >&2; fi\n'
+                    'printf "%s\\n" "$TEST_SMOKE_OUTPUT"\n')
+    monkeypatch.setenv("TEST_STREAM", stream)
+    monkeypatch.setenv("TEST_SMOKE_OUTPUT", VALID_SMOKE)
+    result = run(REPO / "aqt-desktop/scripts/smoke.sh", app)
+    if stream == "stdout":
+        assert result.returncode == 0 and result.stdout.strip() == VALID_SMOKE, result
+    else:
+        assert result.returncode != 0 and "expected one desktop smoke result" in result.stderr, result
+
+
 @pytest.mark.parametrize("output,uninstall_exit,error", [
     ("", "0", "expected one desktop smoke result"),
     ('{"smoke":"ok","core_ready_ms":2,"first_response_ms":3,"page_ms":null}', "0", "does not report success"),

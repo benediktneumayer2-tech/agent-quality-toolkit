@@ -44,6 +44,7 @@ CLAUDE_RO = ("settings.json", "settings.local.json", "CLAUDE.md", "keybindings.j
              "hooks", "plugins", "skills", "agents", "commands", "output-styles")
 LOCAL_ENV = ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "USER", "LOGNAME", "TZ")
 RUNNING_RESCAN = 5.0
+BOX_EXIT_GRACE = 1.0
 READS_DEFAULT = True
 GATE = ('IFS= read -r go < "/proc/self/fd/$1" && [ "$go" = "$2" ] || exit 125; '
         'gate_fd=$1; exec {gate_fd}<&-; shift 2; exec "$@"')
@@ -646,6 +647,7 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
     start_record = None
     reason = None
     ended = None
+    recovered_exit = None
     visible: dict[tuple[str, str], tuple[int, dict]] = {}
     baseline = baseline_running = None
 
@@ -759,22 +761,32 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
             raise ActivityProblem("activity_start")
         box.release()
         control.reply(ready=True)
+        drain_deadline = None
         while control.poll_box(box.process) is None:
+            if programs.began and programs.root_exit is not None and control.stopped_at is None:
+                # The inner bwrap reported the harness exit, but strace can still be waiting on descendants.
+                if drain_deadline is None:
+                    drain_deadline = loop.time() + BOX_EXIT_GRACE
+                elif loop.time() >= drain_deadline:
+                    recovered_exit = programs.root_exit
+                    box.process.kill()
+                    await asyncio.to_thread(box.process.wait)
+                    break
             if proxy_task.done() and coverage["connections"] != "off":
                 coverage["connections"] = "off"
                 source_off("network_recorder_lost")
             await asyncio.sleep(0.10)
         ended = stamp()
         drained = box.trace.finish()
-        if not programs.finish(ended, stopped_at=control.stopped_at) or not drained:
+        if not programs.finish(ended, stopped_at=control.stopped_at) or not drained or recovered_exit is not None:
             coverage["programs"] = "sampled"
             if reads is not None:
                 coverage["reads"] = "sampled"
+        exit_code = box.process.returncode if recovered_exit is None else recovered_exit
         if control.stopped_at is not None:
             reason = "stopped"
         else:
-            reason = ("harness_exited" if programs.began and box.process.returncode == programs.root_exit
-                      else "tracer_lost")
+            reason = "harness_exited" if programs.began and exit_code == programs.root_exit else "tracer_lost"
         # A connection that just closed needs time to report its byte counts.
         for _ in range(10):
             if not addon.conns:
@@ -815,7 +827,7 @@ async def observe(log: SessionLog, control: Control, session: dict, box_args, co
             state = "ended" if reason in ("harness_exited", "stopped") else "lost"
             log.finish(state, reason, ended, coverage, start_record=start_record)
 
-    return box.process.returncode if reason == "harness_exited" else int(reason != "stopped")
+    return exit_code if reason == "harness_exited" else int(reason != "stopped")
 
 
 def run(log: SessionLog, project: Path, harness: str, sock: socket.socket, *, terminal: LauncherTerminal,

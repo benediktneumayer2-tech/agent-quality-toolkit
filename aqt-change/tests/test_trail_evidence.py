@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aqt_evidence import GENESIS, canonical_json, new_id, sign_record, signer_from_seed
@@ -405,7 +406,11 @@ def test_invalid_project_settings_refuse(ledger, project):
 
 def test_trail_history_keeps_the_check_on_without_a_trail(ledger, project, trail, tmp_path, monkeypatch):
     """Records came back from a writer earlier; an environment without a trail does not count the mirror."""
-    failed = broken(ledger, project)
+    with monkeypatch.context() as history:
+        # Seed the signed writer history directly. The check here starts after the writer is gone.
+        signed_sink = SimpleNamespace(append=lambda record: trail.add(record, "socket"))
+        history.setattr("aqt_change.ledger.open_sink", lambda: signed_sink)
+        failed = broken(ledger, project)
     fake = forge(ledger, failed, passed=True, exit_code=0, outcome="passed",
                  counts={"source": "pytest", "passed": 1, "total": 1})
     _agent_env(monkeypatch, tmp_path)

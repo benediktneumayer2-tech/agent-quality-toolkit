@@ -52,10 +52,13 @@ EOF
 command -v dbus-run-session >/dev/null && SESSION=(dbus-run-session --config-file="$WORK/bus.conf" --)
 status=0
 for ((run = 0; run < runs; run++)); do
-    isolated ${SESSION[@]+"${SESSION[@]}"} ${DISPLAY_RUN[@]+"${DISPLAY_RUN[@]}"} "${APP[@]}" --smoke >"$WORK/log" 2>&1 \
-        || status=1
-    # xvfb-run can mix diagnostics with the app's JSON result.
-    if ! python3 - "$WORK/log" <<'PY'
+    : > "$WORK/result"
+    : > "$WORK/desktop.log"
+    # xvfb-run merges its child's streams, so redirect the app inside the wrappers.
+    isolated ${SESSION[@]+"${SESSION[@]}"} ${DISPLAY_RUN[@]+"${DISPLAY_RUN[@]}"} \
+        sh -c 'result=$1 log=$2; shift 2; exec "$@" >"$result" 2>"$log"' smoke \
+        "$WORK/result" "$WORK/desktop.log" "${APP[@]}" --smoke >"$WORK/launcher.log" 2>&1 || status=1
+    if ! python3 - "$WORK/result" <<'PY'
 import json
 import sys
 
@@ -71,7 +74,7 @@ if (result.get("smoke") != "ok" or result.get("error") is not None
 print(lines[0].rstrip())
 PY
     then status=1; fi
-    [ "$status" -eq 0 ] || { tail -20 "$WORK/log" >&2; break; }
+    [ "$status" -eq 0 ] || { tail -20 "$WORK/launcher.log" "$WORK/desktop.log" "$WORK/result" >&2; break; }
 done
 if [ "$status" -eq 0 ] && [ "${#AQT[@]}" -gt 0 ]; then
     isolated "${AQT[@]}" --version || status=1

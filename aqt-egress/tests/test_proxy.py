@@ -2,20 +2,58 @@
 
 import gzip
 import json
+import os
 import socket
+import threading
 import time
 import urllib.error
+from types import SimpleNamespace
 
 import pytest
 
-from aqt_evidence import validate_record
+from aqt_evidence import JsonlSink, read_jsonl, validate_record
 from aqt_evidence.schemas import validate_payload
 
+from aqt_egress.records import RecordWriter
 from aqt_egress.settings import Settings
 from aqt_egress.store import BodyStore
-from conftest import STREAM_CHUNKS, STREAM_PAUSE, requests_of
+from conftest import InProcessProxy, STREAM_CHUNKS, STREAM_PAUSE, requests_of
 
 TOKEN = "sk-ant-api03-" + "x" * 40
+
+
+def test_proxy_snapshot_waits_for_the_in_flight_append(tmp_path, monkeypatch):
+    path = tmp_path / "records.jsonl"
+    sink = JsonlSink(path)
+    writer = RecordWriter(sink)
+    locked, release = threading.Event(), threading.Event()
+    fsync = os.fsync
+    wait_for = writer.queue.all_tasks_done.wait_for
+
+    def held_fsync(fd):
+        locked.set()
+        assert release.wait(10)
+        fsync(fd)
+
+    def release_when_waiting(predicate, timeout):
+        release.set()
+        return wait_for(predicate, timeout)
+
+    try:
+        monkeypatch.setattr(os, "fsync", held_fsync)
+        monkeypatch.setattr(writer.queue.all_tasks_done, "wait_for", release_when_waiting)
+        record_id = writer.emit("egress.request", "observed", {})
+        assert locked.wait(10) and writer.queue.empty()
+        if os.name == "nt":
+            # The worker holds the byte-range lock even though its queue is empty.
+            with pytest.raises(PermissionError):
+                list(read_jsonl(path))
+        proxy = SimpleNamespace(records_path=path, writer=writer)
+        assert [row["id"] for row in InProcessProxy.records(proxy, settle=0)] == [record_id]
+        assert release.is_set() and writer.written == 1
+    finally:
+        release.set()
+        writer.close()
 
 
 def test_https_request_is_forwarded_and_recorded(make_proxy):

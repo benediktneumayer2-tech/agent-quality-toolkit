@@ -220,13 +220,14 @@ class InProcessProxy:
 
     def records(self, *, settle: float = 0.3) -> list[dict]:
         time.sleep(settle)                       # hooks of the requests that just finished
-        deadline = time.monotonic() + 5
-        while not self.writer.queue.empty() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        time.sleep(0.1)
-        if not self.records_path.exists():
-            return []
-        return list(read_jsonl(self.records_path))
+        queue = self.writer.queue
+        # A dequeued append may still hold the Windows file lock. Keep new work out during the snapshot.
+        with queue.all_tasks_done:
+            assert queue.all_tasks_done.wait_for(lambda: queue.unfinished_tasks == 0, timeout=5), \
+                "proxy records did not finish writing"
+            if not self.records_path.exists():
+                return []
+            return list(read_jsonl(self.records_path))
 
     def close(self):
         self.loop.call_soon_threadsafe(self.stop.set)
