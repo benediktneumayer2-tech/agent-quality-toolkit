@@ -5930,13 +5930,16 @@ function laneKey(s, o, lanes) {
       lanes && counted && ACT.loaded && ACT.events.length ? h("p", { class: "act-by" }, icon("info-circle"), h("span", { text: t(AW.noLane) })) : null];
   }
   const unlinked = lanes.units.some((u) => u.unlinked);
+  const unsure = lanes.units.some((u) => u.unsure);
   return h("ul", { class: "act-key", "aria-label": t("How to read the rows") },
     h("li", { class: "said" }, h("span", { class: "act-swatch said", "aria-hidden": "true" }, icon("message-2")),
       h("span", {}, h("strong", { text: t(AW.agentSaid) }), " ", t(AW.keyAgent))),
     h("li", { class: "saw" }, h("span", { class: "act-swatch saw", "aria-hidden": "true" }, icon("eye")),
       h("span", {}, h("strong", { text: t(AW.aqtSaw) }), " ", t(AW.keyAqt))),
     unlinked ? h("li", { class: "unlinked" }, h("span", { class: "act-swatch unlinked", "aria-hidden": "true" }, icon("link-off")),
-      h("span", {}, h("strong", { text: t(AW.unlinked) }), " ", t(AW.keyUnlinked))) : null);
+      h("span", {}, h("strong", { text: t(AW.unlinked) }), " ", t(AW.keyUnlinked))) : null,
+    unsure ? h("li", { class: "unlinked" }, h("span", { class: "act-swatch unlinked", "aria-hidden": "true" }, icon("link-off")),
+      h("span", {}, h("strong", { text: t(AW.unsure) }), " ", t(AW.keyUnsure))) : null);
 }
 function filterBar(s) {
   const counts = s.counts || {};
@@ -5958,12 +5961,13 @@ function rowsList(lanes) {
   const units = lanes ? lanes.units : foldRows(ACT.events, ACT.session);
   if (!units.length) return h("p", { class: "act-empty", text: ACT.loaded ? t("Nothing of this kind yet.") : t("Loading…") });
   const items = [];
-  let gap = false;
+  let gap = null;
   for (const unit of units) {
     const node = unitNode(unit);
     if (!node) continue;
-    if (unit.unlinked && !gap) items.push(h("li", { class: "act-divider" }, icon("link-off"), h("span", { text: t(AW.unlinked) })));
-    gap = !!unit.unlinked;
+    const mark = unit.unsure ? AW.unsure : unit.unlinked ? AW.unlinked : null;
+    if (mark && mark !== gap) items.push(h("li", { class: "act-divider" }, icon("link-off"), h("span", { text: t(mark) })));
+    gap = mark;
     items.push(node);
   }
   return h("ol", { class: "act-rows" }, items);

@@ -368,6 +368,9 @@ Object.assign(WORDS, {
   keyAqt: "Recorded by AQT from outside the box.",
   unlinked: "Not in the agent's account",
   keyUnlinked: "AQT saw it, but the agent reported no step for it.",
+  unsure: "Not tied to one step",
+  keyUnsure: "AQT saw it, but a step that failed or more than one step could have caused it.",
+  shownApart: "AQT saw a change to this file. It is shown apart because it cannot be tied to this step alone.",
   noLane: "The agent reported no steps for this session. Only what AQT saw is shown.",
   noneRows: "Reported by the agent's hooks. AQT did not observe this session.",
   toolOk: "done", toolError: "error", toolNone: "no result", toolRefused: "refused and recorded",
@@ -595,7 +598,9 @@ export function groupOutcome(unit) {
 
 // The steps of a session: each tool call heads the units of the rows it caused, the other units keep their place
 // and are marked unlinked (not in the agent's account) when the session has the agent's account at all. Session
-// events, AQT's own hook runs and the agent's own program are never marked: they explain themselves.
+// events, AQT's own hook runs and the agent's own program are never marked: they explain themselves. A change the
+// core could not tie to one step (maybe_tool_calls: a failed step, or several) is marked unsure instead, and those
+// steps are marked apart.
 export function laneRows(events, session) {
   const calls = new Map();
   const caused = new Map();
@@ -607,8 +612,10 @@ export function laneRows(events, session) {
     calls.set(id, known ? { ...known, tool: { ...known.tool, ...e, seq: known.tool.seq, t: known.tool.t } } : { tool: e });
   }
   const linkOf = readLinks(events, calls);
+  const apart = new Set();
   for (const e of events || []) {
     if (!e || e.source === "tool") continue;
+    if (Array.isArray(e.maybe_tool_calls)) for (const id of e.maybe_tool_calls) apart.add(id);
     const call = linkOf(e);
     if (call !== null) {
       if (!caused.has(call)) caused.set(call, []);
@@ -622,7 +629,8 @@ export function laneRows(events, session) {
   for (const unit of units) {
     const quiet = unit.type === "hooks" || unit.type === "reads" || (unit.type === "event" && (unit.event.source === "session"
       || unit.event.source === "reads" || unit.own));
-    unit.unlinked = lane && !quiet;
+    unit.unsure = lane && unit.type === "event" && Array.isArray(unit.event.maybe_tool_calls) && unit.event.maybe_tool_calls.length > 0;
+    unit.unlinked = lane && !quiet && !unit.unsure;
   }
   for (const [id, call] of calls) {
     const rows = caused.get(id) || [];
@@ -631,7 +639,8 @@ export function laneRows(events, session) {
     const seq = head ? Math.min(head.seq, firstRow ? firstRow.seq : Infinity) : firstRow.seq;
     const key = head ? `t${head.seq}` : `tp${firstRow.seq}`;
     units.push({ type: "tool", key, seq, t: head ? head.t : firstRow.t, tool: head, call_id: id, count: rows.length,
-      caused: foldRows(rows, session, { prefix: `${key}:` }), unmatched: !!(head && head.unmatched) && rows.length === 0 });
+      caused: foldRows(rows, session, { prefix: `${key}:` }), unmatched: !!(head && head.unmatched) && rows.length === 0,
+      apart: apart.has(id) });
   }
   units.sort((a, b) => a.seq - b.seq);
   return { units, lane };
@@ -651,6 +660,7 @@ export function toolWords(unit, session) {
     const kind = PROGRAM_TOOLS.has(tool.tool) ? "programs" : FILE_TOOLS.has(tool.tool) ? "files" : null;
     // macOS samples programs: a command with no program seen is expected there, not a finding (never the amber flag)
     if (kind === "programs" && platformOf(session) === "macos" && coverage.programs !== "all") saw = { tone: "quiet", words: [W.macNoProgram] };
+    else if (unit.apart) saw = { tone: "quiet", words: [W.shownApart] };
     else if (unit.unmatched) {
       saw = { tone: "warn", words: [kind === "programs" ? W.unmatchedProgram : kind === "files" ? W.unmatchedFile : W.unmatchedOther] };
       if (kind && coverage[kind] !== "all") saw.words.push(W.unmatchedSampled);

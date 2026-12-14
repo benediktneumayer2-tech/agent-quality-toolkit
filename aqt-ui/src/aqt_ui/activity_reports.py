@@ -26,6 +26,7 @@ class ToolCall:
     end: str | None = None
     command: str | None = None
     paths: tuple[str, ...] = ()
+    failed: bool = False
 
 
 class ToolReports:
@@ -89,12 +90,14 @@ class ToolReports:
             fields.setdefault("result", None)
             seq = self.log.emit("tool", t=now, call_id=call_id, summary=summary, **fields)
             call = self.calls[call_id] = ToolCall(seq, now if start else None, command=command, paths=write_paths)
+            call.failed = result == "error"
         else:
             if summary:
                 fields["summary"] = summary
             self.log.update(call.seq, **fields)
             call.command = None if refusal else command or call.command
             call.paths = () if refusal else write_paths or call.paths
+            call.failed = call.failed or result == "error"
         if not start or refusal:
             call.end = now
 
@@ -109,6 +112,7 @@ class ToolReports:
         claimed = set()
         matches = {}
         linked: dict[int, str] = {}
+        causes: dict[int, list[str]] = {}       # file row -> the write steps on its path that began before it was seen
         for call_id, call in self.calls.items():
             if call.command:
                 candidates = shells if call.start else reversed(shells)
@@ -125,7 +129,16 @@ class ToolReports:
                                 if os.path.normpath(os.path.join(row["root"], row["path"])) == path
                                 and (call.start is None or row["t"] >= call.start)), None)
                     if row:
-                        linked[row["seq"]] = call_id
+                        causes.setdefault(row["seq"], []).append(call_id)
+        # A file row goes under a step only when that step alone could have made the change and did not fail;
+        # otherwise it stays apart and names the steps that could have. Time cannot rule a step out: the next file
+        # snapshot can come late.
+        apart = {}
+        for seq, calls in causes.items():
+            if len(calls) == 1 and not self.calls[calls[0]].failed:
+                linked[seq] = calls[0]
+            else:
+                apart[seq] = calls
 
         # The matched shell is the origin. Exec replacements and descendants
         # reached while it was active share the same link.
@@ -144,9 +157,13 @@ class ToolReports:
         for seq, row in rows.items():
             if row.get("tool_call") and seq not in linked:
                 self.log.update(seq, tool_call=None)
-        observed = set(linked.values())
+            if row.get("maybe_tool_calls") != apart.get(seq):
+                self.log.update(seq, maybe_tool_calls=apart.get(seq))
+        observed = set(linked.values()).union(*apart.values())
         for call_id, call in self.calls.items():
-            unmatched = bool(call.end and (call.command or call.paths) and call_id not in observed)
+            # a failed edit expects no change; a failed command still runs its programs
+            expects = call.command or call.paths and not call.failed
+            unmatched = bool(call.end and expects and call_id not in observed)
             if bool(rows[call.seq].get("unmatched")) != unmatched:
                 self.log.update(call.seq, unmatched=unmatched)
 

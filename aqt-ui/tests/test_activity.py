@@ -470,6 +470,40 @@ def test_tool_account_links_bash_and_edit_and_marks_missing_program(tmp_path, mo
     assert "DO_NOT_COPY_THIS" not in log.events.read_text()
 
 
+def test_a_file_change_is_not_tied_to_a_failed_edit_or_to_one_of_several(tmp_path):
+    """Astra 5: an Edit that failed at 10:00:01 does not take a change seen at 10:05 on its path, and with two edits
+    of one file AQT cannot tell which made the change. Such a change stays apart with the steps that could have caused
+    it; none of them is flagged as missing its change. A failed edit expects no change. One plain edit still heads it."""
+    from aqt_ui.activity_reports import ToolReports
+
+    log = SessionLog(tmp_path)
+    reports = ToolReports(log)
+
+    def step(call, path, start, end, *, failed=False):
+        base = {"tool_use_id": call, "tool_name": "Edit", "cwd": "/project"}
+        reports.hook({**base, "hook_event_name": "PreToolUse", "tool_input": {"file_path": path}},
+                     received_at=f"2026-01-01T{start}.000+00:00")
+        reports.hook({**base, "hook_event_name": "PostToolUseFailure" if failed else "PostToolUse", "tool_input": {}},
+                     received_at=f"2026-01-01T{end}.000+00:00")
+
+    with log.claim():
+        step("failed", "notes.txt", "10:00:00", "10:00:01", failed=True)
+        later = log.emit("file", root="/project", path="notes.txt", t="2026-01-01T10:05:00.000+00:00")
+        step("nothing", "other.txt", "10:05:30", "10:05:31", failed=True)
+        step("first", "app.py", "10:06:00", "10:06:01")
+        step("second", "app.py", "10:07:00", "10:07:01")
+        both = log.emit("file", root="/project", path="app.py", t="2026-01-01T10:07:05.000+00:00")
+        step("alone", "README.md", "10:08:00", "10:08:01")
+        alone = log.emit("file", root="/project", path="README.md", t="2026-01-01T10:08:05.000+00:00")
+        reports.link()
+    rows, _ = log.read()
+    assert rows[later].get("tool_call") is None and rows[later]["maybe_tool_calls"] == ["failed"]
+    assert rows[both].get("tool_call") is None and rows[both]["maybe_tool_calls"] == ["first", "second"]
+    assert rows[alone]["tool_call"] == "alone" and not rows[alone].get("maybe_tool_calls")
+    calls = {row["call_id"]: row for row in rows.values() if row["source"] == "tool"}
+    assert not [call for call, row in calls.items() if row.get("unmatched")]
+
+
 def test_read_tool_row_records_path_and_completion(tmp_path):
     from aqt_ui.activity_reports import ToolReports
 
