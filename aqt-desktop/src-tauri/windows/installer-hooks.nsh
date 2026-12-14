@@ -114,6 +114,15 @@ FunctionEnd
   aqt_unverified_runtime:
   StrCpy $AqtRuntimeOutput "AQT could not verify the existing runtime folder. Installation stopped."
   DetailPrint "$AqtRuntimeOutput"
+  ${If} ${Silent}
+    ; A silent caller can capture the same refusal on its redirected stderr.
+    System::Call 'kernel32::GetStdHandle(i -12) p .s'
+    Pop $AqtRuntimeExit
+    ${If} $AqtRuntimeExit != "0"
+    ${AndIf} $AqtRuntimeExit != "-1"
+      FileWrite $AqtRuntimeExit "$AqtRuntimeOutput$\r$\n"
+    ${EndIf}
+  ${EndIf}
   MessageBox MB_OK|MB_ICONSTOP "$AqtRuntimeOutput" /SD IDOK
   Goto aqt_restore_task
 

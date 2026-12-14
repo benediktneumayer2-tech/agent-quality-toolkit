@@ -11,7 +11,6 @@ if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
 Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
 using System;
-using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 public static class AqtUpdateSmoke {
@@ -20,55 +19,34 @@ public static class AqtUpdateSmoke {
 
     private delegate bool VisitWindow(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit, IntPtr data);
-    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
     [DllImport("user32.dll")] private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wparam, StringBuilder text);
 
-    public static IntPtr FindDialog(uint installerPid, int button, int otherButton) {
-        const uint GW_OWNER = 4;
+    public static IntPtr RetryDialog(uint installerPid) {
         var dialog = IntPtr.Zero;
         EnumWindows((window, data) => {
-            GetWindowThreadProcessId(window, out uint windowPid);
-            // The main installer window also has an IDOK button. NSIS owns its message boxes.
-            if (windowPid != installerPid || !IsWindowVisible(window) || GetWindow(window, GW_OWNER) == IntPtr.Zero ||
-                !IsWindowVisible(GetDlgItem(window, button)) ||
-                (otherButton != 0 && !IsWindowVisible(GetDlgItem(window, otherButton)))) return true;
+            GetWindowThreadProcessId(window, out uint owner);
+            if (owner != installerPid || !IsWindowVisible(window) ||
+                GetDlgItem(window, 4) == IntPtr.Zero || GetDlgItem(window, 2) == IntPtr.Zero) return true;
             dialog = window;
             return false;
         }, IntPtr.Zero);
         return dialog;
     }
 
-    public static string MessageText(IntPtr dialog) {
-        var text = new StringBuilder(512);
-        var label = FindWindowEx(dialog, IntPtr.Zero, "Static", null);
-        while (label != IntPtr.Zero) {
-            // Read the message from the other process with WM_GETTEXT.
-            if (SendMessage(label, 0x000D, (IntPtr)text.Capacity, text) != IntPtr.Zero) return text.ToString();
-            label = FindWindowEx(dialog, label, "Static", null);
-        }
-        return "";
-    }
-
-    public static bool ClickButton(IntPtr dialog, int button) {
-        // WM_COMMAND with the dialog button's ID.
-        return PostMessageW(dialog, 0x0111, (IntPtr)button, GetDlgItem(dialog, button));
-    }
-
     public static bool ClickRetry(IntPtr dialog) {
-        return ClickButton(dialog, 4);
+        // WM_COMMAND with the IDRETRY button.
+        return PostMessageW(dialog, 0x0111, (IntPtr)4, GetDlgItem(dialog, 4));
     }
 }
 '@
 
-function Invoke-Installer([string] $File, [string] $Arguments, [scriptblock] $DuringRun) {
-    $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+function Invoke-Installer([string] $File, [string] $Arguments, [scriptblock] $DuringRun, [string] $ErrorLog) {
+    $launchOptions = @{}
+    if ($ErrorLog) { $launchOptions.RedirectStandardError = $ErrorLog }
+    $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru @launchOptions
     try {
         if ($DuringRun) { & $DuringRun $process }
         # Wait for the installer itself. /R can leave the relaunched desktop app running.
@@ -105,19 +83,13 @@ function Invoke-WithConstrainedPowerShell([scriptblock] $Run) {
     }
 }
 
-function Wait-InstallerDialog([Diagnostics.Process] $InstallerProcess, [int] $Button, [int] $OtherButton = 0) {
+function Wait-RetryDialog([Diagnostics.Process] $InstallerProcess) {
     $deadline = (Get-Date).AddSeconds(110)
     do {
-        $dialog = [AqtUpdateSmoke]::FindDialog($InstallerProcess.Id, $Button, $OtherButton)
+        $dialog = [AqtUpdateSmoke]::RetryDialog($InstallerProcess.Id)
         if ($dialog -ne [IntPtr]::Zero) { return $dialog }
     } while (!$InstallerProcess.WaitForExit(250) -and (Get-Date) -lt $deadline)
-    return [IntPtr]::Zero
-}
-
-function Wait-RetryDialog([Diagnostics.Process] $InstallerProcess) {
-    $dialog = Wait-InstallerDialog $InstallerProcess 4 2
-    if ($dialog -eq [IntPtr]::Zero) { throw 'Expected a Retry/Cancel dialog' }
-    return $dialog
+    throw 'Expected a Retry/Cancel dialog'
 }
 
 function Start-SessionStandIn([string] $File) {
@@ -277,25 +249,16 @@ if ($Trial -eq 'updater') {
     $foreignFile = Join-Path $runtime 'keep.txt'
     Set-Content -LiteralPath $foreignFile -Value 'Unrelated files belong here.'
     $foreignFiles = @(Get-InstalledFiles $runtime)
-    $observed = @{ Message = '' }
-    $code = Invoke-Installer $Installer '/P /UPDATE' -DuringRun {
-        param($pending)
-        $dialog = Wait-InstallerDialog $pending 1
-        if ($dialog -eq [IntPtr]::Zero) {
-            if (!$pending.HasExited) { throw 'Expected an installer message about the foreign runtime' }
-            return
-        }
-        $observed.Message = [AqtUpdateSmoke]::MessageText($dialog)
-        Write-Host "Installer displayed '$($observed.Message)'"
-        if (![AqtUpdateSmoke]::ClickButton($dialog, 1)) { throw 'Could not dismiss the installer message' }
-    }
+    $errorLog = Join-Path $work 'foreign-runtime.stderr'
+    $code = Invoke-Installer $Installer '/S /UPDATE' -ErrorLog $errorLog
     if (!(Test-Path -LiteralPath $foreignFile -PathType Leaf)) {
         throw "The installer removed a file from the foreign runtime folder (exit $code)"
     }
     Assert-SameFiles $foreignFiles @(Get-InstalledFiles $runtime)
     $expectedMessage = 'AQT could not verify the existing runtime folder. Installation stopped.'
-    if ($code -ne 1 -or $observed.Message -cne $expectedMessage) {
-        throw "Expected the installer to stop with exit 1 and '$expectedMessage', got exit $code and '$($observed.Message)'"
+    $message = ([string](Get-Content -LiteralPath $errorLog -Raw)).Trim()
+    if ($code -ne 1 -or $message -cne $expectedMessage) {
+        throw "Expected the installer to stop with exit 1 and '$expectedMessage', got exit $code and '$message'"
     }
     $null = Get-InstallRoot $baselineVersion
     if ((Test-Path -LiteralPath "${runtime}.installer-old") -or (Test-Path -LiteralPath "${runtime}.installer-old.owned")) {
@@ -303,7 +266,7 @@ if ($Trial -eq 'updater') {
     }
     Remove-Item -LiteralPath $runtime -Recurse -Force
     Move-Item -LiteralPath $savedRuntime -Destination $runtime
-    Write-Host 'PASS (i) Foreign runtime preserved'
+    Write-Host "PASS (i) Foreign runtime preserved. $message"
 }
 
 $cli = Join-Path $runtime 'aqt.exe'
