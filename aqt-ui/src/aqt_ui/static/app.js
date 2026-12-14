@@ -1183,7 +1183,7 @@ function healthSections(data) {
   const verify = h("button", { class: "key small", type: "button", disabled: !!status.verifying }, icon("refresh"), h("span", { text: status.verifying ? t("Verifying…") : t("Verify now") }));
   verify.addEventListener("click", async () => { verify.disabled = true; await post("/api/trail/verify"); pollVerify(); toast(t("Verifying the log…")); });
   const out = [h("section", { class: "detail-part" }, h("h3", { text: t("Audit trail") }),
-    kv([[t("Audit trail"), stWord(status.state, words[status.state])], [t("Entries"), num(status.records)],
+    kv([[t("Audit trail"), [stWord(status.state, words[status.state]), trailScope(status)]], [t("Entries"), num(status.records)],
       [t("Last full check"), check.checked_at ? `${ago(check.checked_at)}${status.appended_since_check ? ` · ${t("{n} newer not yet verified", { n: num(status.appended_since_check) })}` : ""}` : t("not yet")],
       [t("Background service (writer)"), stWord(status.writer.running ? "running" : "missing", status.writer.running ? t("Running") : t("Not running"))],
       [t("Waiting records"), status.writer.spooled ? stWord("warn", t("{n} waiting", { n: status.writer.spooled })) : t("none")],
@@ -2435,6 +2435,22 @@ function recordCounts() {
 const TRAIL_TONE = { intact: "finished", unverified: "later", missing: "later", changed: "blocked", broken: "blocked", problems: "blocked" };
 const TRAIL_STATE_WORDS = { intact: "Log intact", unverified: "Not verified yet", missing: "No log yet", changed: "Changed since the check",
   broken: "Does not verify", problems: "Does not verify" };
+// What the last full check covered, one line under its result: how far the chain, the records since, whether people's
+// signatures were checked (the signer register can be missing or unreadable), how far a verified external time stamp
+// reaches. A field an older core does not send is left out.
+function trailScope(status) {
+  const check = status.check || {};
+  if (!check.checked_at || check.head_seq === null || check.head_seq === undefined || check.first_bad_seq != null) return null;
+  const parts = [t("Chain checked to #{seq}", { seq: num(check.head_seq) })];
+  if (status.appended_since_check) parts.push(t("{n} newer not yet verified", { n: num(status.appended_since_check) }));
+  if (check.register === "unreadable") parts.push(t("signatures of people not checked: signer register unreadable"));
+  else if (check.signatures_unchecked && check.register === "none") parts.push(t("signatures of people not checked: no signer register"));
+  else if (check.signatures_unchecked) parts.push(tn(check.signatures_unchecked, "1 signature of a person not checked", "{n} signatures of people not checked"));
+  if (check.covered_seq !== undefined) {
+    parts.push(check.covered_seq === null ? t("no verified external time stamp") : t("externally time-stamped to #{seq}", { seq: num(check.covered_seq) }));
+  }
+  return h("div", { class: "small", text: parts.join(" · ") });
+}
 // Where the log stands, in a screen: its light, its entries, the last check and time stamp, and Verify again (the regular
 // review and its key only with the quality process).
 function trailScreen(status) {
@@ -2444,7 +2460,7 @@ function trailScreen(status) {
   verify.addEventListener("click", async () => { verify.disabled = true; await post("/api/trail/verify"); pollVerify(); toast(t("Verifying the log…")); });
   const review = moduleOn() ? h("button", { class: "skey", type: "button", onclick: () => reviewSheet() }, icon("list-check"), h("span", { text: t("Review the log…") })) : null;
   return h("div", { class: "screen au-screen trail-state" }, readings([
-    [t("Log"), lampWord(TRAIL_TONE[status.state], t(TRAIL_STATE_WORDS[status.state] || "Not verified yet"))],
+    [t("Log"), [lampWord(TRAIL_TONE[status.state], t(TRAIL_STATE_WORDS[status.state] || "Not verified yet")), trailScope(status)]],
     [t("Entries"), num(status.records)],
     [t("Last full check"), check.checked_at ? ago(check.checked_at) : t("not yet")],
     moduleOn() ? [t("Last review"), status.last_review ? ago(status.last_review) : t("none")] : null,
@@ -2583,7 +2599,9 @@ function trailDetails(status, check) {
   return [
     h("section", { class: "detail-part" }, h("h3", { text: t("Last full check") }),
       h("p", { class: "small break", text: msgOf(check, "summary") || t("Not verified yet.") }),
-      check.checked_at ? kv([[t("Checked"), fmtTime(check.checked_at)], [t("Took"), `${check.seconds ?? "?"} s`], [t("Signatures"), num(check.signatures)], [t("Anchors"), num(check.anchors)],
+      check.checked_at ? kv([[t("Checked"), fmtTime(check.checked_at)], [t("Took"), `${check.seconds ?? "?"} s`],
+        [t("Signatures"), check.signatures_unchecked ? `${num(check.signatures)} · ${t("{n} not checked", { n: num(check.signatures_unchecked) })}` : num(check.signatures)],
+        check.register === "unreadable" ? [t("Signer registry"), `${t("unreadable")}: ${check.register_error || "–"}`] : null, [t("Anchors"), num(check.anchors)],
         status.appended_since_check ? [t("Newer records"), t("{n} newer not yet verified", { n: num(status.appended_since_check) })] : null]) : null,
       msgList(check.problems, check.problem_codes).map((p) => h("p", { class: "small break", text: `${t("Problem:")} ${p}` })),
       msgList(check.warnings, check.warning_codes).map((w) => h("p", { class: "small muted break", text: `${t("Warning:")} ${w}` }))),

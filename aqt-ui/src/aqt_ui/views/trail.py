@@ -356,10 +356,14 @@ class TrailView:
             return {"ok": False, "missing": True, "checked_at": _stamp(), "count": 0, "alcoa": [],
                     "summary": summary, **coded_fields("summary", summary), "problems": [], "warnings": []}
         snapshot = take_snapshot(config.trail_path)        # the bytes this result is about
+        register = {"register": "read"}                    # an unreadable register is not an empty one
         try:
             signer_keys = registry_keys(load_registry())
-        except (ValueError, OSError):
+            if not signer_keys.signers:
+                register["register"] = "none"
+        except (ValueError, OSError) as error:
             signer_keys = {}
+            register = {"register": "unreadable", "register_error": f"{type(error).__name__}: {error}"}
         ca_path = config.section("anchor").get("tsa_ca")
         log_id = config.meta()["log_id"] if config.meta_path.exists() else None
         report = verify_trail(config.trail_path, keys=service_keys(config), checkpoints=config.checkpoints_path,
@@ -378,7 +382,8 @@ class TrailView:
                   "reason": report.reason, **coded_fields("reason", report.reason),
                   "problems": report.problems, "problem_codes": coded_list(report.problems),
                   "warnings": report.warnings, "warning_codes": coded_list(report.warnings), "log_id": log_id,
-                  "signatures": report.signatures, "anchors": report.anchors, "checked_at": _stamp(), "alcoa": alcoa,
+                  "signatures": report.signatures, "signatures_unchecked": report.signatures_unchecked, **register,
+                  "covered_seq": report.covered_seq, "anchors": report.anchors, "checked_at": _stamp(), "alcoa": alcoa,
                   "_snapshot": snapshot}
         changed = snapshot_change(config.trail_path, snapshot)
         if changed:                                        # changed while it was being verified

@@ -144,6 +144,30 @@ def test_trail_session_records_use_a_label_that_fits_unobserved_sessions(app_mod
     assert "Observed session" not in page["words"]
 
 
+def test_the_log_says_what_its_last_check_covered(app_module):
+    """Astra 5: beside "Log intact", how far the chain was checked, the records since, whether people's signatures were
+    checked and how far an external time stamp reaches. An older core without these fields gets the chain only."""
+    check = {"checked_at": TIME, "ok": True, "head_seq": 482, "signatures": 3, "signatures_unchecked": 3,
+             "register": "unreadable", "register_error": "Expecting value: line 1 column 1 (char 0)", "covered_seq": 450}
+    status = {**STATUS, "records": 486, "head_seq": 485, "check": check, "appended_since_check": 3}
+
+    def words(lang="en", **changes):
+        return render(app_module, "/log", lang, overview={**OVERVIEW, "status": {**status, **changes}})["words"]
+
+    assert "Log intact" in words()
+    assert ("Chain checked to #482 · 3 newer not yet verified · signatures of people not checked: signer register "
+            "unreadable · externally time-stamped to #450") in words()
+    assert ("Kette bis #482 geprüft · 3 neuere noch nicht geprüft · Unterschriften von Personen nicht geprüft: Register "
+            "der Unterzeichnenden nicht lesbar · extern zeitgestempelt bis #450") in words("de")
+    missing = {**check, "register": "none", "covered_seq": None}
+    assert ("Chain checked to #482 · signatures of people not checked: no signer register · no verified external time "
+            "stamp") in words(check=missing, appended_since_check=0)
+    some = {**check, "register": "read", "signatures_unchecked": 1}
+    assert "Chain checked to #482 · 1 signature of a person not checked · externally time-stamped to #450" in \
+        words(check=some, appended_since_check=0)
+    assert "Chain checked to #482" in words(check={"checked_at": TIME, "ok": True, "head_seq": 482}, appended_since_check=0)
+
+
 def test_a_link_to_a_held_page_selects_it_whatever_its_state(app_module):
     for path in ("/log/held?item=W2", "/records/held?item=W2"):      # the address of 0.4, and of 0.3's Records
         page = render(app_module, path)
