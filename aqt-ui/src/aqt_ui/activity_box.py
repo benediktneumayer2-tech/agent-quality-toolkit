@@ -462,7 +462,9 @@ class TracedBox:
         fds = [outer_r, outer_w, inner_r, inner_w, gate_r, gate_w]
         try:
             self.trace = TraceStream(log.directory / "trace.pipe", programs)
-            outer = [bwrap, "--unshare-user", "--unshare-pid", "--as-pid-1", "--die-with-parent",
+            # bwrap's own init reaps orphaned tracees. As that reaper, strace would get their exit twice,
+            # and strace 6.19 can then crash after the trace (exit 139).
+            outer = [bwrap, "--unshare-user", "--unshare-pid", "--die-with-parent",
                      "--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc",
                      "--info-fd", str(outer_w)]
             calls = TRACE_CALLS if programs.reads is None else f"{TRACE_CALLS},{READ_TRACE_CALLS}"
