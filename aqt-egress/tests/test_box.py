@@ -832,6 +832,8 @@ def test_activity_linux_own_mounts(env, monkeypatch):
         assert claimed
         box = TracedBox(log, SimpleNamespace(stopped_at=None), args, command, *check_tools(), programs, stderr=diagnostic)
         try:
+            # strace must not reap orphaned tracees: it would get their exit twice and can crash with exit 139.
+            assert (box.proc / "1" / "comm").read_text() == "bwrap\n"
             box.release()
             deadline = time.monotonic() + 15
             while box.process.poll() is None and time.monotonic() < deadline:

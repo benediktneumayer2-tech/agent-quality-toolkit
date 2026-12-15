@@ -1,6 +1,7 @@
 """Normalization and the Activity API without a terminal or a provider account."""
 
 import asyncio
+import errno
 import json
 import socket
 import sys
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from aqt_ui import activity
 from aqt_ui.activity import SessionLog, folder
 from aqt_ui.activity_events import DIFF_BYTES, FileRoot, Programs, file_changes, interim_baseline, manifest
 from aqt_ui.config import UiConfig
@@ -270,6 +272,41 @@ def test_activity_paging_and_filter(env):
     assert core.handle("GET", base + "/events", {"source": "unknown"}).status == 400
     assert core.handle("GET", "/api/sessions", {}).body["sessions"][0]["id"] == sid
     assert core.handle("GET", base, {}).body["id"] == sid
+
+
+def test_activity_events_during_windows_header_replace(env, monkeypatch):
+    """On Windows, os.replace briefly holds the new session.json with delete access, so a read then raises
+    PermissionError. The Sessions view waits for it, and a lasting denial still fails after a bounded wait."""
+    directory = folder() / "test-session"
+    directory.mkdir(parents=True)
+    log = SessionLog(directory)
+    with log.claim():
+        log.emit("program", argv=["fixture"], exit=None)
+        log.save({"observed": "partial"})
+    core = Core(UiConfig(), Mode(False))
+    monkeypatch.setattr(activity, "folder", lambda: directory.parent)
+    monkeypatch.setattr(activity.platform, "IS_WINDOWS", True)
+    read_bytes = Path.read_bytes
+    denials = {"left": 3, "seen": 0}
+
+    def read_header(path):
+        if path == log.header and denials["left"]:
+            denials["left"] -= 1
+            denials["seen"] += 1
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_header)
+    route = "/api/sessions/test-session/events"
+    page = core.handle("GET", route, {"limit": "1000"})
+    assert page.status == 200 and denials["seen"] == 3, page.body
+    assert [row["argv"] for row in page.body["events"]] == [["fixture"]]
+    denials.update(left=10**6, seen=0)
+    assert core.handle("GET", route, {}).status == 500
+    assert denials["seen"] == 51
+    monkeypatch.setattr(activity.platform, "IS_WINDOWS", False)
+    denials.update(seen=0)
+    assert core.handle("GET", route, {}).status == 500 and denials["seen"] == 1
 
 
 @pytest.mark.parametrize("mode,peer", [(Mode(False, explicit=True), ["desktop", "systemd"]),

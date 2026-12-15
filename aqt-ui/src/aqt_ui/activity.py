@@ -150,6 +150,20 @@ def _write_private(path: Path, data: bytes) -> None:
         handle.write(data)
 
 
+def _read_replaced(path: Path) -> bytes:
+    # On Windows, os.replace keeps the new file open with delete access for a moment. A read opened
+    # without delete sharing (all of Python's) then fails with a sharing violation, a PermissionError.
+    # Wait about half a second for that handle; a lasting denial is raised.
+    for _ in range(50):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            if not platform.IS_WINDOWS:
+                raise
+            time.sleep(.01)
+    return path.read_bytes()
+
+
 def _observation_fields(session: dict) -> dict:
     fields = {}
     if "platform" in session or "reads" in session.get("coverage", {}):
@@ -271,7 +285,7 @@ class SessionLog:
             self._append({"update": seq, "fields": fields})
 
     def metadata(self) -> dict:
-        session = json.loads(self.header.read_bytes())
+        session = json.loads(_read_replaced(self.header))
         if session.get("end_reason") in LEGACY_REASONS:
             session["end_reason"] = LEGACY_REASONS[session["end_reason"]]
         return session

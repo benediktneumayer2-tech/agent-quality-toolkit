@@ -60,7 +60,8 @@ def core(log: Path):
             if not answer or answer.get("status") != status:
                 launchers = [p.read_text(encoding="utf-8", errors="replace")[-4000:]
                              for p in folder().glob("*/launcher.log")]
-                raise AssertionError((method, path, answer, launchers))
+                raise AssertionError((method, path, answer, log.read_text(encoding="utf-8", errors="replace")[-4000:],
+                                      launchers))
             return answer["body"]
 
         try:
@@ -284,3 +285,23 @@ def test_windows_system_environment_uses_external_paths(env, monkeypatch):
     cleaned = system_env()
     assert cleaned["PATH"] == cleaned["FOO"] == str(external)
     assert not {"_PYI_APPLICATION_HOME_DIR", "_MEIPASS2", "PYINSTALLER_RESET_ENVIRONMENT", "PYTHONHOME"} & cleaned.keys()
+
+
+def test_windows_session_header_read_waits_for_a_replace(tmp_path):
+    """os.replace (MoveFileExW) holds the new session.json with delete access until it closes its handle.
+    Python's reads do not share delete access, so a read then fails; metadata() waits for the handle."""
+    from aqt_ui.activity import SessionLog
+    from aqt_ui.activity_winfiles import _INVALID_HANDLE, _OPEN_EXISTING, _open, close_handle
+
+    log = SessionLog(tmp_path)
+    log.save({"id": "fixture", "state": "running"})
+    handle = _open(str(log.header), 0x10000, 7, None, _OPEN_EXISTING, 0, None)  # DELETE, shared like MoveFileExW
+    assert handle != _INVALID_HANDLE
+    closer = threading.Timer(.1, close_handle, (handle,))
+    try:
+        with pytest.raises(PermissionError):
+            log.header.read_bytes()
+    finally:
+        closer.start()
+    assert log.metadata()["state"] == "running"
+    closer.join()
