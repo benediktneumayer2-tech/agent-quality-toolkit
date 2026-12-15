@@ -42,6 +42,9 @@ jobs:
           restore-keys: desktop-linux-
       - name: Frozen runtime and bundles
         run: aqt-desktop/scripts/build-bundles.sh
+      - name: Rust unit tests
+        working-directory: aqt-desktop/src-tauri
+        run: cargo test --locked --release --features tauri/custom-protocol
       - name: Smoke run of the AppImage and of the .deb (a cold and a warm start each)
         run: |
           SMOKE_RUNS=2 aqt-desktop/scripts/smoke.sh --appimage aqt-desktop/dist/*.AppImage
