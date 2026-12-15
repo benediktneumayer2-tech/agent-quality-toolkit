@@ -111,9 +111,9 @@ def _refused_file(path: Path) -> Path:
 
 
 @contextmanager
-def _locked_spool_fd(fd: int):
+def _locked_spool_fd(fd: int, *, blocking: bool = True):
     with os.fdopen(fd, "r+b") as handle:
-        platform.lock(handle)
+        platform.lock(handle, blocking=blocking)
         try:
             yield handle
         finally:
@@ -240,7 +240,7 @@ class SpoolBatch:
 
 
 @contextmanager
-def spool_batch(path: str | os.PathLike, *, nofollow: bool = False) -> Iterator[SpoolBatch]:
+def spool_batch(path: str | os.PathLike, *, nofollow: bool = False, blocking: bool = True) -> Iterator[SpoolBatch]:
     path = Path(path)
     opener = platform.open_nofollow if nofollow else platform.open_fd
     try:
@@ -248,7 +248,7 @@ def spool_batch(path: str | os.PathLike, *, nofollow: bool = False) -> Iterator[
     except FileNotFoundError:
         yield SpoolBatch(path, None)
         return
-    with _locked_spool_fd(fd) as handle:
+    with _locked_spool_fd(fd, blocking=blocking) as handle:
         yield SpoolBatch(path, handle)
 
 

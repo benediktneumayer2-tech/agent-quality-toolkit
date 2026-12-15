@@ -4,6 +4,8 @@ import base64
 import json
 import os
 import stat
+import threading
+import time
 from contextlib import closing
 
 import pytest
@@ -73,6 +75,34 @@ def test_drain_keeps_batch_when_socket_serves_another_trail(server, config, monk
     assert drain_local_spool(server.writer) is None
     assert spool_path().read_bytes() == original and config.trail_path.read_bytes() == other_log
     assert not (local.state / "trail.lock").exists()
+
+
+def test_timer_drain_does_not_block_manual_drain(server, config, monkeypatch, capsys):
+    pending = event("manual")
+    spool_append(pending)
+    timer_due, timer_started = threading.Event(), threading.Event()
+    request, service_actions = TrailClient.request, server.service_actions
+
+    def run_due_timer():
+        if timer_due.is_set() and not timer_started.is_set():
+            server._last_drain = time.monotonic() - server.drain_interval_s
+            timer_started.set()
+        service_actions()
+
+    def with_timer(self, payload):
+        reply = request(self, payload)
+        if payload["op"] == "head":
+            timer_due.set()
+            assert timer_started.wait(5)
+        return reply
+
+    monkeypatch.setattr(server, "service_actions", run_due_timer)
+    monkeypatch.setattr(TrailClient, "request", with_timer)
+    monkeypatch.setattr(cli, "_client", lambda cfg, timeout=5: TrailClient(cfg.socket_path, timeout=1))
+    code = cli.main(["drain", "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 0 and result["appended"] == 1 and result["waiting"] == 0, result
+    assert sum(row["id"] == pending["id"] for row in read_records(config.trail_path)) == 1
 
 
 def test_reinit_preserves_existing_log_without_metadata(config):

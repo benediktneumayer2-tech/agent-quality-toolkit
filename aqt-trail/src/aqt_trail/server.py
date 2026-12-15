@@ -38,7 +38,8 @@ def drain_local_spool(writer: TrailWriter, path: str | os.PathLike | None = None
     """Drain a spool file the writer process can read; returns the ``DrainResult`` or None."""
     path = Path(path) if path else spool_path()
     try:
-        with spool_batch(path) as batch:
+        # A manual drain can hold the lock while it waits for the server to accept a request.
+        with spool_batch(path, blocking=False) as batch:
             if not batch.lines:
                 return None
             if path == spool_path():
