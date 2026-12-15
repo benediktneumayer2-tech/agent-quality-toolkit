@@ -459,7 +459,14 @@ def test_journal_masks_secret_arguments_before_writing(tmp_path, argv, expected)
     assert original["argv"] == update["fields"]["argv"] == expected
 
 
-def test_bash_credentials_are_masked_in_the_journal_and_exported_pi_hook(trail, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("credential", "secret"), [
+    pytest.param("name:DUMMY_CURL_PASSWORD", "DUMMY_CURL_PASSWORD", id="unquoted"),
+    pytest.param("'name:DUMMY_QUOTED'", "DUMMY_QUOTED", id="single-quoted"),
+    pytest.param('"name:DUMMY_TWO"', "DUMMY_TWO", id="double-quoted"),
+])
+def test_bash_credentials_are_masked_in_the_journal_and_exported_pi_hook(
+    trail, tmp_path, monkeypatch, credential, secret,
+):
     from io import BytesIO
     from types import SimpleNamespace
 
@@ -468,8 +475,7 @@ def test_bash_credentials_are_masked_in_the_journal_and_exported_pi_hook(trail, 
     from aqt_trail.state import read_records
     from aqt_ui.activity_reports import ToolReports
 
-    secret = b"DUMMY_CURL_PASSWORD"
-    command = f"curl --user=name:{secret.decode()} https://example.invalid"
+    command = f"curl --user={credential} https://example.invalid"
     payload = {"harness": "pi", "hook_event_name": "PreToolUse", "session_id": "pi-test",
                "tool_use_id": "bash-test", "tool_name": "bash", "cwd": str(tmp_path),
                "tool_input": {"command": command}}
@@ -488,11 +494,14 @@ def test_bash_credentials_are_masked_in_the_journal_and_exported_pi_hook(trail, 
 
     rows, _ = log.read()
     program, step = rows.values()
-    contents = {"program line": program["argv"][-1].encode(), "step summary": step["summary"].encode()}
+    excerpt = call["data"]["tool"]["input_excerpt"]
+    contents = {"journal": log.events.read_bytes(), "program line": program["argv"][-1].encode(),
+                "step summary": step["summary"].encode(), "pi input_excerpt": excerpt.encode()}
     contents.update({path.relative_to(bundle).as_posix(): path.read_bytes()
                      for path in bundle.rglob("*") if path.is_file()})
-    assert [name for name, data in contents.items() if secret in data] == []
-    assert "--user=name:[masked]" in call["data"]["tool"]["input_excerpt"]
+    secret_bytes = secret.encode()
+    assert [name for name, data in contents.items() if secret_bytes in data] == []
+    assert json.loads(excerpt)["command"] == command.replace(secret, "[masked]")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Codex's observed launcher is Linux-only")
