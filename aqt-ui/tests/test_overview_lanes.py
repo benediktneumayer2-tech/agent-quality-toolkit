@@ -236,6 +236,11 @@ def test_writer_grace_is_shared_by_overview_and_queue_and_resets(core, clock, tr
     assert lane_state(needs(core)[case_id]) == ("now", "paused")
 
 
+def spool(writer, waiting, unreadable=0, refused=0):
+    writer.update(spooled=waiting + unreadable, spool={"spooled": waiting + unreadable, "waiting": waiting,
+                                                       "unreadable": unreadable, "refused": refused})
+
+
 def test_spool_grace_requires_running_writer_and_resets(core, clock, trail_status):
     writer = trail_status["writer"]
     case_id = "trail:spooled"
@@ -244,21 +249,44 @@ def test_spool_grace_requires_running_writer_and_resets(core, clock, trail_statu
         clock.now = time
         assert lane_state(needs(core)[case_id]) == (lane, state)
 
-    writer.update(running=False, spooled=1)
+    writer["running"] = False
+    spool(writer, 1)
     expect(0, "status", "waiting")
     expect(121, "status", "waiting")
     writer["running"] = True
     expect(121, "status", "waiting")
     expect(241, "status", "waiting")
     expect(242, "later", "backlog")
-    writer["spooled"] = 2
+    spool(writer, 2)
     expect(243, "later", "backlog")
     writer["running"] = False
     expect(244, "status", "waiting")
     writer["running"] = True
     expect(400, "status", "waiting")
     expect(521, "later", "backlog")
-    writer["spooled"] = 0
+    spool(writer, 0)
     assert case_id not in needs(core)
-    writer["spooled"] = 1
+    spool(writer, 1)
     expect(700, "status", "waiting")
+
+
+def test_a_writer_for_another_trail_is_named_and_only_waiting_lines_wait(core, trail_status):
+    """Nachprüfung 5881bee, item 3: a writer that answers for another trail is not "not running" with a restart to do;
+    its case says what Settings says. Only lines that can be filed count as waiting: unreadable and refused lines
+    never do, and do not keep a backlog case open."""
+    writer = trail_status["writer"]
+    message = "The writer serves trail log-other. This trail is log-here."
+    writer.update(running=False, problem=message, identities={"local": "log-here", "writer": "log-other"})
+    entry = needs(core)["trail:writer_down"]
+    assert "not running" not in entry["title"] and "restart" not in entry["detail"].lower()
+    assert entry["detail"] == message and entry["args"]["problem"] == message
+    assert (entry["args"]["writer"], entry["args"]["local"]) == ("log-other", "log-here")
+    writer.pop("problem"), writer.pop("identities")
+    assert "not running" in needs(core)["trail:writer_down"]["title"]
+
+    writer["running"] = True
+    spool(writer, 2, unreadable=1)
+    entry = needs(core)["trail:spooled"]
+    assert entry["args"]["n"] == 2 and entry["title"] == "2 records wait outside the audit trail"
+    spool(writer, 0, unreadable=1, refused=1)
+    assert "trail:spooled" not in needs(core)
