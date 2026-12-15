@@ -17,7 +17,7 @@ from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_contex
                           new_id, new_record, platform, require_human, state_dir, subject)
 from aqt_evidence.sink import (HELD_SPOOL_NOTE, SpoolWriteError, WriterIdentityError, check_writer_identity,
                                egress_spool_base, held_spool_paths, held_spool_summary, local_trail_id,
-                               request_for_trail, shared_spool_base, spool_batch, spool_for_target,
+                               refused_spool_summary, request_for_trail, shared_spool_base, spool_batch, spool_for_target,
                                target_spool_status, unassigned_spools)
 
 from . import __version__, anchors, importers
@@ -151,9 +151,11 @@ def cmd_status(args, config):
             value["last_test_anchor"] = f"{tests[-1]['time']} (TEST ONLY, not counted; --test-tsa counts it)"
     if head:
         value["head"] = head.get("head")
-    text = "\n".join(f"{key}: {item}" for key, item in value.items() if not key.startswith("held_back"))
-    if spool.get("held_back"):
-        text += "\n" + held_spool_summary(spool)
+    text = "\n".join(f"{key}: {item}" for key, item in value.items()
+                     if key not in {"held_back", "held_back_note", "refused_path", "refused_archives"})
+    for summary in (held_spool_summary(spool), refused_spool_summary(spool)):
+        if summary:
+            text += "\n" + summary
     _out(args, value, text)
     return 2 if conflict else 0
 
@@ -379,6 +381,10 @@ def cmd_drain(args, config):
                     value = batch.acknowledge(writer.drain(batch.records, source=str(path)).reply())
     text = (f"appended {value['appended']}, already stored {value['already_stored']}, "
             f"waiting {value['waiting']}, unreadable {value['unreadable']}, refused {value['refused']}")
+    incomplete = args.adopt is not None and (value["refused"] or value["unreadable"])
+    if incomplete:
+        value["ok"] = False
+        text += "\nDelivery incomplete."
     if value.get("refused_path"):
         text += f"\nOriginal lines saved in {value['refused_path']}"
     retained = unassigned_spools(base, socket_path=config.socket_path)
@@ -389,7 +395,9 @@ def cmd_drain(args, config):
     if value.get("error"):
         text += f"\n{value['error']}"
     _out(args, value, text)
-    return 2 if value.get("error") else 0
+    if value.get("error"):
+        return 2
+    return 1 if incomplete else 0
 
 
 def _signers(args):

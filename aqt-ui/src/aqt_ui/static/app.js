@@ -3978,12 +3978,13 @@ function recordingPart(data, setup) {
       if (answer.ok) { await refresh().catch(() => null); route(); } else say(false, recorderProblem(answer));
     })) : null });
   const spool = spoolState(status.writer);
+  const savedPaths = spool.refused_archives?.map((entry) => entry.path) ?? (spool.refused_path ? [spool.refused_path] : []);
   const spoolActions = h("div", {},
     can && running && spool.spooled > 0 && !spool.error ? h("div", { class: "setting-keys" }, wideKey(t("File them now"), "archive", async () => {
       await applyStep("spool"); await refresh().catch(() => null); route();
     })) : null,
-    spool.refused_path ? h("details", { class: "tech" }, h("summary", { text: t("Review saved lines") }),
-      h("p", { class: "small break", text: t("Original lines saved in {file}", { file: spool.refused_path }) })) : null);
+    savedPaths.length ? h("details", { class: "tech" }, h("summary", { text: t("Review saved lines") }),
+      ...savedPaths.map((file) => h("p", { class: "small break", text: t("Original lines saved in {file}", { file }) }))) : null);
   const spooled = spool.spooled || spool.error || spool.unreadable || spool.refused ? settingRow({ label: t("Spool"),
     effect: spool.error ? t("Spool status unknown") : null,
     control: h("span", { class: "age", text: t("Waiting {waiting} · Unreadable {unreadable} · Refused {refused}", {

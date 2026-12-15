@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from aqt_evidence import SinkError, SocketSink, canonical_json, generate_key, platform
-from aqt_evidence.sink import spool_status
+from aqt_evidence.sink import append_spool_bytes, shared_spool_base, spool_status
 from aqt_trail import cli
 from aqt_trail.client import TrailClient, spool_append
 from aqt_trail.config import load_config, spool_path
@@ -213,6 +213,23 @@ def test_socket_drain_archives_originals_and_reports_counts(server, config, caps
     assert cli.main(["status", "--json"]) == 0
     status = json.loads(capsys.readouterr().out)
     assert (status["waiting"], status["unreadable"], status["refused"]) == (0, 1, 1)
+
+
+def test_adopt_reports_incomplete_delivery(server, capsys):
+    path = shared_spool_base()
+    good = canonical_json(event("deliver")) + b"\n"
+    refused = canonical_json({**event("refuse"), "chain": {}}) + b"\n"
+    unreadable = b"\xffbroken\n"
+    append_spool_bytes(path, good + refused + unreadable)
+
+    code = cli.main(["drain", "--adopt", str(path), "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert (result["appended"], result["refused"], result["unreadable"], result["waiting"]) == (1, 1, 1, 0)
+    archive = Path(result["refused_path"])
+    saved = [json.loads(line) for line in archive.read_bytes().splitlines()]
+    assert [base64.b64decode(row["raw_base64"]) for row in saved] == [refused, unreadable]
+    assert path.read_bytes() == b""
+    assert code == 1
 
 
 def test_legacy_drain_keeps_whole_batch_when_refusals_have_no_positions(config, monkeypatch, capsys):

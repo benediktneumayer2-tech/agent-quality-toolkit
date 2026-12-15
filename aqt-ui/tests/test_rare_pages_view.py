@@ -134,6 +134,18 @@ def test_settings_shows_archived_spool_without_a_send_action(app_module, lang, c
     assert "File them now" not in page["words"] and "Jetzt übernehmen" not in page["words"]
 
 
+def test_recording_settings_lists_all_refusal_archives(app_module):
+    paths = ["/tmp/shared/spool.refused.jsonl", "/tmp/egress/spool.refused.jsonl"]
+    spool = {"spooled": 0, "waiting": 0, "unreadable": 1, "refused": 1, "refused_archives": [
+        {"path": paths[0], "refused": 1, "unreadable": 0},
+        {"path": paths[1], "refused": 0, "unreadable": 1},
+    ]}
+    overview = {**OVERVIEW, "status": {**STATUS, "writer": {**STATUS["writer"], "spool": spool}}}
+    page = render(app_module, "/settings", overview=overview)
+    assert "Waiting 0 · Unreadable 1 · Refused 1" in page["words"]
+    assert all(path in page["text"] for path in paths)
+
+
 def test_settings_shows_an_unknown_spool_count(app_module):
     spool = {"spooled": None, "waiting": None, "unreadable": None, "refused": None, "error": "could not read spool"}
     overview = {**OVERVIEW, "status": {**STATUS, "writer": {**STATUS["writer"], "spooled": None, "spool": spool}}}
