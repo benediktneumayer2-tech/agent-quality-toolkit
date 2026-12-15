@@ -16,7 +16,7 @@ from pathlib import Path
 from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_context, load_public_key, load_signer,
                           new_id, new_record, platform, require_human, state_dir, subject)
 from aqt_evidence.sink import (SpoolWriteError, WriterIdentityError, local_trail_id, request_for_trail, shared_spool_base,
-                               spool_batch, spool_for_target, spool_status, trail_metadata_path)
+                               spool_batch, spool_for_target, spool_status, trail_metadata_path, unassigned_spools)
 
 from . import __version__, anchors, importers
 from .alcoa import alcoa_report, export_dry_run, render as render_alcoa
@@ -359,9 +359,10 @@ def cmd_drain(args, config):
     if value.get("refused_path"):
         for archive in value.get("refused_paths", [value["refused_path"]]):
             text += f"\nOriginal lines saved in {archive}"
-    if base.is_file() and base.stat().st_size:
-        value["unassigned_path"] = str(base)
-        text += f"\nRecords with no trail identity are kept in {base}"
+    retained = unassigned_spools(base)
+    if retained:
+        value["unassigned_paths"] = retained
+        text += "".join(f"\nRecords with no trail identity are kept in {path}" for path in retained)
     if value.get("error"):
         text += f"\n{value['error']}"
     _out(args, value, text)

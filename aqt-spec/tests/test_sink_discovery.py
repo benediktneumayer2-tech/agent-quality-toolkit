@@ -170,10 +170,17 @@ def test_existing_log_without_identity_still_spools(env):
     trail = init_trail(env)
     (trail / "trail.json").unlink()
     (trail / "trail.jsonl").write_text("{}\n")
+    legacy = state_dir() / "spool" / "spool.jsonl"
+    legacy.parent.mkdir()
+    legacy.write_text(json.dumps(record()) + "\n", encoding="utf-8")
+    original = legacy.read_bytes()
+    writer = env.start()
 
     first = record()
     assert resolve_sink()["kind"] == "unix"
     open_sink().append(first)
+    assert writer.requests == [{"op": "ping"}]
+    assert legacy.read_bytes() == original  # Older writers can still drain this file.
     assert list(read_jsonl(spool_file())) == [first]
     assert not (state_dir() / "evidence.jsonl").exists()
 

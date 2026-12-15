@@ -113,9 +113,22 @@ def spool_for_target(path: Path, log_id: str | None, *, socket_path: str | os.Pa
     elif socket_path is not None:
         target = "socket:" + os.path.normcase(os.path.abspath(socket_path))
     else:
-        return path
+        # A 0.4.0 writer still drains the original filename.
+        return path.with_suffix(".unassigned.jsonl")
     digest = hashlib.sha256(target.encode("utf-8", "surrogatepass")).hexdigest()
     return path.with_name(f"{path.stem}.{digest}{path.suffix}")
+
+
+def unassigned_spools(base: Path) -> list[str]:
+    """Where legacy or newly buffered records without a destination are being held."""
+    retained = []
+    for path in (base, spool_for_target(base, None)):
+        try:
+            if path.is_file() and path.stat().st_size:
+                retained.append(str(path))
+        except OSError:
+            continue
+    return retained
 
 
 def selected_spool(path: Path, *, meta_path: Path | None = None,
@@ -124,7 +137,7 @@ def selected_spool(path: Path, *, meta_path: Path | None = None,
     try:
         log_id = local_trail_id(meta_path or state / "trail.json")
     except WriterIdentityError:
-        return path  # local history without a usable identity can only hold unassigned records
+        return spool_for_target(path, None)
     sink = os.environ.get("AQT_SINK", "")
     socket_path = socket_path or (sink[5:] if sink.startswith("unix:") else default_socket)
     return spool_for_target(path, log_id, socket_path=socket_path)
