@@ -1286,7 +1286,7 @@ precedence. [Trail config](../aqt-trail/src/aqt_trail/config.py),
 
 | Owner | Default files and relevant overrides |
 | --- | --- |
-| Evidence routing | `<state>/evidence.jsonl`, `<state>/spool/spool.jsonl`. `AQT_SINK` sets the sink and `AQT_EVIDENCE` sets the list of read paths with the OS path separator. [Sinks](../aqt-spec/src/aqt_evidence/sink.py) |
+| Evidence routing | `<state>/evidence.jsonl` and queues under `<state>/spool/`, usually named `spool.<hash>.jsonl`. `aqt-trail status --json` lists held paths. `AQT_SINK` sets the sink and `AQT_EVIDENCE` sets the list of read paths with the OS path separator. [Sinks](../aqt-spec/src/aqt_evidence/sink.py) |
 | Trail | `<state>/trail/` with `trail.jsonl`, `trail.json` metadata, `trail.lock`, `checkpoints.jsonl`, service keys, review worksheets and optional test TSA material. `AQT_TRAIL_STATE` and `[trail].state` can set the directory. Separate-user readers can write worksheets to `<state>/trail-reviews/`. [Config](../aqt-trail/src/aqt_trail/config.py), [state](../aqt-trail/src/aqt_trail/state.py), [review command](../aqt-trail/src/aqt_trail/cli.py) |
 | Signoff | `<config>/signers.json` and `<config>/keys/`. `AQT_SIGNERS` and `AQT_KEYS_DIR` can override them. `<state>/signoff/signoff.db` holds the action index and pending records. See `AQT_SIGNOFF_CONFIG` and `AQT_SIGNOFF_STATE`. [Settings](../aqt-signoff/src/aqt_signoff/settings.py), [action state](../aqt-signoff/src/aqt_signoff/core.py) |
 | Change | `<git-dir>/aqt-change/` with plan state, objects, logs, finish attempts and `records.jsonl`. Outside Git it uses `<state>/change/<root-hash>/` unless `AQT_CHANGE_STATE` supplies the path. [Ledger](../aqt-change/src/aqt_change/ledger.py) |

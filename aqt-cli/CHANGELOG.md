@@ -12,7 +12,7 @@
 - Newly created service definitions restart the background recorder after an unexpected exit. Deliberate service stops stay stopped.
 - `aqt setup` names an unreadable `trail.toml` and stops before applying any steps. Setup also reports missing trail metadata when a local log exists and stops if the running writer serves a different trail.
 - Project setup refuses protected folders and symlinks that lead outside the project. If project settings are unreadable, the command names the file and explains how to repair it.
-- `aqt status` shows held-back queues, unreadable and refused counts, and paths to the saved originals. Queues stay visible when the socket changes or trail metadata is missing. A queue being filed shows an unknown count, and backup copies are ignored.
+- `aqt status` shows held-back queues, unreadable and refused counts, and paths to the saved originals. Queues stay visible when the socket changes or trail metadata is missing. A held queue being filed shows an unknown count. Status still waits for the active queue's lock. Backup copies are ignored.
 
 ### Known limits
 

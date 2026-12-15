@@ -47,8 +47,9 @@ payload of `review sign` (`head`, `findings` with `query`, `severity`, `record_i
 detached `signature` with `statement.signer`, `statement.subject` and `key`); client `trail.refused` records need
 `attempted_action`, `reason_code` and `agent_markers`. A drain stores each record id once: a repeat with the
 same content counts as already stored, one with other content is refused (`duplicate_id`).
-`aqt_evidence.SocketSink` and `aqt_trail.client.TrailClient` both speak it; the client spools to
-`$XDG_STATE_HOME/aqt/spool/spool.jsonl` when the socket is unavailable.
+`aqt_evidence.SocketSink` and `aqt_trail.client.TrailClient` both use this protocol. When the socket is
+unavailable, the client queues records under `$XDG_STATE_HOME/aqt/spool/` in files usually named
+`spool.<hash>.jsonl`. Older installs may have `spool.jsonl`. Run `aqt-trail status --json` to find held paths.
 
 ## Records written by aqt-trail
 

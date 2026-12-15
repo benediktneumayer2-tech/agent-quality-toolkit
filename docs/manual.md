@@ -71,7 +71,7 @@ The desktop app holds the whole toolkit as one program: the pages of aqt-ui (4.9
 
 **Without the app.** `aqt ui` (4.9) serves the same pages as a local web page in your browser, for a machine where the app does not run.
 
-**A new version** installs the same way as the first. Install the `.deb` with `apt install`, replace the AppImage, drag the app from the `.dmg` into *Applications* again, or run the Windows installer. Install while your agents are idle because calls made during the update are not recorded. On Windows, the installer stops the recorder and asks you to close any AQT session that is still running. On Linux and macOS, sign out and back in after installing, or restart the recorder as in [1.7](#17-update). Once updates are switched on for the releases, *Settings* shows a dot when a new version is out. After you agree, the app downloads the update, checks its signature and installs it when it next starts.
+**A new version** installs the same way as the first. Install the `.deb` with `apt install`, replace the AppImage, drag the app from the `.dmg` into *Applications* again, or run the Windows installer. Install while your agents are idle because calls made during the update are not recorded. On Windows, the installer stops the recorder and asks you to close any AQT session that is still running. On Linux and macOS, sign out and back in after installing, or restart the recorder as in [1.7](#17-update). A build with an update key checks GitHub about a minute after startup and then daily. *Settings* shows a dot when it finds a new version. After you agree, the app downloads the update, checks its signature and installs it when it next starts.
 
 ### 1.1 Prerequisites for a clone
 
@@ -276,7 +276,7 @@ The tools follow the XDG convention: settings in `$XDG_CONFIG_HOME` (default `~/
 | `~/.config/aqt/*.toml` | One configuration file per tool: `trail.toml`, `signoff.toml`, `quarantine.toml`, `change.toml`, `capa.toml`, `validate.toml`, `sensei.toml`, `ui.toml`, `egress.toml` | Yes (no edits) |
 | `~/.config/aqt/sensei/owner.token` | aqt-sensei owner token | Yes |
 | `~/.local/state/aqt/trail/` | `trail.jsonl` (the log), `checkpoints.jsonl`, `keys/service.key` (the writer's key, unencrypted), `reviews/` | Yes (service key) |
-| `~/.local/state/aqt/spool/spool.jsonl` | Records waiting for the writer | — |
+| `~/.local/state/aqt/spool/` | Records waiting for the writer, usually in `spool.<hash>.jsonl`. `aqt trail status --json` lists held paths. | — |
 | `~/.local/state/aqt/evidence.jsonl` | The log when no trail writer is used | — |
 | `~/.local/state/aqt/quarantine/` | Journal and case files with the withheld content | Yes (no reading) |
 | `~/.local/state/aqt/signoff/`, `capa/`, `validate/`, `sensei/` | Working indexes, validation runs, advisor homes | — |
@@ -1351,10 +1351,14 @@ aqt-trail event --action note --reason "server restarted for patching" --subject
 
 #### Recover held-back records
 
-1. Find the file under **More → Settings → Recording → Review held files**, in `aqt-trail status --json` under `held_back`, or in `aqt-egress status` for egress records. Leave it where it is unless you can confirm that **every line in the file belongs to the same trail**. Leave a file of mixed or unclear origin in place.
-2. Select that trail and make sure its writer is running. Run `aqt-trail head --json` and confirm that `log_id` is the intended destination. For a spool tied to a trail ID, select the matching trail and restore its original `trail.json` alongside the log if the metadata is missing.
-3. Run `aqt-trail drain --adopt "PATH"` with the exact path from status. For a spool tied to a former socket, use `aqt-trail drain --adopt "PATH" --former-address "unix:/previous/socket"`. A plain `drain` leaves held files in place. When the destination is the system service, use `aqt-trail --config /etc/aqt/trail.toml head --json` and `aqt-trail --config /etc/aqt/trail.toml drain --adopt "PATH"` with the same options. If the clients still select the old user trail, set `AQT_TRAIL_STATE=/var/lib/aqt-trail` for them and check any `[trail].state` override as in [3.8](#38-optional-separate-user-mode-for-the-trail).
-4. Exit 1 from adoption means delivery was incomplete because lines were refused or unreadable. Run `status --json` again with the same trail and configuration and check the counts and paths under `refused_archives`. Review and resolve the saved lines. Once the intended CAPA evidence is in the trail, run `aqt-capa rebuild` to refresh the index.
+With the desktop app, use `aqt` or `aqt-toolkit`. The standalone packages provide `aqt-trail`, `aqt-egress` and `aqt-capa`.
+
+1. Find the file under **More → Settings → Recording → Review held files**, in `aqt trail status --json` under `held_back`, or in `aqt egress status` for egress records. Adopt the file only if you can confirm that **every line belongs to the same trail**. Leave a file of mixed or unclear origin in place.
+2. Select that trail on the machine that holds the file and make sure its writer is running. Run `aqt trail head --json` and confirm that `log_id` is the intended destination. For a spool tied to a trail ID, select the matching trail and restore its original `trail.json` alongside the log if the metadata is missing.
+3. Run `aqt trail drain --adopt "PATH"` with the exact path from status. For a spool tied to a former socket, use `aqt trail drain --adopt "PATH" --former-address "unix:/previous/socket"`. A plain `drain` leaves held files in place.
+4. Run `aqt trail status --json` again with the same trail and configuration. Exit 1 from adoption means delivery was incomplete because lines were refused or unreadable. Check the counts and paths under `refused_archives` and resolve the saved lines. Once the intended CAPA evidence is in the trail, run `aqt capa rebuild` if you need to refresh the index.
+
+**System service.** Run `aqt-trail --config /etc/aqt/trail.toml status --json` to find the held path and again to check the result. Check the destination with `aqt-trail --config /etc/aqt/trail.toml head --json` and adopt with `aqt-trail --config /etc/aqt/trail.toml drain --adopt "PATH"` and the same options. If clients still select the old user trail, set `AQT_TRAIL_STATE=/var/lib/aqt-trail` for them and check any `[trail].state` override as in [3.8](#38-optional-separate-user-mode-for-the-trail).
 
 #### Verify
 
@@ -1612,7 +1616,7 @@ The environment must use Python 3.12 or newer. If `.venv/bin/python --version` s
 
 #### What is recorded, and how long it is kept
 
-Records go where all AQT records go (3.3): to the trail writer when one runs, otherwise to the fallback file. While a trail's writer does not answer, they wait in aqt-egress's own spool (`~/.local/state/aqt/egress/spool.jsonl`, hidden in the box) and move into the trail at the start and the end of every session, or with **[agent or you]** `aqt egress drain`:
+Records follow the usual evidence route (3.3). While the selected trail's writer does not answer, they wait in aqt-egress's own queue, usually a `spool.<hash>.jsonl` file under `~/.local/state/aqt/egress/`, hidden in the box. `aqt egress status` lists held paths. The queue for the selected trail drains at the start and end of every session, or with **[agent or you]** `aqt egress drain`:
 
 ```text
 $ aqt egress drain
@@ -1893,7 +1897,7 @@ Then `aqt status` again. The processes inside the box or the advisor sandbox sti
 
 **Does it work with Codex or pi?** Both can use AQT's command-line tools, import past sessions and report from connected folders. AQT can start observed Codex on Linux and macOS, and observed pi on Linux, macOS and Windows. See [Record agent sessions](#record-agent-sessions) for what each adapter reports and when it can refuse a call.
 
-**Does anything leave my machine?** Only two things, and only when you configure them: RFC 3161 anchors send the 32-byte head hash to the TSA you chose, and aqt-sensei advisors talk to their model vendor. Everything else runs offline. aqt-egress sends nothing of its own: it forwards what the command in its box sends.
+**Does anything leave my machine?** A desktop build with an update key checks GitHub about a minute after startup and then once a day. It downloads the update package only after you agree. If you connect another machine, the app uses SSH. RFC 3161 anchors send the 32-byte head hash to the TSA you chose, and aqt-sensei advisors can contact their model vendor. aqt-egress forwards traffic from the command in its box.
 
 **Can I delete a wrong record?** No. The trail is append-only, and deleting would break verification. Record a correction instead: a new decision, `aqt-signoff invalidate` for a signature, or `aqt-trail event` with a reason.
 

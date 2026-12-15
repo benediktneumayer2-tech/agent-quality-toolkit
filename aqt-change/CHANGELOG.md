@@ -2,7 +2,7 @@
 
 ## 0.5.0 — 2026-12-09
 
-- Version bump only, to match the other AQT packages.
+- Reports describe how AQT supports quality-management practices and your responsibility for validating your own system for its intended use.
 
 ## 0.4.0 — 2026-12-04
 
