@@ -68,6 +68,7 @@ def test_stub_sink_on_the_trail_is_ok(monkeypatch):
 
 
 def test_spooled_records_are_a_warning_with_drain_as_fix():
+    init_state(load_config())
     spool_file().parent.mkdir(parents=True)
     spool_file().write_text('{"id": "rec_1"}\n{"id": "rec_2"}\n')
     spool = by_id(run_checks(Context()))["spool"]
@@ -76,10 +77,78 @@ def test_spooled_records_are_a_warning_with_drain_as_fix():
 
 
 def test_unreadable_spool_is_not_reported_empty():
+    init_state(load_config())
     spool_file().mkdir(parents=True)
     spool = checks.check_spool(Context())
     assert spool.result == "warn" and "cannot read" in spool.explanation
     assert spool.data["waiting"] is None
+
+
+def test_upgrade_keeps_capa_case_until_legacy_spool_is_adopted(start_writer, capsys):
+    from aqt_capa.capa import Capa
+    from aqt_capa.cli import main as capa_main
+    from aqt_capa.config import load_config as capa_config
+    from aqt_evidence import JsonlSink, read_jsonl
+    from aqt_evidence.sink import shared_spool_base
+    from aqt_trail.cli import main as trail_main
+
+    config = load_config()
+    init_state(config, log_id="trail_upgrade")
+    legacy = shared_spool_base()
+    # 5881bee's offline SocketSink wrote the same canonical JSON line to this shared file.
+    capa = Capa(capa_config(), sink=JsonlSink(legacy))
+    opened = capa.new_deviation(title="Missing test evidence", description=None, severity="minor", category="tool")
+    assert [row["dev_id"] for row in capa.list()] == ["DEV-0001"]
+    capa.store.db.close()
+    assert list(read_jsonl(legacy)) == [opened]
+    original = legacy.read_bytes()
+
+    start_writer()
+    assert capa_main(["rebuild"]) == 2
+    error = capsys.readouterr().err
+    assert "DEV-0001" in error and str(legacy) in error
+    assert capa_main(["list", "--json"]) == 0
+    assert [row["dev_id"] for row in json.loads(capsys.readouterr().out)] == ["DEV-0001"]
+
+    assert trail_main(["status", "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    held = [{"path": str(legacy), "records": 1}]
+    assert status["waiting"] == 0 and status["held_back"] == held
+    spool = checks.check_spool(Context())
+    assert spool.result == "warn" and not spool.can_apply
+    assert spool.data["held_back"] == held and str(legacy) in spool.explanation
+    assert legacy.read_bytes() == original
+
+    adopt = ["drain", "--adopt", str(legacy), "--json"]
+    assert trail_main(adopt) == 0
+    assert json.loads(capsys.readouterr().out)["appended"] == 1
+    assert legacy.read_bytes() == b""
+
+    # A writer can commit the record before the client acknowledges the batch.
+    legacy.write_bytes(original)
+    assert capa_main(["rebuild", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"replayed": 1}
+    for stored in (1, 0):
+        assert trail_main(adopt) == 0
+        reply = json.loads(capsys.readouterr().out)
+        assert reply["appended"] == 0 and reply["already_stored"] == stored
+    assert legacy.read_bytes() == b""
+    assert sum(row["id"] == opened["id"] for row in read_jsonl(config.trail_path)) == 1
+    assert capa_main(["show", "DEV-0001", "--json"]) == 0
+    assert [row["id"] for row in json.loads(capsys.readouterr().out)["timeline"]] == [opened["id"]]
+
+
+def test_status_warns_about_legacy_spool_with_no_deliverable_records():
+    from aqt_evidence.sink import shared_spool_base
+
+    legacy = shared_spool_base()
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text('{"id":"rec_old"}\n', encoding="utf-8")
+    spool = checks.check_spool(Context())
+    assert spool.result == "warn" and not spool.can_apply
+    assert spool.data["waiting"] == 0
+    assert spool.data["held_back"] == [{"path": str(legacy), "records": 1}]
+    assert str(legacy) in spool.explanation and "--adopt" in spool.explanation
 
 
 def test_setup_reports_missing_private_key_for_an_offline_writer():

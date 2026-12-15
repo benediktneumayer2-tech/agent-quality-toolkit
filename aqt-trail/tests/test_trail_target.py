@@ -10,11 +10,11 @@ from contextlib import contextmanager
 import pytest
 
 from aqt_evidence import SocketSink, canonical_json, open_sink, platform, state_dir, verify_chain
-from aqt_evidence.sink import append_spool_bytes
+from aqt_evidence.sink import append_spool_bytes, shared_spool_base, spool_for_target
 from aqt_trail import cli
 from aqt_trail.client import TrailClient, spool_append
 from aqt_trail.config import load_config
-from aqt_trail.state import init_state, read_records, service_keys
+from aqt_trail.state import init_state, open_writer, read_records, service_keys
 
 from conftest import event
 
@@ -158,6 +158,67 @@ def test_offline_drain_keeps_other_trails_and_legacy_records(config, monkeypatch
     assert legacy.read_bytes() == original
 
 
+@pytest.mark.parametrize("kind", ["unassigned", "socket", "private"])
+def test_held_spool_is_reported_and_requires_adoption(env, request, capsys, kind):
+    config = load_config()
+    pending = event(kind)
+    if kind == "unassigned":
+        config = request.getfixturevalue("config")
+        # A previous writer left history, but the client cannot read the local identity.
+        with open_writer(config) as writer:
+            writer.write_internal("trail.event", "previous")
+        metadata = config.meta_path.read_bytes()
+        config.meta_path.unlink()
+        path = spool_for_target(shared_spool_base(), None)
+        TrailClient(config.socket_path).append(pending)
+        config.meta_path.write_bytes(metadata)
+    elif kind == "socket":
+        path = spool_for_target(shared_spool_base(), None, socket_path=config.socket_path)
+        TrailClient(config.socket_path).append(pending)
+        assert cli.main(["status", "--json"]) == 0
+        status = json.loads(capsys.readouterr().out)
+        assert status["waiting"] == 0 and status["held_back"] == [{"path": str(path), "records": 1}]
+    else:
+        path = spool_for_target(state_dir() / "egress" / "spool.jsonl", None, socket_path=config.socket_path)
+        append_spool_bytes(path, canonical_json(pending) + b"\n")
+    original = path.read_bytes()
+    request.getfixturevalue("server")
+    assert cli.main(["drain", "--json"]) == 0
+    drained = json.loads(capsys.readouterr().out)
+    assert drained["appended"] == 0 and path.read_bytes() == original
+    if kind != "private":
+        assert str(path) in drained["unassigned_paths"]
+    assert cli.main(["status", "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["waiting"] == 0 and status["held_back"] == [{"path": str(path), "records": 1}]
+    assert "--adopt" in status["held_back_note"]
+    assert cli.main(["drain", "--adopt", str(path)]) == 0
+    assert path.read_bytes() == b""
+    assert sum(row["id"] == pending["id"] for row in read_records(config.trail_path)) == 1
+
+
+@pytest.mark.parametrize("command", ["head", "status", "drain"])
+def test_cli_reports_a_foreign_writer(server, config, monkeypatch, capsys, command):
+    local = load_config(state=config.state.with_name("local"))
+    init_state(local, log_id="trail_local")
+    monkeypatch.setenv("AQT_SINK", f"unix:{config.socket_path}")
+    args = [command, "--state", str(local.state), "--json"]
+    legacy = shared_spool_base()
+    original = canonical_json(event("unknown-target")) + b"\n"
+    append_spool_bytes(legacy, original)
+    if command == "drain":
+        args += ["--adopt", str(legacy)]
+    assert cli.main(args) == 2
+    output = capsys.readouterr()
+    assert all(ident in output.out + output.err for ident in ("trail_test", "trail_local"))
+    if command == "status":
+        value = json.loads(output.out)
+        assert value["writer"] == "conflict" and "head" not in value and value["head_seq"] is None
+    else:
+        assert server.writer.head not in output.out
+    assert legacy.read_bytes() == original
+
+
 @pytest.mark.parametrize("client_type", [TrailClient, SocketSink])
 def test_append_checks_identity_before_sending_to_an_old_writer(config, monkeypatch, client_type):
     client = client_type(config.socket_path)
@@ -175,7 +236,7 @@ def test_append_checks_identity_before_sending_to_an_old_writer(config, monkeypa
     assert ops == ["head"]
 
 
-def test_external_spool_can_be_drained_using_the_writer_config(server, config, tmp_path, monkeypatch):
+def test_external_spool_can_be_adopted_using_the_writer_config(server, config, tmp_path, monkeypatch):
     settings = tmp_path / "external-writer.toml"
     address = config.socket_path
     settings.write_text(f"[trail]\nstate = {json.dumps(str(config.state))}\n"
@@ -194,7 +255,10 @@ def test_external_spool_can_be_drained_using_the_writer_config(server, config, t
     finally:
         server.writer.failed = None
 
+    path = spool_for_target(shared_spool_base(), None, socket_path=address)
     assert cli.main(["drain", "--config", str(settings)]) == 0
+    assert path.stat().st_size > 0
+    assert cli.main(["drain", "--config", str(settings), "--adopt", str(path)]) == 0
     ids = {row["id"] for row in read_records(config.trail_path)}
     assert {direct["id"], pending["id"]} <= ids
     assert not client_state.exists() and not config.key_path.exists()
