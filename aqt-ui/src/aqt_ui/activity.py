@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -271,7 +272,17 @@ class SessionLog:
             self._append({"update": seq, "fields": fields})
 
     def metadata(self) -> dict:
-        session = json.loads(self.header.read_bytes())
+        # A concurrent replace can hold a delete handle that the Windows CRT read cannot share.
+        for attempt in range(11):
+            try:
+                raw = self.header.read_bytes()
+                break
+            except PermissionError as error:
+                if (not platform.IS_WINDOWS or attempt == 10 or error.errno != errno.EACCES
+                        or getattr(error, "winerror", None) not in (None, 32)):
+                    raise
+                time.sleep(.01)
+        session = json.loads(raw)
         if session.get("end_reason") in LEGACY_REASONS:
             session["end_reason"] = LEGACY_REASONS[session["end_reason"]]
         return session

@@ -60,7 +60,8 @@ def core(log: Path):
             if not answer or answer.get("status") != status:
                 launchers = [p.read_text(encoding="utf-8", errors="replace")[-4000:]
                              for p in folder().glob("*/launcher.log")]
-                raise AssertionError((method, path, answer, launchers))
+                raise AssertionError((method, path, answer, log.read_text(encoding="utf-8", errors="replace")[-4000:],
+                                      launchers))
             return answer["body"]
 
         try:
