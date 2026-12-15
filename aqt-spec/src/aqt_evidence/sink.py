@@ -125,7 +125,8 @@ def spool_for_target(path: Path, log_id: str | None, *, socket_path: str | os.Pa
     return path.with_name(f"{path.stem}.{digest}{path.suffix}")
 
 
-HELD_SPOOL_NOTE = "The destination trail is unknown. Confirm the trail, then run aqt-trail drain --adopt PATH."
+HELD_SPOOL_NOTE = ("The destination trail is unknown. Confirm the trail, then run aqt-trail drain --adopt PATH. "
+                   "For a former socket, add --former-address unix:PATH.")
 
 
 def held_spool_paths(base: Path, *, socket_path: str | os.PathLike | None = None) -> tuple[Path, ...]:
@@ -310,34 +311,45 @@ def spool_batch(path: str | os.PathLike, *, nofollow: bool = False, blocking: bo
         yield SpoolBatch(path, handle)
 
 
+def _count_refused_archive(status: dict, archive: Path) -> None:
+    try:
+        fd = platform.open_nofollow(archive, os.O_RDONLY)
+        with os.fdopen(fd, "rb") as handle:
+            unreadable, refused = 0, 0
+            for row in _spool_lines(handle):
+                if row.error or not isinstance(row.record, dict):
+                    raise ValueError(f"{archive} has unreadable lines")
+                if row.record.get("code") == "unreadable":
+                    unreadable += 1
+                else:
+                    refused += 1
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as error:
+        status.update(unreadable=None, refused=None)
+        status.setdefault("error", f"cannot read refused spool: {error}")
+        return
+    status.setdefault("refused_archives", []).append(
+        {"path": str(archive), "unreadable": unreadable, "refused": refused})
+    for key, count in (("unreadable", unreadable), ("refused", refused)):
+        if status[key] is not None:
+            status[key] += count
+
+
 def spool_status(path: str | os.PathLike, *, nofollow: bool = False) -> dict:
     """Count waiting, unreadable and refused lines without exposing the saved originals."""
     path = Path(path)
+    archive = _refused_file(path)
     status = {"spooled": None, "waiting": None, "unreadable": None, "refused": None}
     try:
         with spool_batch(path, nofollow=nofollow) as batch:
             status.update(batch.counts(), spooled=len(batch.lines))
-            archive = _refused_file(path)
-            try:
-                fd = platform.open_nofollow(archive, os.O_RDONLY)
-                with os.fdopen(fd, "rb") as handle:
-                    unreadable, refused = 0, 0
-                    for row in _spool_lines(handle):
-                        if row.error or not isinstance(row.record, dict):
-                            raise ValueError(f"{archive} has unreadable lines")
-                        if row.record.get("code") == "unreadable":
-                            unreadable += 1
-                        else:
-                            refused += 1
-                    status["unreadable"] += unreadable
-                    status["refused"] = refused
-                status["refused_path"] = str(archive)
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError) as error:
-                status.update(refused=None, error=f"cannot read refused spool: {error}")
+            _count_refused_archive(status, archive)
     except OSError as error:
         status["error"] = f"cannot read spool: {error}"
+        _count_refused_archive(status, archive)
+    if status.get("refused_archives"):
+        status["refused_path"] = str(archive)
     return status
 
 
@@ -349,25 +361,49 @@ def _known_spool(base: Path, meta_path: Path) -> Path | None:
     return spool_for_target(base, log_id) if log_id is not None else None
 
 
+def _spool_paths_for_status(base: Path, socket_path) -> tuple[Path, ...]:
+    known = held_spool_paths(base, socket_path=socket_path)
+    pattern = f"{base.stem}.*{base.suffix}"
+    archive_suffix = f".refused{base.suffix}"
+    other = sorted(path for path in base.parent.glob(pattern) if not path.name.endswith(archive_suffix) and path.is_file())
+    # An archive can outlast the queue it came from. Reverse the archive filename to find its queue.
+    archived = sorted(base.with_name(archive.name.removesuffix(archive_suffix) + base.suffix)
+                      for archive in _refused_file(base).parent.glob(pattern)
+                      if archive.name.endswith(archive_suffix) and archive.is_file())
+    return tuple(dict.fromkeys((*known, *other, *archived)))
+
+
 def target_spool_status(*, base: Path | None = None, meta_path: Path | None = None,
                         socket_path: str | os.PathLike | None = None,
                         nofollow: bool = False) -> dict:
     """Count the active queue and show held files, including private egress files in trail status."""
     active_base = base or shared_spool_base()
-    path = _known_spool(active_base, meta_path or trail_metadata_path())
-    status = (spool_status(path, nofollow=nofollow) if path is not None
+    metadata = meta_path or trail_metadata_path()
+    active = _known_spool(active_base, metadata)
+    status = (spool_status(active, nofollow=nofollow) if active is not None
               else {"spooled": 0, "waiting": 0, "unreadable": 0, "refused": 0})
-    paths = held_spool_paths(active_base, socket_path=socket_path)
+    paths = _spool_paths_for_status(active_base, socket_path)
+    bound = {active}
     if base is None:
-        paths += held_spool_paths(egress_spool_base(), socket_path=socket_path)
+        private = egress_spool_base()
+        bound.add(_known_spool(private, metadata))
+        paths += _spool_paths_for_status(private, socket_path)
     held = []
     for path in paths:
+        if path == active:
+            continue
+        archive = _refused_file(path)
+        if path in bound and not archive.is_file():
+            continue
         try:
             with spool_batch(path, nofollow=True) as batch:
-                if batch.lines:
+                if batch.lines and path not in bound:
                     held.append({"path": str(path), "records": len(batch.lines)})
+                _count_refused_archive(status, archive)
         except OSError as error:
-            held.append({"path": str(path), "records": None, "error": f"cannot read spool: {error}"})
+            if path not in bound:
+                held.append({"path": str(path), "records": None, "error": f"cannot read spool: {error}"})
+            _count_refused_archive(status, archive)
     if held:
         status.update(held_back=held, held_back_note=HELD_SPOOL_NOTE)
     return status
@@ -381,6 +417,11 @@ def held_spool_summary(status: dict) -> str:
         detail = entry["error"] if entry["records"] is None else f"{entry['records']} record(s)"
         lines.append(f"  {entry['path']} ({detail})")
     return "\n".join(lines)
+
+
+def refused_spool_summary(status: dict) -> str:
+    return "\n".join(f"Original lines saved in {entry['path']} ({entry['unreadable']} unreadable, {entry['refused']} refused)"
+                     for entry in status.get("refused_archives", []))
 
 
 class JsonlSink:

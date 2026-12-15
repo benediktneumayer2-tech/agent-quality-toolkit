@@ -153,6 +153,35 @@ def test_status_warns_about_legacy_spool_with_no_deliverable_records(monkeypatch
     assert "--adopt" in checks.check_sink(Context()).explanation
 
 
+def test_status_counts_archives_from_adopted_spools(start_writer, capsys):
+    from aqt_evidence.sink import append_spool_bytes, egress_spool_base, shared_spool_base, spool_for_target
+    from aqt_trail.cli import main as trail_main
+
+    config = load_config()
+    init_state(config)
+    start_writer()
+    shared = shared_spool_base()
+    private = spool_for_target(egress_spool_base(), None, socket_path=config.socket_path)
+    archives = []
+    for path, data, refused, unreadable in ((shared, b'{"bad":"record"}\n', 1, 0),
+                                            (private, b"\xffbroken\n", 0, 1)):
+        append_spool_bytes(path, data, nofollow=True)
+        trail_main(["drain", "--adopt", str(path), "--json"])
+        archive = json.loads(capsys.readouterr().out)["refused_path"]
+        archives.append({"path": archive, "refused": refused, "unreadable": unreadable})
+        path.unlink()
+
+    assert trail_main(["status", "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert (status["waiting"], status["refused"], status["unreadable"]) == (0, 1, 1)
+    assert status["refused_archives"] == archives and not status.get("held_back")
+
+    check = checks.check_spool(Context())
+    assert check.result == "warn" and not check.can_apply
+    assert check.data["refused_archives"] == archives
+    assert all(archive["path"] in check.explanation for archive in archives)
+
+
 def test_setup_reports_missing_private_key_for_an_offline_writer():
     config = _trail_with_records()
     config.key_path.unlink()

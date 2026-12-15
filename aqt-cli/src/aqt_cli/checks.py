@@ -908,14 +908,15 @@ def step_writer(ctx: Context) -> None:
 
 def check_spool(ctx: Context) -> Result:
     from aqt_evidence import spool_file
-    from aqt_evidence.sink import held_spool_summary, target_spool_status
+    from aqt_evidence.sink import held_spool_summary, refused_spool_summary, target_spool_status
 
     data = target_spool_status()
     held = held_spool_summary(data)
+    archived = refused_spool_summary(data)
 
     def warning(detail, fix=None, *, can_apply=True):
-        if held:
-            detail = text_join("\n", [detail, held])
+        if held or archived:
+            detail = text_join("\n", [part for part in (detail, held, archived) if part])
         return Result(WARN, detail, fix, data, can_apply)
 
     if data.get("error"):
@@ -928,8 +929,6 @@ def check_spool(ctx: Context) -> Result:
             return warning(str(error), can_apply=False)
     if data["unreadable"] or data["refused"]:
         detail = f"spool has {data['waiting']} waiting, {data['unreadable']} unreadable and {data['refused']} refused"
-        if data.get("refused_path"):
-            detail += f". Originals saved in {data['refused_path']}"
         return warning(detail, "aqt-trail drain" if count else None, can_apply=bool(count))
     if not count:
         if held:

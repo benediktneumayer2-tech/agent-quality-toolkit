@@ -17,7 +17,7 @@ from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_contex
                           new_id, new_record, platform, require_human, state_dir, subject)
 from aqt_evidence.sink import (HELD_SPOOL_NOTE, SpoolWriteError, WriterIdentityError, check_writer_identity,
                                egress_spool_base, held_spool_paths, held_spool_summary, local_trail_id,
-                               request_for_trail, shared_spool_base, spool_batch, spool_for_target,
+                               refused_spool_summary, request_for_trail, shared_spool_base, spool_batch, spool_for_target,
                                target_spool_status, unassigned_spools)
 
 from . import __version__, anchors, importers
@@ -151,9 +151,11 @@ def cmd_status(args, config):
             value["last_test_anchor"] = f"{tests[-1]['time']} (TEST ONLY, not counted; --test-tsa counts it)"
     if head:
         value["head"] = head.get("head")
-    text = "\n".join(f"{key}: {item}" for key, item in value.items() if not key.startswith("held_back"))
-    if spool.get("held_back"):
-        text += "\n" + held_spool_summary(spool)
+    text = "\n".join(f"{key}: {item}" for key, item in value.items()
+                     if key not in {"held_back", "held_back_note", "refused_path", "refused_archives"})
+    for summary in (held_spool_summary(spool), refused_spool_summary(spool)):
+        if summary:
+            text += "\n" + summary
     _out(args, value, text)
     return 2 if conflict else 0
 
@@ -340,15 +342,24 @@ def _drain_online(config, base: Path) -> dict:
         return batch.send(_client(config, 30.0).request, source=str(path), log_id=log_id)
 
 
-def _adopt_spool(config, selected: str) -> dict:
+def _adopt_spool(config, selected: str, former_address: str | None) -> dict:
     path = Path(os.path.abspath(Path(selected).expanduser()))
-    candidates = {Path(os.path.abspath(candidate)) for base in (shared_spool_base(), egress_spool_base())
-                  for candidate in held_spool_paths(base, socket_path=config.socket_path)}
-    if path not in candidates:
-        raise CliError(f"Choose a held-back spool listed for this endpoint. Received {path}.")
     log_id = local_trail_id(config.meta_path)
     if log_id is None:
         raise CliError("select an initialized trail before adopting a spool")
+    bases = (shared_spool_base(), egress_spool_base())
+    if former_address is None:
+        candidates = [candidate for base in bases for candidate in
+                      (*held_spool_paths(base, socket_path=config.socket_path), spool_for_target(base, log_id))]
+        mismatch = ("Choose a spool for this trail or endpoint. "
+                    f"For a former socket, give --former-address unix:PATH. Received {path}.")
+    else:
+        if not former_address.startswith("unix:") or former_address == "unix:":
+            raise CliError("--former-address requires a unix:PATH address")
+        candidates = [spool_for_target(base, None, socket_path=former_address[5:]) for base in bases]
+        mismatch = f"The spool {path} does not match the former socket address."
+    if not any(path == Path(os.path.abspath(candidate)) for candidate in candidates):
+        raise CliError(mismatch)
     with spool_batch(path, nofollow=True) as batch:
         return batch.send(_client(config, 30.0).request, source=str(path), log_id=log_id)
 
@@ -356,7 +367,9 @@ def _adopt_spool(config, selected: str) -> dict:
 def cmd_drain(args, config):
     base = shared_spool_base()
     if args.adopt is not None:
-        value = _adopt_spool(config, args.adopt)
+        value = _adopt_spool(config, args.adopt, args.former_address)
+    elif args.former_address is not None:
+        raise CliError("--former-address requires --adopt")
     elif _service_up(config):
         value = _drain_online(config, base)
     else:
@@ -368,6 +381,10 @@ def cmd_drain(args, config):
                     value = batch.acknowledge(writer.drain(batch.records, source=str(path)).reply())
     text = (f"appended {value['appended']}, already stored {value['already_stored']}, "
             f"waiting {value['waiting']}, unreadable {value['unreadable']}, refused {value['refused']}")
+    incomplete = args.adopt is not None and (value["refused"] or value["unreadable"])
+    if incomplete:
+        value["ok"] = False
+        text += "\nDelivery incomplete."
     if value.get("refused_path"):
         text += f"\nOriginal lines saved in {value['refused_path']}"
     retained = unassigned_spools(base, socket_path=config.socket_path)
@@ -378,7 +395,9 @@ def cmd_drain(args, config):
     if value.get("error"):
         text += f"\n{value['error']}"
     _out(args, value, text)
-    return 2 if value.get("error") else 0
+    if value.get("error"):
+        return 2
+    return 1 if incomplete else 0
 
 
 def _signers(args):
@@ -666,8 +685,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tsa", help="TSA URL (overrides config); test:<dir> for the TEST ONLY authority")
     add("head", cmd_head, "print the head; --export prints a signed head to store elsewhere").add_argument(
         "--export", action="store_true")
-    add("drain", cmd_drain, "append spooled records now (after a trail.gap marker)").add_argument(
-        "--adopt", metavar="PATH", help="deliver this held-back spool to the confirmed local trail")
+    p = add("drain", cmd_drain, "append spooled records now (after a trail.gap marker)")
+    p.add_argument("--adopt", metavar="PATH", help="deliver this held-back spool to the confirmed local trail")
+    p.add_argument("--former-address", metavar="unix:PATH", help="match the adopted spool to its former socket")
     p = add("verify", cmd_verify, "verify chain, signatures, checkpoints, anchors and external heads")
     p.add_argument("--trail")
     p.add_argument("--key", action="append", help="service public key PEM (repeatable)")

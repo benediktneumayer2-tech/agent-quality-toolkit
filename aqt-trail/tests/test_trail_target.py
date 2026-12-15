@@ -197,6 +197,69 @@ def test_held_spool_is_reported_and_requires_adoption(env, request, capsys, kind
     assert sum(row["id"] == pending["id"] for row in read_records(config.trail_path)) == 1
 
 
+def test_former_socket_spool_requires_matching_address(env, request, monkeypatch, capsys):
+    monkeypatch.chdir(env)
+    former = (platform.trail_socket(load_config().state.with_name("former"))
+              if platform.IS_WINDOWS else "rt/former.sock")
+    monkeypatch.setenv("AQT_SINK", f"unix:{former}")
+    path = spool_for_target(shared_spool_base(), None, socket_path=former)
+    record = event("former-socket")
+    client = open_sink()
+    client.append(record)
+    assert client.last_spooled
+    original = path.read_bytes()
+    held = [{"path": str(path), "records": 1}]
+    assert cli.main(["status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out).get("held_back") == held
+
+    monkeypatch.delenv("AQT_SINK")
+    config = request.getfixturevalue("config")
+    request.getfixturevalue("server")
+    assert cli.main(["status", "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["waiting"] == 0 and status.get("held_back") == held
+
+    adopt = ["drain", "--adopt", str(path), "--json"]
+    for options in ([], ["--former-address", "unix:rt/wrong.sock"]):
+        assert cli.main([*adopt, *options]) == 2
+        assert path.read_bytes() == original
+        capsys.readouterr()
+    assert cli.main([*adopt, "--former-address", f"unix:{former}"]) == 0
+    assert json.loads(capsys.readouterr().out)["appended"] == 1
+    assert path.read_bytes() == b""
+    stored = read_records(config.trail_path)
+    assert sum(row["id"] == record["id"] for row in stored) == 1
+    assert verify_chain(stored, keys=service_keys(config), require_signature=True).ok
+
+
+def test_bound_spool_is_held_without_its_metadata(config, request, capsys):
+    path = spool_for_target(shared_spool_base(), config.meta()["log_id"])
+    record = event("known-trail")
+    TrailClient(config.socket_path).append(record)
+    original = path.read_bytes()
+    metadata = config.meta_path.read_bytes()
+    config.meta_path.unlink()
+
+    assert cli.main(["status", "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["waiting"] == 0 and status.get("held_back") == [{"path": str(path), "records": 1}]
+    assert cli.main(["drain", "--adopt", str(path)]) == 2
+    assert path.read_bytes() == original
+
+    config.meta_path.write_bytes(metadata)
+    request.getfixturevalue("server")
+    foreign = spool_for_target(shared_spool_base(), "trail_other")
+    append_spool_bytes(foreign, canonical_json(event("other-trail")) + b"\n")
+    foreign_bytes = foreign.read_bytes()
+    adopt = ["drain", "--adopt", str(foreign)]
+    assert cli.main(adopt) == 2
+    assert cli.main([*adopt, "--former-address", f"unix:{config.socket_path}"]) == 2
+    assert foreign.read_bytes() == foreign_bytes
+    assert cli.main(["drain", "--adopt", str(path)]) == 0
+    assert path.read_bytes() == b""
+    assert sum(row["id"] == record["id"] for row in read_records(config.trail_path)) == 1
+
+
 @pytest.mark.parametrize("command", ["head", "status", "drain"])
 def test_cli_reports_a_foreign_writer(server, config, monkeypatch, capsys, command):
     local = load_config(state=config.state.with_name("local"))

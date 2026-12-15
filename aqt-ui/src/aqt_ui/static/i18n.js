@@ -84,6 +84,7 @@ export const DE = {
   "Spool recovery": "Zurückgehaltene Einträge übernehmen", "Held back {n}": "Zurückgehalten {n}",
   "Confirm which trail these records belong to before filing them.": "Vor der Übernahme prüfen, zu welchem Audit Trail diese Einträge gehören.",
   "Review held files": "Zurückgehaltene Dateien prüfen",
+  "For a former socket, add --former-address unix:PATH.": "Für einen früheren Socket --former-address unix:PATH ergänzen.",
   "Review saved lines": "Gesicherte Zeilen prüfen", "Original lines saved in {file}": "Originalzeilen gespeichert in {file}",
   "The writer serves trail {writer}. This trail is {local}.": "Der Schreibdienst gehört zu Trail {writer}. Dieser Trail ist {local}.",
   "The recorder writes to another log.": "Die Aufzeichnung schreibt in ein anderes Protokoll.",

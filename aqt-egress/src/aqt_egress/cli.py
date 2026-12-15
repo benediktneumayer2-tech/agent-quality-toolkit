@@ -116,7 +116,7 @@ def status() -> dict:
 
 
 def cmd_status(args) -> int:
-    from aqt_evidence.sink import held_spool_summary
+    from aqt_evidence.sink import held_spool_summary, refused_spool_summary
 
     value = status()
     if args.json:
@@ -131,8 +131,9 @@ def cmd_status(args) -> int:
     print(f"  spool waiting {spool['waiting']}, unreadable {spool['unreadable']}, refused {spool['refused']}")
     if spool.get("error"):
         print(f"  {spool['error']}")
-    if spool.get("held_back"):
-        print(held_spool_summary(spool))
+    for summary in (held_spool_summary(spool), refused_spool_summary(spool)):
+        if summary:
+            print(summary)
     return 0 if value["box"] else 1
 
 

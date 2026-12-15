@@ -139,6 +139,22 @@ def test_egress_status_and_drain_keep_unknown_private_spools(env, monkeypatch, c
     assert all(list(read_jsonl(path)) == [old] for path in (base, socket_queue))
 
 
+def test_egress_status_shows_former_socket_and_its_archive(env, capsys):
+    from aqt_evidence.sink import append_spool_bytes, egress_spool_base, spool_for_target
+
+    queue = spool_for_target(egress_spool_base(), None, socket_path="rt/former.sock")
+    archive = queue.with_suffix(".refused.jsonl")
+    append_spool_bytes(queue, b'{"id":"rec_old"}\n')
+    append_spool_bytes(archive, b'{"code":"invalid_record"}\n{"code":"unreadable"}\n')
+    spool = cli.status()["spool"]
+    assert spool.get("held_back") == [{"path": str(queue), "records": 1}]
+    assert (spool["waiting"], spool["refused"], spool["unreadable"]) == (0, 1, 1)
+    assert spool["refused_archives"] == [{"path": str(archive), "refused": 1, "unreadable": 1}]
+    cli.main(["status"])
+    output = capsys.readouterr().out
+    assert str(queue) in output and str(archive) in output
+
+
 def test_x2_11_records_from_another_sender_are_unverified():
     records = sample()
     for record in records:
