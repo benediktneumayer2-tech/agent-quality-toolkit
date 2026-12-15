@@ -47,7 +47,7 @@ flowchart LR
     R -- "open_sink().append()" --> S{"Sink"}
     S -- "file:" --> J["JSONL file<br/>(L1)"]
     S -- "unix:" --> W["aqt-trail writer<br/>sets time, observed, chain; signs"]
-    S -. "socket down" .-> SP["spool.jsonl"] -. "drained behind trail.gap" .-> W
+    S -. "socket down" .-> SP["spool file per trail"] -. "drained behind trail.gap" .-> W
     W --> L["Trail log<br/>(L2 chained)"]
     W --> C["Signed checkpoint<br/>kept elsewhere"]
     L & C --> V["Verifier<br/>aqt-evidence conform --level 3<br/>pinned keys"]
