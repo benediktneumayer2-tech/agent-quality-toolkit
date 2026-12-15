@@ -44,8 +44,9 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
-from aqt_evidence import SinkError, Text, platform, spool_file
-from aqt_evidence.sink import WriterIdentityError, check_writer_identity, local_trail_id, request_for_trail, spool_status
+from aqt_evidence import SinkError, Text, platform
+from aqt_evidence.sink import (WriterIdentityError, check_writer_identity, local_trail_id, request_for_trail,
+                               target_spool_status)
 
 from ..config import replace_text
 from . import NotFound, Stale, UsageProblem, coded_fields, coded_list, fingerprint, message, refusal_text
@@ -320,7 +321,7 @@ class TrailView:
             state.update(problem=str(error), identities=error.identities)
         except (SinkError, OSError, ValueError):
             pass
-        spool = spool_status(spool_file(meta_path=self.config.meta_path, socket_path=self.config.socket_path))
+        spool = target_spool_status(meta_path=self.config.meta_path, socket_path=self.config.socket_path)
         state.update(spooled=spool["spooled"], spool=spool)
         return state
 

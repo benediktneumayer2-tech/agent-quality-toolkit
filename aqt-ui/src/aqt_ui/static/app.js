@@ -3989,6 +3989,14 @@ function recordingPart(data, setup) {
     control: h("span", { class: "age", text: t("Waiting {waiting} · Unreadable {unreadable} · Refused {refused}", {
       waiting: spoolCount(spool.waiting), unreadable: spoolCount(spool.unreadable), refused: spoolCount(spool.refused),
     }) }), more: spoolActions }) : null;
+  const held = spool.held_back || [];
+  const heldCount = held.some((entry) => entry.records == null) ? null : held.reduce((sum, entry) => sum + entry.records, 0);
+  const recovery = held.length ? settingRow({ label: t("Spool recovery"),
+    effect: t("Confirm which trail these records belong to before filing them."),
+    control: h("span", { class: "age", text: t("Held back {n}", { n: spoolCount(heldCount) }) }),
+    more: h("details", { class: "tech" }, h("summary", { text: t("Review held files") }),
+      ...held.map((entry) => h("p", { class: "small break", text: `${spoolCount(entry.records)} · ${entry.path}` })),
+      commandLine("aqt-trail drain --adopt PATH")) }) : null;
   const testMode = settingRow({ id: "test-mode", label: t("Test mode"),
     effect: status.test_mode ? t("Time stamps from a test service count. They are no proof; never leave this on for real use.")
       : t("When on, time stamps from a test service count. Only for trying AQT out; switching it on asks for your passphrase."),
@@ -4014,7 +4022,7 @@ function recordingPart(data, setup) {
     control: h("span", { class: "age", text: last ? ago(last) : t("none") }),
     more: h("div", { class: "setting-keys" }, wideKey(t("Review the log…"), "list-check", () => go("/log/trail?panel=review"))) }) : null;
   return h("section", { class: "group", id: "recording" }, h("h2", { class: "legend", text: t("Recording") }),
-    settingsPlate(t("Recording"), recorder, spooled, timestampRow(), testMode, regular), out);
+    settingsPlate(t("Recording"), recorder, spooled, recovery, timestampRow(), testMode, regular), out);
 }
 // External time stamps (RFC 3161): the address of the service, as a setting (GET/POST /api/settings/timestamp).
 function timestampRow() {

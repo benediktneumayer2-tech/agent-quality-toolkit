@@ -138,7 +138,7 @@ def test_upgrade_keeps_capa_case_until_legacy_spool_is_adopted(start_writer, cap
     assert [row["id"] for row in json.loads(capsys.readouterr().out)["timeline"]] == [opened["id"]]
 
 
-def test_status_warns_about_legacy_spool_with_no_deliverable_records():
+def test_status_warns_about_legacy_spool_with_no_deliverable_records(monkeypatch):
     from aqt_evidence.sink import shared_spool_base
 
     legacy = shared_spool_base()
@@ -149,6 +149,8 @@ def test_status_warns_about_legacy_spool_with_no_deliverable_records():
     assert spool.data["waiting"] == 0
     assert spool.data["held_back"] == [{"path": str(legacy), "records": 1}]
     assert str(legacy) in spool.explanation and "--adopt" in spool.explanation
+    monkeypatch.setenv("AQT_SINK", f"unix:{load_config().socket_path}")
+    assert "--adopt" in checks.check_sink(Context()).explanation
 
 
 def test_setup_reports_missing_private_key_for_an_offline_writer():

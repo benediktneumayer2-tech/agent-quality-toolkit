@@ -143,6 +143,20 @@ def test_settings_shows_an_unknown_spool_count(app_module):
     assert "Jetzt übernehmen" not in page["words"]
 
 
+@pytest.mark.parametrize(("lang", "count", "note"), [
+    ("en", "Held back 1", "Confirm which trail these records belong to before filing them."),
+    ("de", "Zurückgehalten 1", "Vor der Übernahme prüfen, zu welchem Audit Trail diese Einträge gehören."),
+])
+def test_recording_settings_shows_held_spool_and_recovery(app_module, lang, count, note):
+    path = "/home/demo/.local/state/aqt/spool/spool.jsonl"
+    spool = {"spooled": 0, "waiting": 0, "unreadable": 0, "refused": 0, "held_back": [{"path": path, "records": 1}]}
+    overview = {**OVERVIEW, "status": {**STATUS, "writer": {**STATUS["writer"], "spool": spool}}}
+    page = render(app_module, "/settings", lang, overview=overview)
+    assert count in page["words"] and note in page["words"]
+    assert path in page["text"] and "aqt-trail drain --adopt PATH" in page["text"]
+    assert "File them now" not in page["words"] and "Jetzt übernehmen" not in page["words"]
+
+
 def test_setup_resumed_at_the_summary_checks_observation(app_module):
     responses = {**RESPONSES, "/api/setup/state": {"step": "tray", "resume": True},
                  "/api/setup/box": {"available": False, "reason_code": "strace_missing", "fix": "admin_prompt"},

@@ -88,8 +88,10 @@ def _warn_once(message: str) -> None:
 
 
 def _spool_warning(socket_path, spool) -> str:
-    return (f"no aqt-trail writer answers at {socket_path}; records are spooled to {spool} "
-            "and reach the trail when the writer runs (aqt-trail serve)")
+    warning = f"No aqt-trail writer answers at {socket_path}. Records are spooled to {spool}"
+    if spool in held_spool_paths(shared_spool_base(), socket_path=socket_path):
+        return f"{warning}. {HELD_SPOOL_NOTE}"
+    return f"{warning} and reach the trail when the writer runs (aqt-trail serve)."
 
 
 class Sink(Protocol):
