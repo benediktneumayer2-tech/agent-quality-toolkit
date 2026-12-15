@@ -11,7 +11,7 @@ items:
   - id: gdp-2013:1.1
     clause: "1.1"
     title: Quality management — principle
-    paraphrase: Wholesale distributors keep a quality system that sets out responsibilities, processes and risk management; critical steps and significant changes are justified and, where relevant, validated, under management's responsibility and leadership.
+    paraphrase: Wholesale distributors keep a quality system that sets out responsibilities, processes and risk management. Management leads and is responsible for justifying critical steps and significant changes and for their validation where relevant.
     supported_by: [change.plan-ledger, validate.qualification]
     user_must: Take management responsibility for the quality system around agent work.
     verified: true

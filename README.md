@@ -6,12 +6,12 @@
 # AQT
 See what your coding agent really does. Stay in control. Keep the proof.
 
-AQT starts Claude Code or Codex for you and watches the session from outside; on Linux and macOS in a closed box.
-- **See.** The programs it starts, the files it opens and changes, the connections it makes: observed by AQT, not reported by the agent. On Linux this is complete; the table below shows what macOS and Windows see.
-- **Control.** You decide what the box may read, write and reach. Web pages that try to instruct the agent are held until you decide (Claude Code). Actions the agent prepares wait for your approval. You can stop a session at any time.
-- **Prove.** Sessions and decisions go into a signed log that shows any later change. You can verify and export it.
+AQT can start Claude Code and pi on Linux, macOS and Windows, and Codex on Linux and macOS. AQT observes the session from outside, with a sandbox on Linux and macOS.
+- **See.** Inspect the programs, files and connections AQT observed. The table below describes the coverage on each platform.
+- **Control.** You decide what the sandbox may read, write and reach. With Claude Code, AQT can hold suspicious web results for your decision. You can stop sessions that AQT starts.
+- **Prove.** AQT writes session proofs and signed decisions to a verifiable trail. Keep a signed head copy off the machine or use a trusted time stamp to check the history up to that point for later rewrites or truncation.
 
-One app, set up by clicking. Inspired by GMP record-keeping: who did what, when, and unchanged since. AQT is not a GMP system and claims no compliance.
+One app, set up by clicking. AQT draws on GMP record-keeping to show who did what and when. Your procedures, training and validation of your own process remain your responsibility.
 
 [Start your first observed session](#quick-start) · [See platform coverage](#what-aqt-observes-on-each-platform)
 
@@ -28,24 +28,28 @@ One app, set up by clicking. Inspired by GMP record-keeping: who did what, when,
    The release's `SHA256SUMS` file lists the checksums for the downloads.
 
 2. **Connect a folder.** Open AQT from your desktop. Setup starts the recorder and asks for your name and signing passphrase. Choose the folder where your agent works and click **Connect**. To add a folder later, use **More → Projects → Connect a project…**.
-3. **Start an observed session.** After setup, open **Sessions** and choose **Start Claude Code, observed**. On Linux and macOS, **Sessions** also offers **Start Codex, observed**. Ask Claude Code to read a project file. Open that session in **Sessions** to see its activity, including the opened file on Linux. See signed decisions and verify or export the trail under **Log**.
+3. **Start an observed session.** After setup, open **Sessions** and choose **Start Claude Code, observed**. On Linux and macOS, **Sessions** also offers **Start Codex, observed**. Windows setup may say observation is unavailable. Check **Sessions** for the starts you can use. Ask Claude Code to read a project file, then open the session in **Sessions** to see its activity, including the opened file on Linux. See signed decisions and verify or export the trail under **Log**.
 
 ## What AQT observes on each platform
 
-In 0.5.0, Codex can also report from a terminal you open yourself. Connect the folder, open Codex there and trust AQT's hooks with `/hooks`. **More → Projects** shows whether AQT has received the first report. The hooks cover shell commands, file edits, MCP and other local tools.
+For a folder you already connected, open **More → Projects** and choose **Add what is missing…** if offered. The integrations also work when you start the harness yourself in a connected folder.
 
-The developer used the 0.4.0 preview on one Linux computer. Automated tests cover all three platforms, and human use with a real agent is so far limited to Linux.
+- **Claude Code.** Its installed hooks report prompts, tool calls and results, and session events. Claude Code applies the configured deny rules before a matching tool runs.
+- **Codex.** Open Codex in the folder, review and trust AQT's hooks with `/hooks`, then check **Projects** for the first report. The hooks report shell commands, file edits, MCP and other local tool calls. The pre-tool hook can refuse supported calls that name protected AQT files.
+- **pi.** With AQT's extension enabled for the folder, pi reports session events, tool attempts and results, and shell commands you enter. Before a supported `read`, `write`, `edit` or `bash` call, the extension asks AQT whether to refuse it. A refusal returned by Codex or pi's hook still applies when the report cannot be saved. If the pi extension fails to load or cannot obtain a policy decision, pi can continue and recording can fail without a visible warning. Check for tool records in **Log**. Sessions started by AQT skip the project's `.pi/settings.json`. Review any project settings before choosing to use them in a separate pi start.
+
+People have tried real agents on Linux and macOS. Automated tests cover all three platforms, including the real pi executable against a stand-in model. macOS pi coverage comes from CI.
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | The session runs in | A sandbox that limits file and network access (bubblewrap) | A sandbox that limits file and network access (Seatbelt) | A Job Object that groups processes. The agent has your account's rights. |
-| Programs | All programs started in the session | Sampled. Every program that ran longer than the longest measured gap between samples is shown (about 0.2 s in tests). Most quick commands are missing. | All that Windows counted for the session |
-| Connections | All that leave the box | All through AQT's recorder. The box refuses direct connections. | Connections through AQT's recorder and direct ones AQT saw |
-| File changes | All in the folders the session could write to | All in the folders the session could write to | Files that differ in the listed folders |
-| Files read | All opened in the project and allowed folders. A session's own mounts can make coverage partial. | Not shown | Not shown |
-| Checked how | By a person with real Claude Code | By automated tests with a stand-in for the agent. Never with a real agent or by a person. | By automated tests with a stand-in for the agent. Never with a real agent or by a person. No person has started the packaged Windows app. |
+| Programs | Program starts and exits followed by the tracer. Coverage can become partial. | Sampled. Brief commands can finish between samples. | Starts seen through Job Object notifications. The job total helps show missed starts. |
+| Connections | Connections seen by the box's recorder. | Connections seen by AQT's recorder. Seatbelt restricts direct connections. | Connections through AQT's recorder and direct TCP connections it sampled. |
+| File changes | Differences found in snapshots of writable folders. Brief changes can be missed. | Differences found in snapshots of writable folders. Brief changes can be missed. | Differences found in snapshots of watched folders. |
+| Files read | Traced file opens in the project and allowed folders. Coverage can be partial. | Unavailable | Unavailable |
+| Checked how | Manual use with real Claude Code and automated tests | Manual use with a real agent and automated tests. pi checked in CI only. | Automated tests and packaged-app smoke tests |
 
-Version 0.5.0 records file reads on Linux by default. Opening a file counts as a read. If a program rearranges mounts in the box, **Files read** shows **Partly** and an amber line explains why. The session log leaves out how much of a file was read, metadata-only checks such as looking up names, sizes or dates, the contents of encrypted connections, activity on remote computers and services, and what changed files do when run later.
+Version 0.5.0 records file reads on Linux by default. Opening a file counts as a read. If a program rearranges mounts in the box, **Files read** shows **Partly** and an amber line explains why. If the box is still running one second after the agent harness exits, AQT ends the box, keeps the harness exit code and marks the program and file-read observations as sampled. The session log leaves out how much of a file was read, metadata-only checks such as looking up names, sizes or dates, the contents of encrypted connections, activity on remote computers and services, and what changed files do when run later.
 
 The macOS box blocks access to system services, which may affect real Claude Code sessions. A service listening on the Mac's own network address at the recorder's port is reachable. Under **Details**, AQT shows the upper bound on program starts across the Mac during the session, alongside how many it saw in the session. A program built to evade AQT can do so on Windows.
 
@@ -67,7 +71,7 @@ cd agent-quality-toolkit
 ~~~
 
 - [Install from a clone](docs/manual.md#11-prerequisites-for-a-clone), [run the offline demo](examples/demo/README.md), or [connect the app to a server over SSH](aqt-desktop/README.md#another-machine-over-ssh).
-- [App and browser navigation](aqt-ui/README.md#what-the-page-shows), [the `aqt` command](aqt-cli/README.md), and [individual packages](docs/manual.md#15-install-only-some-packages).
+- [App and browser navigation](aqt-ui/README.md#what-the-page-shows), [the `aqt` command](aqt-cli/README.md), [individual packages](docs/manual.md#15-install-only-some-packages), and [recovery for held-back records](docs/manual.md#recover-held-back-records).
 - [Optional packages for CAPA](aqt-capa/README.md), [qualification](aqt-validate/README.md) and [the Sensei advisor](aqt-sensei/README.md). [Good Manufacturing Practice (GMP) references](aqt-spec/crosswalk.md) and [Deutsch](docs/de/ueberblick.md).
 
 ## Licence and authorship

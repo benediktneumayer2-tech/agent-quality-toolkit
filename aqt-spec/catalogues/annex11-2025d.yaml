@@ -119,7 +119,7 @@ items:
   - id: annex11-2025d:14.1
     clause: "14.1-14.3"
     title: Periodic reviews and unapproved changes
-    paraphrase: Periodic reviews confirm the system stays fit for intended use and validated; they cover changes since the last review, including identifying undocumented changes for example by configuration auditing, and follow up audits, CAPA, audit-trail and access reviews. Their frequency is risk-based and they run to plan.
+    paraphrase: Periodic reviews confirm that the system stays fit for intended use and its validation remains current. They run to a risk-based schedule and cover changes since the last review, checks for undocumented changes such as configuration audits, and follow-up of audits, CAPA, audit-trail and access reviews.
     supported_by: [change.reconcile-diff, trail.review, capa.trends]
     user_must: Schedule periodic reviews and act on unapproved changes.
     verified: true

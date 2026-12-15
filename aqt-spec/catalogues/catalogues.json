@@ -374,7 +374,7 @@
      "id": "alcoa:accurate",
      "clause": "Accurate",
      "title": "Accurate",
-     "paraphrase": "Records truthfully represent the facts; accuracy rests on qualified and validated equipment and systems, controlled procedures and data review, deviation management and trained staff.",
+     "paraphrase": "Records truthfully represent the facts. Accuracy rests on qualification and validation of equipment and systems, controlled procedures and data review, deviation management and trained staff.",
      "supported_by": [
       "spec.chain",
       "spec.signature",
@@ -874,7 +874,7 @@
      "id": "annex11-2025d:14.1",
      "clause": "14.1-14.3",
      "title": "Periodic reviews and unapproved changes",
-     "paraphrase": "Periodic reviews confirm the system stays fit for intended use and validated; they cover changes since the last review, including identifying undocumented changes for example by configuration auditing, and follow up audits, CAPA, audit-trail and access reviews. Their frequency is risk-based and they run to plan.",
+     "paraphrase": "Periodic reviews confirm that the system stays fit for intended use and its validation remains current. They run to a risk-based schedule and cover changes since the last review, checks for undocumented changes such as configuration audits, and follow-up of audits, CAPA, audit-trail and access reviews.",
      "supported_by": [
       "change.reconcile-diff",
       "trail.review",
@@ -914,14 +914,14 @@
      "id": "part11:11.10(a)",
      "clause": "11.10(a)",
      "title": "Validation",
-     "paraphrase": "Systems are validated for accuracy, reliability and consistent intended performance, and can discern invalid or altered records.",
+     "paraphrase": "System validation covers accuracy, reliability, consistent intended performance and the ability to identify invalid or altered records.",
      "supported_by": [
       "spec.chain",
       "spec.conformance",
       "trail.verify-export",
       "validate.detector"
      ],
-     "user_must": "Validate your own system for its intended use; AQT itself is not a validated system.",
+     "user_must": "Validate your own system for its intended use.",
      "verified": true
     },
     {
@@ -1422,7 +1422,7 @@
      "id": "gdp-2013:1.1",
      "clause": "1.1",
      "title": "Quality management — principle",
-     "paraphrase": "Wholesale distributors keep a quality system that sets out responsibilities, processes and risk management; critical steps and significant changes are justified and, where relevant, validated, under management's responsibility and leadership.",
+     "paraphrase": "Wholesale distributors keep a quality system that sets out responsibilities, processes and risk management. Management leads and is responsible for justifying critical steps and significant changes and for their validation where relevant.",
      "supported_by": [
       "change.plan-ledger",
       "validate.qualification"

@@ -37,11 +37,23 @@ The unit runs with `Group=aqt-trail-clients`, so the runtime folder `/run/aqt-tr
 log (0640) belong to the clients group: members can reach the socket and read the log, nobody else can. The
 writer's lock file `trail.lock` is 0600, so no client can hold the lock and keep the writer from starting.
 
-Afterwards set `AQT_SINK=unix:/run/aqt-trail/trail.sock` for your tools and hooks. You can read and verify the
-log (group read) but not change it. Records spooled while the writer was down stay in your own state directory;
-`aqt-trail --config /etc/aqt/trail.toml drain` sends them through the socket, and the writer records the gap and,
-on every drained record, who sent them (`observed.drained_by`). Checkpoints sent through the socket use only the
-TSA in `/etc/aqt/trail.toml` (or the TEST ONLY `test:` authority); a client cannot choose another URL.
+If you are switching from a user service, stop it with `systemctl --user disable --now aqt-trail`. Set these
+variables for your tools and hooks, then sign out and back in so that the new group membership applies.
+
+```sh
+export AQT_SINK=unix:/run/aqt-trail/trail.sock
+export AQT_EVIDENCE=/var/lib/aqt-trail/trail.jsonl
+export AQT_TRAIL_STATE=/var/lib/aqt-trail
+```
+
+`AQT_TRAIL_STATE` makes clients select the system writer's trail identity. If the client's `trail.toml` has a
+`[trail].state` entry, it takes precedence. Change it if it still selects the old user trail.
+
+Use `aqt-trail --config /etc/aqt/trail.toml status --json` to check the writer and queues.
+`aqt-trail --config /etc/aqt/trail.toml drain` sends queued records for the selected trail. Queues for an
+unknown or different trail stay in your own state directory. See the [recovery procedure](../../docs/manual.md#recover-held-back-records)
+before adopting a held file. The writer records the gap and who sent each drained record (`observed.drained_by`).
+Checkpoints sent through the socket use the TSA in `/etc/aqt/trail.toml` or the TEST ONLY `test:` authority.
 
 Limits: root, and anyone in a root-equivalent group such as `docker` or `sudo`, can still change anything. The
 installation check runs once, at setup; reinstall or upgrade only as root, and run `--check` again afterwards.
