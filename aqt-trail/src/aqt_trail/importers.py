@@ -33,7 +33,7 @@ class ImportError_(ValueError):
 _VALUE = r"(?:[^\s\\\"',;}]|\\(?!\"))+"  # up to a space, quote (also an escaped one), comma, semicolon or brace
 _KEYWORDS = (r"passw(?:or)?d|passphrase|secret|token(?!s)|api[_-]?key|access[_-]?key|private[_-]?key"
              r"|credential")
-_CURL_USER = re.compile(r"(?<![A-Za-z0-9_-])((?:-u|--user)[ \t]++[^\s:\"']+:)[^\s\"']+")
+_CURL_USER = re.compile(r"(?<![A-Za-z0-9_-])((?:--user=|(?:-u|--user)[ \t]++)[^\s:\"']+:)[^\s\"']+")
 _SECRETS = [
     # PEM private keys: from BEGIN to END, or to the end of the excerpt when END is cut off
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\Z)"),
@@ -60,7 +60,7 @@ _QUOTED_VALUE = r"""\\"[^"]*"|"[^"]*"|'[^']*'"""
 _QUOTED = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+)({_QUOTED_VALUE})")
 _ASSIGNMENT = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+[\"']?)({_VALUE})")
 _FLAG = re.compile(rf"(?i)(?<![A-Za-z0-9_-])(--?[A-Za-z0-9_-]*?(?:{_KEYWORDS})[A-Za-z0-9_-]*+)"
-                   rf"([ \t]++)({_QUOTED_VALUE}|[^\s\"'-][^\s\"']*)")
+                   rf"([ \t]++)({_QUOTED_VALUE}|(?!--)[^\s\"']+)")
 _ARG_ASSIGNMENT = re.compile(rf"{_NAME}=.+", re.IGNORECASE | re.DOTALL)
 _CURL_USER_ARG = re.compile(r"(--user=[^:]*:).+", re.DOTALL)
 _MASK_WINDOW = 4096  # characters masked beyond the excerpt limit, so a secret at its end is still masked
@@ -102,8 +102,8 @@ def mask_argv(argv: list[str], *, replacement: str = "[masked]") -> list[str]:
             masked.append(mask(arg, replacement=replacement))
     for index, (option, value) in enumerate(zip(argv, argv[1:]), 1):
         prefix = option + " "
-        # A separated value is a whole argument, even when it contains spaces.
-        if value and not value.startswith("-") and _FLAG.fullmatch(prefix + "value"):
+        # A separated value is a whole argument, even when it contains spaces. Preserve following long options.
+        if value and not value.startswith("--") and _FLAG.fullmatch(prefix + "value"):
             masked[index] = replacement
         elif (user := _CURL_USER.match(prefix + value)) and user[1].startswith(prefix):
             masked[index] = mask(user[1][len(prefix):] + replacement, replacement=replacement)
