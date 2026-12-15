@@ -35,6 +35,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from . import __version__, project
@@ -116,10 +117,16 @@ def apply_steps(ctx: Context, checks, name: str, title: str) -> int:
 
 def setup(ctx: Context) -> int:
     from aqt_evidence.sink import WriterIdentityError
+    from aqt_trail.config import config_dir
     from .checks import _trail, _writer_head
 
     try:
-        _writer_head(_trail())
+        config = _trail()
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        ctx.say(f"aqt setup: cannot read {config_dir() / 'trail.toml'}: {error}")
+        return 1
+    try:
+        _writer_head(config)
     except WriterIdentityError as error:
         ctx.say(f"aqt setup: {error}")
         return 1

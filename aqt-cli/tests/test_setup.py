@@ -36,6 +36,21 @@ def _ctx(**kw):
     return Context(**kw)
 
 
+@pytest.mark.parametrize("contents", [b"[writer\n", None, b"[writer]\n\xff"],
+                         ids=["invalid-toml", "unreadable", "invalid-utf8"])
+def test_setup_stops_at_an_unreadable_trail_config(contents, monkeypatch, capsys):
+    path = config_dir() / "trail.toml"
+    path.parent.mkdir(parents=True)
+    if contents is None:
+        path.mkdir()  # A directory in place of the file causes a read error on every platform.
+    else:
+        path.write_bytes(contents)
+    monkeypatch.setattr("aqt_cli.cli.apply_steps", lambda *a: pytest.fail("setup must stop before applying steps"))
+
+    assert main(["setup", "--yes"]) == 1
+    assert f"cannot read {path}" in capsys.readouterr().out
+
+
 @LINUX_SYSTEMD
 def test_setup_yes_reaches_green_status_and_a_rerun_changes_nothing(systemd, start_writer, capsys):
     systemd.available = True
