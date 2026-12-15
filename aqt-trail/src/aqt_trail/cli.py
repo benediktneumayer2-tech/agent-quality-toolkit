@@ -408,6 +408,8 @@ def cmd_report(args, config):
 
 
 def cmd_export(args, config):
+    if not config.trail_path.exists():
+        raise CliError("there is no trail to export yet")
     path = export_bundle(config, args.out, tar=args.tar)
     print(f"exported {path}")
     return 0

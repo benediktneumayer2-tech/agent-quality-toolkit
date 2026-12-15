@@ -68,9 +68,14 @@ run_isolated() {  # throw-away HOME/XDG dirs, no AQT_* overrides, no PYTHONPATH,
 
 # ---- 1. build ---------------------------------------------------------------------------------------
 PACKAGES=()
-NEW_PYTHON=0
-"$(uv python find ${UV_PYTHON:+"$UV_PYTHON"})" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null \
-    && NEW_PYTHON=1                                # the interpreter uv venv takes below
+install_python="$(uv python find ${UV_PYTHON:+"$UV_PYTHON"})" \
+    || { echo "no usable Python interpreter" >&2; exit 2; }
+"$install_python" -c 'import sys; sys.exit(10 if sys.version_info < (3, 12) else 0)'
+case "$?" in
+    0) NEW_PYTHON=1 ;;
+    10) NEW_PYTHON=0 ;;
+    *) echo "no usable Python interpreter" >&2; exit 2 ;;
+esac
 for project in "$REPO"/aqt-*/pyproject.toml; do
     pkg="$(basename "$(dirname "$project")")"
     if [ "$pkg" = aqt-egress ] && [ "$NEW_PYTHON" = 0 ]; then

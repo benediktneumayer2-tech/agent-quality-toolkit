@@ -717,6 +717,7 @@ class Capa:
     def rebuild(self) -> int:
         try:
             with self.store.transaction():
-                return self.store.rebuild(self.readable_paths())
+                # The reader must see missing configured paths so it can abort the rebuild.
+                return self.store.rebuild(self.evidence_paths)
         except (IndexConflict, SinkError, OSError) as error:
             raise CapaError(str(error)) from error

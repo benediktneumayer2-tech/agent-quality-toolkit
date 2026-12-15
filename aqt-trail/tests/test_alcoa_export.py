@@ -82,13 +82,30 @@ def test_report_rendering_and_filters(anchored):
     assert "&lt;x&gt;" in page and "prefers-color-scheme" in page
 
 
-def test_export_cli_keeps_dotted_targets_distinct(config, tmp_path):
+@pytest.mark.parametrize("options", [[], ["--tar"]], ids=["directory", "tar"])
+def test_export_cli_requires_a_trail(config, tmp_path, capsys, options):
+    assert config.meta_path.exists()
+    assert not config.trail_path.exists()
+    destination = tmp_path / "bundle"
+    assert main(["export", "--out", str(destination), *options]) == 2
+    result = capsys.readouterr()
+    assert "there is no trail to export yet" in result.err
+    assert not result.out
+    assert not destination.exists()
+    assert not destination.with_suffix(".tar.gz").exists()
+
+
+def test_export_cli_keeps_dotted_targets_distinct(config, writer, tmp_path):
+    writer.append(event("one"), observed_stub())
+    assert not config.checkpoints_path.exists()
     for name in ("run.1", "run.2"):
         assert main(["export", "--out", str(tmp_path / name), "--tar"]) == 0
+        assert verify_bundle(tmp_path / name).ok
     assert sorted(p.name for p in tmp_path.glob("*.tar.gz")) == ["run.1.tar.gz", "run.2.tar.gz"]
 
 
-def test_export_does_not_replace_an_existing_archive(config, tmp_path):
+def test_export_does_not_replace_an_existing_archive(writer, tmp_path):
+    writer.append(event("one"), observed_stub())
     archive = tmp_path / "run.tar.gz"
     archive.write_bytes(b"existing archive")
     assert main(["export", "--out", str(tmp_path / "run"), "--tar"]) != 0

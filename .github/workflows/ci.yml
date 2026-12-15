@@ -144,6 +144,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.12"
+      - run: uv python install "$UV_PYTHON"
       - name: Built wheels in a fresh venv outside the checkout, the tools and the demo
         run: scripts/clean_install_check.sh
   packaging:

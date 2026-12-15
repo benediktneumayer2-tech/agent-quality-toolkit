@@ -81,6 +81,28 @@ def test_failed_rebuild_keeps_the_previous_index(env):
     assert len(list(read_jsonl(env.sink_path))) == 1
 
 
+@pytest.mark.parametrize("source_config", ["paths", "environment"])
+def test_rebuild_keeps_index_when_configured_evidence_is_missing(env, monkeypatch, source_config):
+    if source_config == "environment":
+        monkeypatch.setenv("AQT_EVIDENCE", str(env.sink_path))
+        capa = env.capa(evidence_paths=None)
+    else:
+        capa = env.capa(evidence_paths=[env.sink_path])
+    _open(capa, "A")
+    snapshot = capa.store.snapshot()
+    env.sink_path.rename(env.sink_path.with_suffix(".moved"))
+    with pytest.raises(CapaError, match="capa-evidence[.]jsonl"):
+        capa.rebuild()
+    assert Store(env.db).snapshot() == snapshot
+
+
+def test_first_index_uses_available_automatic_evidence(env, monkeypatch, tmp_path):
+    _open(env.capa(), "A")
+    monkeypatch.setenv("AQT_SINK", f"file:{env.sink_path}")
+    capa = env.capa(db_path=tmp_path / "fresh.db", evidence_paths=None)
+    assert [row["title"] for row in capa.list()] == ["A"]
+
+
 def test_an_id_from_a_durable_append_survives_a_lost_reply(env, monkeypatch):
     capa = env.capa()
     _open(capa, "A")

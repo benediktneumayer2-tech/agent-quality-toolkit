@@ -134,6 +134,7 @@ class RecordWriter:
         while True:
             item = self.queue.get()
             if item is None:
+                self.queue.task_done()
                 return
             try:
                 if callable(item):
@@ -141,8 +142,10 @@ class RecordWriter:
                     item = self.record(type_, action, data, subject=subject, links=links)
             except Exception as error:  # noqa: BLE001
                 self._failed(f"{type(error).__name__}: {error}", "deferred record")
-                continue
-            self.append_now(item)
+            else:
+                self.append_now(item)
+            finally:
+                self.queue.task_done()
 
     def close(self, timeout: float = 30.0) -> None:
         """Write what is queued; what is still queued after ``timeout`` counts as lost."""
