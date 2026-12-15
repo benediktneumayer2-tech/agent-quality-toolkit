@@ -1723,7 +1723,7 @@ const CASES = {
     if (code === "writer_down" && status.writer.problem) {
       // the writer answers for another trail, or AQT cannot tell which: name it as Settings does; a restart does not help
       const f = caseAnatomy(main, item, { ...base, sentence: writerProblem(status.writer),
-        why: t("AQT files records only through a recorder that writes to this log. Restarting it does not change which log it writes to."),
+        why: t("The recorder that answers does not write to this log, or AQT cannot tell. A restart does not change which log it writes to."),
         evidence: readings([[t("Writer"), t(status.writer.identities ? "Writes to another log" : "Log not known"), "hot"], ...spoolReadings(status.writer)]),
         details: linksPart([[t("Settings"), "/settings#recording"]]) });
       f.decide(t("What to do"), todo([wideKey(t("Open Recording in Settings"), "chevron-right", () => go("/settings#recording")),

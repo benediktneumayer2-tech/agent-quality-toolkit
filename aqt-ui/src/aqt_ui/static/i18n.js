@@ -86,7 +86,7 @@ export const DE = {
   "The recorder writes to another log.": "Die Aufzeichnung schreibt in ein anderes Protokoll.",
   "AQT cannot tell which log the recorder writes to.": "AQT kann nicht erkennen, in welches Protokoll die Aufzeichnung schreibt.",
   "Recorder for another log": "Aufzeichnung für ein anderes Protokoll",
-  "AQT files records only through a recorder that writes to this log. Restarting it does not change which log it writes to.": "AQT legt Einträge nur über eine Aufzeichnung ab, die in dieses Protokoll schreibt. Ein Neustart ändert nicht, in welches Protokoll sie schreibt.",
+  "The recorder that answers does not write to this log, or AQT cannot tell. A restart does not change which log it writes to.": "Die antwortende Aufzeichnung schreibt nicht in dieses Protokoll, oder AQT kann es nicht erkennen. Ein Neustart ändert nicht, in welches Protokoll sie schreibt.",
   "Writes to another log": "Schreibt in ein anderes Protokoll",
   "Log not known": "Protokoll unbekannt",
   "Open Recording in Settings": "Aufzeichnung in den Einstellungen öffnen",
