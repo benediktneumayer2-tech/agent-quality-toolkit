@@ -35,6 +35,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import socket
 import sys
 import tomllib
@@ -365,11 +366,14 @@ def _spool_paths_for_status(base: Path, socket_path) -> tuple[Path, ...]:
     known = held_spool_paths(base, socket_path=socket_path)
     pattern = f"{base.stem}.*{base.suffix}"
     archive_suffix = f".refused{base.suffix}"
-    other = sorted(path for path in base.parent.glob(pattern) if not path.name.endswith(archive_suffix) and path.is_file())
+    # Only names AQT gives a queue (spool_for_target: 64 hex digits); a backup copy beside them is no queue.
+    named = re.compile(rf"{re.escape(base.stem)}\.[0-9a-f]{{64}}{re.escape(base.suffix)}")
+    other = sorted(path for path in base.parent.glob(pattern) if named.fullmatch(path.name) and path.is_file())
     # An archive can outlast the queue it came from. Reverse the archive filename to find its queue.
-    archived = sorted(base.with_name(archive.name.removesuffix(archive_suffix) + base.suffix)
-                      for archive in _refused_file(base).parent.glob(pattern)
-                      if archive.name.endswith(archive_suffix) and archive.is_file())
+    archived = sorted(queue for archive in _refused_file(base).parent.glob(pattern)
+                      if archive.name.endswith(archive_suffix) and archive.is_file()
+                      for queue in [base.with_name(archive.name.removesuffix(archive_suffix) + base.suffix)]
+                      if queue in known or named.fullmatch(queue.name))
     return tuple(dict.fromkeys((*known, *other, *archived)))
 
 
@@ -396,10 +400,15 @@ def target_spool_status(*, base: Path | None = None, meta_path: Path | None = No
         if path in bound and not archive.is_file():
             continue
         try:
-            with spool_batch(path, nofollow=True) as batch:
+            # Never wait for another queue's lock (a drain of another trail): show it with an unknown count.
+            with spool_batch(path, nofollow=True, blocking=False) as batch:
                 if batch.lines and path not in bound:
                     held.append({"path": str(path), "records": len(batch.lines)})
                 _count_refused_archive(status, archive)
+        except BlockingIOError:
+            if path not in bound:
+                held.append({"path": str(path), "records": None, "error": "busy: another process is filing it"})
+            _count_refused_archive(status, archive)
         except OSError as error:
             if path not in bound:
                 held.append({"path": str(path), "records": None, "error": f"cannot read spool: {error}"})
