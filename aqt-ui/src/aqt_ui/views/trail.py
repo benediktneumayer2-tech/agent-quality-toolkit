@@ -45,7 +45,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from aqt_evidence import SinkError, Text, platform, spool_file
-from aqt_evidence.sink import WriterIdentityError, check_writer_identity, local_trail_id, spool_status
+from aqt_evidence.sink import WriterIdentityError, check_writer_identity, local_trail_id, request_for_trail, spool_status
 
 from ..config import replace_text
 from . import NotFound, Stale, UsageProblem, coded_fields, coded_list, fingerprint, message, refusal_text
@@ -320,7 +320,7 @@ class TrailView:
             state.update(problem=str(error), identities=error.identities)
         except (SinkError, OSError, ValueError):
             pass
-        spool = spool_status(spool_file())
+        spool = spool_status(spool_file(meta_path=self.config.meta_path, socket_path=self.config.socket_path))
         state.update(spooled=spool["spooled"], spool=spool)
         return state
 
@@ -484,14 +484,20 @@ class TrailView:
     def anchor_now(self) -> dict:
         """Sign the head and add an RFC 3161 time stamp now, as ``aqt-trail checkpoint --anchor``: through the
         writer, from the time-stamp service set in trail.toml ([anchor] tsa_url). Only the head's hash is sent."""
-        from aqt_trail.client import request
+        from aqt_trail.client import TrailClient
         tsa_url = self.timestamp()["url"]
         if not tsa_url:
             explanation = Text("ui.timestamp.choose_settings", "Open Settings to choose a time-stamp service.")
             return {"ok": False, "reason_code": "no_tsa", "message": explanation, **coded_fields("message", explanation)}
         try:
-            response = request(self.config.socket_path, {"op": "checkpoint", "anchor": True, "tsa_url": tsa_url},
-                               timeout=float(self.config.section("anchor").get("timeout_s", 10)) + 20)
+            client = TrailClient(self.config.socket_path,
+                                 timeout=float(self.config.section("anchor").get("timeout_s", 10)) + 20)
+            response = request_for_trail(client.request, {"op": "checkpoint", "anchor": True, "tsa_url": tsa_url},
+                                         local_trail_id(self.config.meta_path))
+        except WriterIdentityError as error:
+            explanation = Text("ui.timestamp.writer_identity", "Open Settings to check which trail the recorder serves.")
+            return {"ok": False, "reason_code": "writer_identity", "message": explanation,
+                    **coded_fields("message", explanation), "details": str(error)}
         except (SinkError, OSError, ValueError) as error:
             explanation = Text("ui.timestamp.writer_down", "Open the recording case to restart the recorder.")
             return {"ok": False, "reason_code": "writer_down", "message": explanation,
@@ -876,7 +882,7 @@ class TrailView:
     def _send(self, record: dict) -> dict | None:
         from aqt_trail.client import TrailClient, TrailRefused
         try:
-            return TrailClient(self.config.socket_path, timeout=5.0).append(record)
+            return TrailClient(self.config.socket_path, timeout=5.0, meta_path=self.config.meta_path).append(record)
         except TrailRefused as error:
             raise UsageProblem(f"the trail refused the record: {error}") from error
 

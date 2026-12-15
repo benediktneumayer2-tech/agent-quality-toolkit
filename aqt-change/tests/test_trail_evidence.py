@@ -1,6 +1,6 @@
 """Receipts and reviews must be in the trail when a trail is in use; hidden working-tree changes block.
 
-A small stand-in for the aqt-trail writer (ping and append over a Unix socket, a named pipe on Windows, into
+A small stand-in for the aqt-trail writer (ping, head and append over a Unix socket, a named pipe on Windows, into
 ``trail.jsonl`` at the default trail location, records signed with a fixed service key whose public key
 is in ``keys/``) keeps this suite free of an aqt-trail dependency.
 """
@@ -70,10 +70,11 @@ class PipeServer:
 class FakeTrail:
     def __init__(self, state: Path, socket_path: Path):
         state.mkdir(parents=True, exist_ok=True)
-        (state / "trail.json").write_text("{}")
         self.log, self.seq, self.lock = state / "trail.jsonl", -1, threading.Lock()
         self.signer = signer_from_seed(b"\x01" * 32)
         self.key_id = self.signer.key_id
+        self.log_id = "trail_test"
+        (state / "trail.json").write_text(json.dumps({"log_id": self.log_id, "key_id": self.key_id}), encoding="utf-8")
         (state / "keys").mkdir(exist_ok=True)
         (state / "keys" / "service.key.pub").write_bytes(public_pem(self.signer.public_key))
         trail = self
@@ -91,6 +92,8 @@ class FakeTrail:
     def answer(self, payload: dict) -> dict:
         if payload.get("op") == "append":
             return {"ok": True, "record": self.add(payload["record"], "socket"), "created": True}
+        if payload.get("op") == "head":
+            return {"ok": True, "log_id": self.log_id, "seq": self.seq}
         return {"ok": True, "version": "fake"}
 
     def add(self, record: dict, via: str) -> dict:

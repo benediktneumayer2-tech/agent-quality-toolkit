@@ -25,7 +25,7 @@ def record():
 
 
 class FakeWriter:
-    """Answers each connection like aqt-trail: ``ping`` -> ok, ``append`` -> the stored record."""
+    """Answers a discovery ping, identifies its trail and accepts appends."""
 
     def __init__(self, path: Path, ping_answer: dict | None = None):
         self.path, self.requests = path, []
@@ -54,6 +54,8 @@ class FakeWriter:
                 self.requests.append(request)
                 if request and request.get("op") == "append":
                     answer = {"ok": True, "record": request["record"]}
+                elif request and request.get("op") == "head":
+                    answer = {"ok": True, "log_id": "trail_test"}
                 else:
                     answer = self.ping_answer
                 connection.sendall(json.dumps(answer).encode() + b"\n")
@@ -93,7 +95,7 @@ def env(tmp_path, monkeypatch):
 def init_trail(env, state=None):
     state = state or env.tmp / "state" / "aqt" / "trail"
     state.mkdir(parents=True, exist_ok=True)
-    (state / "trail.json").write_text("{}\n")
+    (state / "trail.json").write_text('{"log_id":"trail_test"}\n')
     return state
 
 
@@ -153,12 +155,14 @@ def test_initialised_trail_without_writer_spools_and_warns_once(env, capsys):
     assert spool_file() in evidence_sources()  # readers still find the spooled records
 
 
-def test_initialised_trail_with_writer_needs_no_probe_in_open_sink(env):
+def test_initialised_trail_checks_head_before_appending_without_a_discovery_ping(env):
     init_trail(env)
     writer = env.start()
     first = record()
-    open_sink().append(first)
-    assert writer.requests == [{"op": "append", "record": first}]  # route known: no ping per tool call
+    sink = open_sink()
+    assert writer.requests == []
+    sink.append(first)
+    assert writer.requests == [{"op": "head"}, {"op": "append", "record": first, "log_id": "trail_test"}]
     assert resolve_sink()["writer"] is True and writer.requests[-1] == {"op": "ping"}
 
 
@@ -166,10 +170,17 @@ def test_existing_log_without_identity_still_spools(env):
     trail = init_trail(env)
     (trail / "trail.json").unlink()
     (trail / "trail.jsonl").write_text("{}\n")
+    legacy = state_dir() / "spool" / "spool.jsonl"
+    legacy.parent.mkdir()
+    legacy.write_text(json.dumps(record()) + "\n", encoding="utf-8")
+    original = legacy.read_bytes()
+    writer = env.start()
 
     first = record()
     assert resolve_sink()["kind"] == "unix"
     open_sink().append(first)
+    assert writer.requests == [{"op": "ping"}]
+    assert legacy.read_bytes() == original  # Older writers can still drain this file.
     assert list(read_jsonl(spool_file())) == [first]
     assert not (state_dir() / "evidence.jsonl").exists()
 

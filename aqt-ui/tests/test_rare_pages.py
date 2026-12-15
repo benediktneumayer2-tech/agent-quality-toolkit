@@ -166,7 +166,7 @@ def test_session_end_proof_recovers_after_save(trail, monkeypatch):
 
 def test_spooled_session_end_proof_waits_for_the_trail(trail, tmp_path, monkeypatch):
     from aqt_evidence import SocketSink
-    from aqt_evidence.sink import SinkUnavailable
+    from aqt_evidence.sink import SinkUnavailable, spool_for_target
     from aqt_trail.client import locked_spool, request
 
     from aqt_ui.activity import COVERAGE, SessionLog, Sessions, new_session
@@ -177,8 +177,10 @@ def test_spooled_session_end_proof_waits_for_the_trail(trail, tmp_path, monkeypa
     sessions = Sessions(TrailView())
     session = {"id": sid, "project": "/example", "harness": "pi", "started": "2026-12-01T10:00:00+00:00",
                "ended": None, "state": "running", "observed": "full", "coverage": dict(COVERAGE), "end_reason": None}
-    spool = tmp_path / "spool.jsonl"  # Drain explicitly so the writer's background timer cannot race the assertions.
-    sink = SocketSink(trail.socket_path, spool_path=spool)
+    # Drain this test queue explicitly to avoid racing the writer's timer.
+    base = tmp_path / "spool.jsonl"
+    spool = spool_for_target(base, trail.meta()["log_id"])
+    sink = SocketSink(trail.socket_path, spool_path=base)
 
     def offline(_payload):
         raise SinkUnavailable("test writer offline")

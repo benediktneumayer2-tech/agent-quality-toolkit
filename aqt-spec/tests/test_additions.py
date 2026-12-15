@@ -43,11 +43,12 @@ def state(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_socket_sink_spools_when_unavailable(state):
-    sink = open_sink(f"unix:{state / 'missing.sock'}")
+def test_socket_sink_spools_when_unavailable(state, monkeypatch):
+    monkeypatch.setenv("AQT_SINK", f"unix:{state / 'missing.sock'}")
+    sink = open_sink()
     first = record()
     assert sink.append(first) == first and sink.last_spooled
-    assert spool_file() == state / "state" / "aqt" / "spool" / "spool.jsonl"
+    assert spool_file().parent == state / "state" / "aqt" / "spool"
     assert [r["id"] for r in read_jsonl(spool_file())] == [first["id"]]
     assert not POSIX or oct(os.stat(spool_file()).st_mode & 0o777) == "0o600"
     with pytest.raises(SinkError):

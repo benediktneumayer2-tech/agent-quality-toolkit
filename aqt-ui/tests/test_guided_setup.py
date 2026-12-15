@@ -202,6 +202,30 @@ def test_timestamp_setting_keeps_other_settings_and_reaches_the_running_writer(t
     assert post(core, "/api/trail/anchor").body["message"] == "Open Settings to choose a time-stamp service."
 
 
+def test_timestamp_checkpoint_refuses_the_wrong_trail(trail, monkeypatch):
+    from aqt_trail import tsa
+    from aqt_trail.config import load_config
+    from aqt_trail.state import init_state
+
+    local = load_config(state=trail.state.with_name("local"))
+    init_state(local, log_id="trail_local")
+    monkeypatch.setenv("AQT_TRAIL_STATE", str(local.state))
+    core = core_for()
+    assert post(core, "/api/settings/timestamp", {"url": "https://tsa.example.invalid/rfc3161"}).status == 200
+    before = trail.trail_path.read_bytes()
+    calls = []
+
+    def timestamp(*args, **kwargs):
+        calls.append(args)
+        raise ValueError("test TSA unavailable")
+
+    monkeypatch.setattr(tsa, "request_timestamp", timestamp)
+    answer = post(core, "/api/trail/anchor").body
+    assert not calls and not answer["ok"] and answer["reason_code"] == "writer_identity", answer
+    assert "trail_local" in answer["details"] and "trail_ui_test" in answer["details"]
+    assert trail.trail_path.read_bytes() == before and not trail.checkpoints_path.exists()
+
+
 def test_autostart_is_owned_by_the_desktop_and_the_core_checks_the_toggle(env):
     core = core_for()
     route = "/api/settings/autostart"

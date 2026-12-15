@@ -4,11 +4,15 @@ import base64
 import json
 import os
 import stat
+import threading
+import time
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
 from aqt_evidence import SinkError, SocketSink, canonical_json, generate_key, platform
+from aqt_evidence.sink import spool_status
 from aqt_trail import cli
 from aqt_trail.client import TrailClient, spool_append
 from aqt_trail.config import load_config, spool_path
@@ -49,8 +53,8 @@ def test_write_error_reply_spools_original_and_drains_once(server, config, monke
 
 
 def test_write_error_reply_reports_when_local_spool_write_fails(config, tmp_path, monkeypatch):
-    path = tmp_path / "cannot-write"
-    path.mkdir()
+    path = tmp_path / "cannot-write" / "spool.jsonl"
+    path.parent.touch()
     client = TrailClient(config.socket_path, spool=path)
     monkeypatch.setattr(client, "request", lambda payload: {"ok": False, "code": "internal", "message": "write failed"})
     with pytest.raises(SinkError, match=r"could not write.*spool"):
@@ -73,6 +77,64 @@ def test_drain_keeps_batch_when_socket_serves_another_trail(server, config, monk
     assert drain_local_spool(server.writer) is None
     assert spool_path().read_bytes() == original and config.trail_path.read_bytes() == other_log
     assert not (local.state / "trail.lock").exists()
+
+
+def test_timer_drain_does_not_block_manual_drain(server, config, monkeypatch, capsys):
+    pending = event("manual")
+    spool_append(pending)
+    timer_due, timer_started = threading.Event(), threading.Event()
+    request, service_actions = TrailClient.request, server.service_actions
+
+    def run_due_timer():
+        if timer_due.is_set() and not timer_started.is_set():
+            server._last_drain = time.monotonic() - server.drain_interval_s
+            timer_started.set()
+        service_actions()
+
+    def with_timer(self, payload):
+        reply = request(self, payload)
+        if payload["op"] == "head":
+            timer_due.set()
+            assert timer_started.wait(5)
+        return reply
+
+    monkeypatch.setattr(server, "service_actions", run_due_timer)
+    monkeypatch.setattr(TrailClient, "request", with_timer)
+    monkeypatch.setattr(cli, "_client", lambda cfg, timeout=5: TrailClient(cfg.socket_path, timeout=1))
+    code = cli.main(["drain", "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 0 and result["appended"] == 1 and result["waiting"] == 0, result
+    assert sum(row["id"] == pending["id"] for row in read_records(config.trail_path)) == 1
+
+
+@pytest.mark.parametrize("command", [("checkpoint",), ("head", "--export")])
+def test_checkpoint_commands_refuse_the_wrong_trail(server, config, monkeypatch, capsys, command):
+    local = load_config(state=config.state.with_name("local"))
+    init_state(local, log_id="trail_local")
+    monkeypatch.setenv("AQT_SINK", f"unix:{config.socket_path}")
+    original = config.trail_path.read_bytes()
+    request = TrailClient.request
+    ops = []
+
+    def observe_requests(self, payload):
+        ops.append(payload["op"])
+        return request(self, payload)
+
+    monkeypatch.setattr(TrailClient, "request", observe_requests)
+    assert cli.main([*command, "--state", str(local.state)]) == 2
+    error = capsys.readouterr().err
+    assert "trail_local" in error and "trail_test" in error
+    assert ops == ["ping", "head"]
+    assert config.trail_path.read_bytes() == original and not config.checkpoints_path.exists()
+
+
+@pytest.mark.parametrize("op", ["append", "checkpoint"])
+def test_writer_checks_target_before_mutating_the_trail(server, config, op):
+    original = config.trail_path.read_bytes()
+    reply = TrailClient(config.socket_path).request({
+        "op": op, "log_id": "trail_local", "record": event(), "export": True})
+    assert not reply["ok"] and "trail_local" in reply["message"] and "trail_test" in reply["message"]
+    assert config.trail_path.read_bytes() == original and not config.checkpoints_path.exists()
 
 
 def test_reinit_preserves_existing_log_without_metadata(config):
@@ -122,7 +184,8 @@ def test_torn_shared_spool_line_isolated_at_next_append(config, transport):
     with closing(open_writer(config)) as writer:
         drain_local_spool(writer)
     assert any(row["id"] == record["id"] for row in read_records(config.trail_path))
-    archive = path.parent.parent / "spool.refused.jsonl"
+    archive = Path(spool_status(path)["refused_path"])
+    assert archive.parent == path.parent.parent
     saved = json.loads(archive.read_bytes())
     assert saved["line"] == 1 and base64.b64decode(saved["raw_base64"]) == torn + b"\n"
 
@@ -139,7 +202,7 @@ def test_socket_drain_archives_originals_and_reports_counts(server, config, caps
     result = json.loads(capsys.readouterr().out)
     assert {key: result[key] for key in ("appended", "refused", "unreadable", "waiting")} == {
         "appended": 1, "refused": 1, "unreadable": 1, "waiting": 0}
-    archive = path.parent.parent / "spool.refused.jsonl"
+    archive = Path(result["refused_path"])
     saved = [json.loads(line) for line in archive.read_bytes().splitlines()]
     assert [(row["line"], base64.b64decode(row["raw_base64"])) for row in saved] == [
         (3, refused), (4, unreadable)]
@@ -179,7 +242,7 @@ def test_archive_write_error_keeps_spool(server, config, monkeypatch):
     real_open = platform.open_nofollow
 
     def fail_archive(path, *args):
-        if path.name == "spool.refused.jsonl":
+        if path.name.endswith(".refused.jsonl"):
             raise PermissionError("could not write the refused spool")
         return real_open(path, *args)
 

@@ -1,6 +1,7 @@
 import json
 
 import aqt_evidence
+import pytest
 from aqt_evidence import platform, spool_file
 from aqt_trail import anchors
 from aqt_trail.config import load_config
@@ -90,11 +91,14 @@ def test_setup_reports_missing_private_key_for_an_offline_writer():
     assert "missing" in result.explanation and str(config.key_path) in result.explanation
 
 
-def test_running_writer_clients_need_no_local_private_key(start_writer):
+@pytest.mark.parametrize("external", [False, True])
+def test_running_writer_clients_need_no_local_private_key(start_writer, monkeypatch, external):
     config = _trail_with_records()
     start_writer()
     config.key_path.unlink()
-    config.meta_path.unlink()
+    if external:
+        monkeypatch.setenv("AQT_TRAIL_STATE", str(config.state.with_name("external")))
+        monkeypatch.setenv("AQT_SINK", f"unix:{config.socket_path}")
 
     result = checks.check_trail_init(Context())
     assert result.result == "ok" and "trail_test" in result.explanation
