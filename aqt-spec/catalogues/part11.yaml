@@ -11,9 +11,9 @@ items:
   - id: part11:11.10(a)
     clause: 11.10(a)
     title: Validation
-    paraphrase: Systems are validated for accuracy, reliability and consistent intended performance, and can discern invalid or altered records.
+    paraphrase: System validation covers accuracy, reliability, consistent intended performance and the ability to identify invalid or altered records.
     supported_by: [spec.chain, spec.conformance, trail.verify-export, validate.detector]
-    user_must: Validate your own system for its intended use; AQT itself is not a validated system.
+    user_must: Validate your own system for its intended use.
     verified: true
   - id: part11:11.10(b)
     clause: 11.10(b)

@@ -41,7 +41,8 @@ def test_error_codes_match_library():
 
 def test_readme_carries_statement_and_quick_start_commands_exist():
     readme = (ROOT / "README.md").read_text()
-    assert "it is not a validated system and does not by itself make any process compliant" in readme
+    assert ("You are responsible for validating your own system for its intended use and meeting applicable "
+            "GMP, GDP, 21 CFR Part 11 and EU Annex 11 requirements.") in readme
     for command in re.findall(r"aqt-evidence (\w+)", readme):
         assert command in {"validate", "hash", "verify", "keygen", "conform", "vectors"}, command
 

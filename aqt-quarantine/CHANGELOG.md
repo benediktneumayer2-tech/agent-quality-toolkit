@@ -2,7 +2,7 @@
 
 ## 0.5.0 — 2026-12-09
 
-- Version bump only, to match the other AQT packages.
+- Quarantine decisions refuse token-like secrets in the text before signing it.
 
 ## 0.4.0 — 2026-12-04
 

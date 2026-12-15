@@ -1066,9 +1066,9 @@ is specific to launching boxed Claude Code on macOS.
 login. A person trusts the new project hooks in Codex with
 `/hooks`. `aqt trail hook codex` converts shell, patch, MCP and
 other local tool reports into `trail.import` records. A protected
-path refusal produces a `tool.refused` record and Codex denial
-output. If a report cannot be recorded the command returns an error
-without denial output. [Hook installer](../aqt-cli/src/aqt_cli/project.py),
+path refusal produces Codex denial output and attempts to record
+`tool.refused`. The denial still applies if the report cannot be saved.
+The hook warns when the recording channel fails. [Hook installer](../aqt-cli/src/aqt_cli/project.py),
 [event mapping](../aqt-trail/src/aqt_trail/importers.py),
 [Codex refusal](../aqt-trail/src/aqt_trail/hooks.py),
 [Codex quick start](../README.md#what-aqt-observes-on-each-platform).
@@ -1142,14 +1142,13 @@ There are two loading paths.
 | `tool_execution_end` | `PostToolUse` | `tool.result` with outcome information or `tool.refused` when pi blocked it |
 | `user_bash` | `PreToolUse` | `tool.call` marked with user origin and a generated call ID |
 
-The extension blocks a supported tool when the policy query returns
-a refusal after the attempted call was accepted for reporting. It
-shows “refused and recorded” and marks the outcome so it becomes
-`tool.refused`. The policy checks protected read or write paths for
-file tools and recognizes protected path names in Bash text. The
-extension handles recording failures without blocking the tool on
-that basis. User-origin shell reports describe the person's command.
-The policy check applies to the reported agent tool calls.
+The extension blocks a supported tool when the pre-tool policy query returns
+a refusal. It marks the outcome so the later report can be recorded as
+`tool.refused` and warns if the recording channel fails. The policy checks
+protected read or write paths for file tools and recognizes protected path
+names in Bash text. pi can continue if the extension fails to load or the
+policy query cannot return a decision. User-origin shell reports describe
+the person's command. The policy check applies to agent tool calls.
 [pi event handlers](../aqt-trail/src/aqt_trail/aqt-pi.js),
 [pi refusal logic](../aqt-trail/src/aqt_trail/hooks.py),
 [shared hook record builder](../aqt-trail/src/aqt_trail/importers.py).
@@ -1158,7 +1157,7 @@ The policy check applies to the reported agent tool calls.
 
 | Platform | AQT-started observed harnesses | Processes | File observations | Network |
 | --- | --- | --- | --- | --- |
-| Linux | Claude Code, Codex, pi | `strace` follows program execution, child processes and exits. Coverage can degrade when tracing is lost. | Snapshots of writable roots and traced file opens. Reads are on by default. | Namespaced proxy and redirected TCP when available. Connection metadata and a process hint. |
+| Linux | Claude Code, Codex, pi | `strace` follows program execution, child processes and exits. If the box is still running one second after the harness exits, AQT ends it, keeps the harness exit code and marks program and file-read coverage as sampled. | Snapshots of writable roots and traced file opens. Reads are on by default. | Namespaced proxy and redirected TCP when available. Connection metadata and a process hint. |
 | macOS | Claude Code, Codex, pi | Seatbelt member sampling with a process-tree fallback. Short-lived programs can be missed. | Snapshots of granted writable roots. File-read coverage is unavailable. | Seatbelt limits outbound connections to the recorder path, subject to the same-port caveat below. |
 | Windows | Claude Code, pi | Job Object notifications and process metadata. The job total helps detect missed starts. | Snapshots of watched folders and available file metadata. File-read coverage is unavailable. | Proxy and sampled direct TCP connections. Programs retain the user's normal network access. |
 

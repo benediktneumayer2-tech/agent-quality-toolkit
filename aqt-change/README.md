@@ -2,7 +2,7 @@
 
 **Change control and verification receipts for AI coding agent work.** Part of the Agent Quality Toolkit.
 
-> Agent Quality Toolkit supports quality-management practices; it is not a validated system and does not by itself make any process compliant with GMP, GDP, 21 CFR Part 11 or EU Annex 11.
+> Agent Quality Toolkit supports quality-management practices. You are responsible for validating your own system for its intended use and meeting applicable GMP, GDP, 21 CFR Part 11 and EU Annex 11 requirements.
 
 ## The problem
 

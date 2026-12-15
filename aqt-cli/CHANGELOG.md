@@ -19,7 +19,7 @@
 - Install an update when no agent is working: tool calls made during the update are not recorded. On Windows the installer waits for a session that AQT started and asks you to close it; it never ends it.
 - On Windows, setup can say that AQT cannot observe a session even when it can. Open **Sessions** to check what you can start.
 - In sessions that AQT starts, pi does not read the project's own `.pi/settings.json`.
-- pi can continue without a warning if AQT cannot record. Check **Projects** for the first report. On macOS, pi has been checked in CI only.
+- pi can continue without a warning if AQT cannot record. On macOS, pi has been checked in CI only.
 
 ## 0.4.0 — 2026-12-04
 

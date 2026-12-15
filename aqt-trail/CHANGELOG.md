@@ -5,6 +5,7 @@
 - The bundled pi extension records tool attempts and outcomes, keeps parent call IDs, and marks commands entered by the person. Calls that name AQT's protected paths are refused and recorded.
 - pi tool records now keep fractional durations. A tool refusal still takes effect if its report cannot be saved, and AQT names the channel that failed.
 - Journal entries, hook excerpts and exports mask more command-line secrets, including quoted credentials, whole assignment values, `curl --user=` credentials in shell text, and password values that start with a dash.
+- Signing a trail review refuses token-like secrets in the review text.
 - Setup preserves an existing log's identity and files. The writer checks its key pair while holding the trail lock. Socket clients can spool without access to the private key.
 - `checkpoint`, `head`, `head --export` and `drain` can work on a populated local trail with the writer offline. When a running writer serves a different trail, `head` and `status` report the mismatch, and `checkpoint` and `drain` stop.
 - Live and queued records stay with their intended trail. A different writer leaves the backlog in place. Temporary write failures keep each original record and ID for retry, and replies from a 0.4.0 writer that give only counts keep the batch for later delivery.

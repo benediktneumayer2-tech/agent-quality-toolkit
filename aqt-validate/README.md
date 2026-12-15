@@ -2,7 +2,7 @@
 
 Part of the **Agent Quality Toolkit**. Before you trust a prompt-injection detector or an AI code reviewer, aqt-validate gives you a validation report like the one a quality manager expects for a measuring instrument or an analytical method. The report covers the intended use and acceptance criteria fixed *before* the test, the results with exact confidence bounds, any deviations and limits, a validity period and requalification triggers. Every step is an evidence record.
 
-> Agent Quality Toolkit supports quality-management practices; it is not a validated system and does not by itself make any process compliant with GMP, GDP, 21 CFR Part 11 or EU Annex 11.
+> Agent Quality Toolkit supports quality-management practices. You are responsible for validating your own system for its intended use and meeting applicable GMP, GDP, 21 CFR Part 11 and EU Annex 11 requirements.
 
 ## The problem
 

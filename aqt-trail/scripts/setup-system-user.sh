@@ -165,7 +165,10 @@ systemctl enable --now aqt-trail.service
 cat <<DONE
 Done. Log out and in again (group membership), then in your shell profile set:
   export AQT_SINK=unix:/run/aqt-trail/trail.sock
-and use: aqt-trail --state /var/lib/aqt-trail --config /etc/aqt/trail.toml verify
-Spooled records (written while the writer was down) stay in your own state directory;
-send them with: aqt-trail --config /etc/aqt/trail.toml drain
+  export AQT_EVIDENCE=/var/lib/aqt-trail/trail.jsonl
+  export AQT_TRAIL_STATE=/var/lib/aqt-trail
+If your own trail.toml sets [trail].state, point it at /var/lib/aqt-trail as well.
+Check the writer and queues with: aqt-trail --config /etc/aqt/trail.toml status --json
+Drain the selected trail's queue with: aqt-trail --config /etc/aqt/trail.toml drain
+For held files, see "Recover held-back records" in docs/manual.md before adopting them.
 DONE
