@@ -10,6 +10,7 @@ import json
 import os
 import py_compile
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -80,8 +81,12 @@ class FakeTrail:
         trail = self
 
         class Handler(socketserver.StreamRequestHandler):
+            timeout = 5
+
             def handle(self):
-                self.wfile.write(canonical_json(trail.answer(json.loads(self.rfile.readline()))) + b"\n")
+                # The real writer waits for the client's half-close before replying.
+                request = json.loads(self.rfile.read())
+                self.wfile.write(canonical_json(trail.answer(request)) + b"\n")
 
         if hasattr(socketserver, "UnixStreamServer"):
             self.server = socketserver.UnixStreamServer(str(socket_path), Handler)
@@ -116,6 +121,21 @@ def trail(isolated, monkeypatch):
     fake.server.shutdown()
     fake.server.server_close()
     shutil.rmtree(short, ignore_errors=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix socket half-close")
+def test_trail_waits_for_the_client_to_finish_sending(trail):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(0.5)
+        client.connect(trail.server.server_address)
+        client.sendall(b'{"op":"head"}\n')
+        # If the server replies and closes early, macOS can reject the client's half-close.
+        with pytest.raises(TimeoutError):
+            client.recv(1)
+        client.settimeout(5)
+        client.shutdown(socket.SHUT_WR)
+        with client.makefile("rb") as response:
+            assert json.load(response)["log_id"] == trail.log_id
 
 
 def reasons(result):
