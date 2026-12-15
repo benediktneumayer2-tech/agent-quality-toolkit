@@ -51,7 +51,7 @@ def export_bundle(config: Config, out: str | os.PathLike, *, tar: bool = False) 
         # A checkpoint can already refer to the current head while the writer is still appending.
         # Copy checkpoints first so they cannot refer to a head newer than the trail copy.
         for source in (config.checkpoints_path, config.trail_path):
-            if source.exists():
+            if source == config.trail_path or source.exists():
                 snapshot = Path(staging) / source.name
                 shutil.copyfile(source, snapshot)
                 lines, bad_line = load_lines(snapshot)

@@ -3,7 +3,7 @@ import json
 import pytest
 from aqt_evidence import bytes_hash, catalogues
 
-from aqt_trail import anchors
+from aqt_trail import anchors, cli
 from aqt_trail.alcoa import alcoa_report, export_dry_run, render
 from aqt_trail.cli import main
 from aqt_trail.export import export_bundle, render_html, render_markdown, select, verify_bundle
@@ -90,6 +90,25 @@ def test_export_cli_requires_a_trail(config, tmp_path, capsys, options):
     assert main(["export", "--out", str(destination), *options]) == 2
     result = capsys.readouterr()
     assert "there is no trail to export yet" in result.err
+    assert not result.out
+    assert not destination.exists()
+    assert not destination.with_suffix(".tar.gz").exists()
+
+
+@pytest.mark.parametrize("options", [[], ["--tar"]], ids=["directory", "tar"])
+def test_export_cli_fails_if_the_trail_disappears_after_the_precheck(config, tmp_path, monkeypatch, capsys, options):
+    with open_writer(config) as writer:
+        writer.append(event("one"), observed_stub())
+
+    def export_after_removing_trail(source, out, *, tar):
+        source.trail_path.unlink()
+        return export_bundle(source, out, tar=tar)
+
+    monkeypatch.setattr(cli, "export_bundle", export_after_removing_trail)
+    destination = tmp_path / "bundle"
+    assert main(["export", "--out", str(destination), *options]) == 2
+    result = capsys.readouterr()
+    assert "trail.jsonl" in result.err
     assert not result.out
     assert not destination.exists()
     assert not destination.with_suffix(".tar.gz").exists()
