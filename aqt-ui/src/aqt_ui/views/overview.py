@@ -67,7 +67,7 @@ class TrailAttention:
             )
             now = self._clock()
             paused = self._age("writer_down", present and not writer["running"], now) > WRITER_GRACE_SECONDS
-            backlog = self._age("spooled", writer["running"] and bool(writer["spooled"]), now) > SPOOL_GRACE_SECONDS
+            backlog = self._age("spooled", writer["running"] and bool(_waiting(writer)), now) > SPOOL_GRACE_SECONDS
             return status, self._seen_trail, paused, backlog
 
     def _age(self, condition: str, active: bool, now: float) -> float:
@@ -75,6 +75,11 @@ class TrailAttention:
             self._since.pop(condition, None)
             return 0
         return now - self._since.setdefault(condition, now)
+
+
+def _waiting(writer: dict) -> int:
+    """The spool lines that wait to be filed (spool_status "waiting"); 0 when the spool cannot be read."""
+    return (writer.get("spool") or {}).get("waiting") or 0
 
 
 def suspicion(score_ppm) -> str:
@@ -148,17 +153,24 @@ def build(app) -> dict:
                           ref="type=*.refused", code="refusals", since=refusals[0].get("time"),
                           lane="later", state=f"refused:{refusals[-1]['id']}", n=len(refusals), tools=", ".join(tools)))
     writer = status["writer"]
-    if trail_state != "missing" and not writer["running"]:
+    if trail_state != "missing" and not writer["running"] and writer.get("problem"):
+        # it answers, but not for this trail (or AQT cannot tell): a restart does not help; Settings says the same
+        identities = writer.get("identities") or {}
+        title = ("The recorder writes to another log" if identities
+                 else "AQT cannot tell which log the recorder writes to")
+        needs.append(item("medium", "trail", title, writer["problem"],
+                          code="writer_down", lane="now" if paused else "status", state="other" if paused else "waiting",
+                          socket=writer["socket"], problem=writer["problem"], writer=identities.get("writer"),
+                          local=identities.get("local")))
+    elif trail_state != "missing" and not writer["running"]:
         needs.append(item("medium", "trail", "The background service (writer) is not running",
                           "Records wait in a spool until it runs again; restart it on this case's page",
                           code="writer_down", lane="now" if paused else "status", state="paused" if paused else "waiting",
                           socket=writer["socket"]))
-    if writer["spooled"]:
-        waiting = ("1 record waits outside the audit trail" if writer["spooled"] == 1
-                   else f"{writer['spooled']} records wait outside the audit trail")
-        needs.append(item("medium", "trail", waiting, "Move them into the trail on this case's page", code="spooled",
-                          lane="later" if backlog else "status", state="backlog" if backlog else "waiting",
-                          n=writer["spooled"]))
+    if waiting := _waiting(writer):        # lines that can be filed; unreadable and refused ones never wait
+        words = "1 record waits outside the audit trail" if waiting == 1 else f"{waiting} records wait outside the audit trail"
+        needs.append(item("medium", "trail", words, "Move them into the trail on this case's page", code="spooled",
+                          lane="later" if backlog else "status", state="backlog" if backlog else "waiting", n=waiting))
     if quality_module and status["records"]:
         rows = trail.index.refresh()
         # never reviewed: due review_due_days after the trail's first record, not at once

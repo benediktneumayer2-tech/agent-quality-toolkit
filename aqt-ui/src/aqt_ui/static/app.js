@@ -519,6 +519,15 @@ function spoolState(writer) {
   return writer.spool || { spooled: waiting, waiting, unreadable: 0, refused: 0 };
 }
 function spoolCount(value) { return value == null ? t("Unknown") : num(value); }
+// The spool as Settings counts it: only waiting lines can be filed; unreadable and refused ones are named apart.
+function spoolReadings(writer) {
+  const spool = spoolState(writer);
+  if (spool.error || spool.unreadable || spool.refused) {
+    return [[t("Spool"), t("Waiting {waiting} · Unreadable {unreadable} · Refused {refused}", { waiting: spoolCount(spool.waiting),
+      unreadable: spoolCount(spool.unreadable), refused: spoolCount(spool.refused) }), "hot"]];
+  }
+  return [[t("Waiting records"), spoolCount(spool.waiting)]];
+}
 function writerProblem(writer) {
   return writer.identities ? t("The writer serves trail {writer}. This trail is {local}.", writer.identities)
     : writer.problem || writer.error || "";
@@ -1117,7 +1126,7 @@ function deskHero(d) {
   if (key) key.addEventListener("click", () => runDeskAction(d.action, key));
   return h("section", { class: `hero ${d.kind}`, role: "status" },
     h("p", { class: "hero-head" }, stateMark("blocked"), h("span", { class: "sentence", text: t(d.headline, vars) })),
-    h("p", { class: "calm-sub", text: failedInstall ? commandProblem(S.commandFailure) : t(d.sub) }), key);
+    h("p", { class: "calm-sub", text: failedInstall ? commandProblem(S.commandFailure) : t(d.sub, d.subVars || {}) }), key);
 }
 // The status rows. A row with a problem is a key that opens its fix; a row that only informs is not a key.
 function statusRows(d) {
@@ -1319,6 +1328,7 @@ const KIND_NAMES = { case_held: "Held page", case_held_tool: "Held tool result",
 function kindName(item) {
   if (!item) return "";
   if (item.key === "gate") return item.args && item.args.decision === "MANUAL_VERIFY_REQUIRED" ? t("Manual check needed") : t("Change in progress");
+  if (item.key === "writer_down" && item.args && item.args.problem) return t("Recorder for another log");
   return t(KIND_NAMES[item.key] || "Other");
 }
 // What a case is about: the source of a page, the plan, the action, the subject, or how many.
@@ -1710,12 +1720,23 @@ const CASES = {
         : todo(verifyRow()));
       return;
     }
+    if (code === "writer_down" && status.writer.problem) {
+      // the writer answers for another trail, or AQT cannot tell which: name it as Settings does; a restart does not help
+      const f = caseAnatomy(main, item, { ...base, sentence: writerProblem(status.writer),
+        why: t("AQT files records only through a recorder that writes to this log. Restarting it does not change which log it writes to."),
+        evidence: readings([[t("Writer"), t(status.writer.identities ? "Writes to another log" : "Log not known"), "hot"], ...spoolReadings(status.writer)]),
+        details: linksPart([[t("Settings"), "/settings#recording"]]) });
+      f.decide(t("What to do"), todo([wideKey(t("Open Recording in Settings"), "chevron-right", () => go("/settings#recording")),
+        t("Settings show which log the recorder writes to.")], againRow(() => checkAgain())));
+      return;
+    }
     if (code === "writer_down" || code === "spooled") {
       const down = code === "writer_down";
+      const spool = spoolState(status.writer);
       const f = caseAnatomy(main, item, { ...base,
-        sentence: down ? t("Recording is paused: the background service (writer) does not run.") : tn(status.writer.spooled, "1 record waits to be filed in the log.", "{n} records wait to be filed in the log."),
+        sentence: down ? t("Recording is paused: the background service (writer) does not run.") : tn(spool.waiting || 0, "1 record waits to be filed in the log.", "{n} records wait to be filed in the log."),
         why: t("Records wait in a spool and are filed when the writer runs again; until then the log is not complete."),
-        evidence: readings([[t("Writer"), status.writer.running ? t("Running") : t("Not running"), status.writer.running ? null : "hot"], [t("Waiting records"), num(status.writer.spooled)]]),
+        evidence: readings([[t("Writer"), status.writer.running ? t("Running") : t("Not running"), status.writer.running ? null : "hot"], ...spoolReadings(status.writer)]),
         details: [commandsPart([down ? [t("Start the writer in a terminal:"), "aqt-trail serve"] : [t("Append the spooled records to the trail:"), "aqt-trail drain"]]), linksPart([[t("Settings"), "/settings"]])] });
       const prompt = t("Please start the AQT recorder: run aqt-trail serve, keep it running, and tell me when it is up.");
       if (down && can) {

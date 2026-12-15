@@ -102,6 +102,27 @@ def test_paused_with_cases_keeps_one_count_and_the_headline_speaks_for_its_own_c
     assert without["path"] == "/case/trail:writer_down" and not without["apply"]
 
 
+def test_a_writer_for_another_trail_is_named_not_called_paused():
+    """Nachprüfung 5881bee, item 3: when the writer answers for another trail (writer.problem), the headline, the REC
+    lamp and the recording row say so, as Settings does, and lead to Settings instead of a restart."""
+    view = overview(running=False, needs=[entry("writer_down", "now")])
+    view["status"]["writer"].update(problem="The writer serves trail log-other. This trail is log-here.",
+                                    identities={"local": "log-here", "writer": "log-other"})
+    d = desk(overview=view, problems=[{"id": "writer", "result": "fail", "can_apply": False}])
+    shown = [d["readout"], d["headline"], d["sub"], d["rows"], d["rec"]]
+    assert d["headline"] == "The recorder writes to another log." and "paused" not in json.dumps(shown).lower()
+    assert (d["sub"], d["subVars"]) == ("The writer serves trail {writer}. This trail is {local}.",
+                                        {"local": "log-here", "writer": "log-other"})
+    assert d["action"] == {"label": "See why", "path": "/settings#recording"} and d["covered"] == ["writer_down"]
+    rows = {row["id"]: row for row in d["rows"]}
+    assert rows["recording"]["words"] == d["rec"]["title"] == "The recorder writes to another log."
+    view["status"]["writer"].pop("identities")
+    view["status"]["writer"]["problem"] = "the writer did not identify itself for local trail log-here"
+    d = desk(overview=view)
+    assert d["headline"] == "AQT cannot tell which log the recorder writes to."
+    assert (d["sub"], d["subVars"]) == ("the writer did not identify itself for local trail log-here", {})
+
+
 def test_a_check_that_stops_agents_reporting_is_not_calm():
     d = desk(overview=overview(), problems=[{"id": "command", "result": "warn", "can_apply": False, "data": {"in_app": "aqt_command"}}], app=True)
     assert (d["kind"], d["headline"]) == ("health", "Agents can't reach AQT") and d["action"]["install"] is True

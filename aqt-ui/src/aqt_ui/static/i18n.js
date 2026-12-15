@@ -83,6 +83,14 @@ export const DE = {
   "Waiting {waiting} · Unreadable {unreadable} · Refused {refused}": "Wartend {waiting} · Unlesbar {unreadable} · Abgewiesen {refused}",
   "Review saved lines": "Gesicherte Zeilen prüfen", "Original lines saved in {file}": "Originalzeilen gespeichert in {file}",
   "The writer serves trail {writer}. This trail is {local}.": "Der Schreibdienst gehört zu Trail {writer}. Dieser Trail ist {local}.",
+  "The recorder writes to another log.": "Die Aufzeichnung schreibt in ein anderes Protokoll.",
+  "AQT cannot tell which log the recorder writes to.": "AQT kann nicht erkennen, in welches Protokoll die Aufzeichnung schreibt.",
+  "Recorder for another log": "Aufzeichnung für ein anderes Protokoll",
+  "AQT files records only through a recorder that writes to this log. Restarting it does not change which log it writes to.": "AQT legt Einträge nur über eine Aufzeichnung ab, die in dieses Protokoll schreibt. Ein Neustart ändert nicht, in welches Protokoll sie schreibt.",
+  "Writes to another log": "Schreibt in ein anderes Protokoll",
+  "Log not known": "Protokoll unbekannt",
+  "Open Recording in Settings": "Aufzeichnung in den Einstellungen öffnen",
+  "Settings show which log the recorder writes to.": "Die Einstellungen zeigen, in welches Protokoll die Aufzeichnung schreibt.",
   "empty": "leer", "Last anchor": "Letzte Verankerung", "Last review": "Letztes Review", "Trail status": "Zustand des Audit Trails",
   "Verifier:": "Prüfung:", "Catalogue": "Katalog", "Related": "Bezug",
   "pass means the check found nothing; it says nothing about the process as a whole.": "„bestanden“ heißt: die Prüfung fand nichts. Über den Prozess als Ganzes sagt es nichts.",
@@ -2258,7 +2266,9 @@ export const NEEDS = {
   alcoa_fail: ["Protokollprüfung nicht bestanden: {attribute}", null],
   // a function picks singular or plural from the entry's values
   refusals: (a) => [a.n === 1 ? "1 abgewiesener Entscheidungsversuch in den letzten 24 h" : "{n} abgewiesene Entscheidungsversuche in den letzten 24 h", "Ein Agent oder ein anderer Prozess wollte entscheiden: {tools}"],
-  writer_down: ["Der Hintergrunddienst (Schreibdienst) läuft nicht", "Einträge warten im Zwischenspeicher, bis er wieder läuft; auf der Seite dieses Falls neu starten"],
+  writer_down: (a) => (a.writer && a.local ? ["Die Aufzeichnung schreibt in ein anderes Protokoll", "Der Schreibdienst gehört zu Trail {writer}. Dieser Trail ist {local}."]
+    : a.problem ? ["AQT kann nicht erkennen, in welches Protokoll die Aufzeichnung schreibt", null]
+      : ["Der Hintergrunddienst (Schreibdienst) läuft nicht", "Einträge warten im Zwischenspeicher, bis er wieder läuft; auf der Seite dieses Falls neu starten"]),
   spooled: (a) => [a.n === 1 ? "1 Eintrag wartet außerhalb des Audit Trails" : "{n} Einträge warten außerhalb des Audit Trails", "Auf der Seite dieses Falls in den Audit Trail übernehmen"],
   review_due: ["Audit-Trail-Review fällig", "Kein unterschriebenes Audit-Trail-Review seit {days} Tagen"],
   unanchored: ["Der Audit Trail hat seit 24 h keinen externen Zeitstempel", "Ein externer Zeitstempel belegt, wann der Audit Trail diesen Stand hatte"],
