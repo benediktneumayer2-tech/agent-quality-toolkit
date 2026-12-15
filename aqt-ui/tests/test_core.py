@@ -49,13 +49,24 @@ def release(core, case_id, sha):
     return raw, answers["d"]
 
 
-def test_desktop_reports_unreadable_spool_as_unknown(env):
+def test_desktop_reports_unreadable_spool_as_unknown(trail):
     from aqt_evidence import spool_file
 
     spool_file().mkdir(parents=True)
     status = core_for().trail.writer()
     assert status["spooled"] is None
     assert status["spool"]["waiting"] is None and "cannot read" in status["spool"]["error"]
+
+
+def test_desktop_counts_held_spool_separately(trail):
+    from aqt_evidence.sink import shared_spool_base
+
+    legacy = shared_spool_base()
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text('{"id":"rec_old"}\n', encoding="utf-8")
+    spool = core_for().trail.writer()["spool"]
+    assert spool["waiting"] == 0
+    assert spool["held_back"] == [{"path": str(legacy), "records": 1}]
 
 
 def test_ready_event_first_and_end_of_input_exits_cleanly(env):

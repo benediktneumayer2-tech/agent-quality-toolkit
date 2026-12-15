@@ -88,8 +88,10 @@ def _warn_once(message: str) -> None:
 
 
 def _spool_warning(socket_path, spool) -> str:
-    return (f"no aqt-trail writer answers at {socket_path}; records are spooled to {spool} "
-            "and reach the trail when the writer runs (aqt-trail serve)")
+    warning = f"No aqt-trail writer answers at {socket_path}. Records are spooled to {spool}"
+    if spool in held_spool_paths(shared_spool_base(), socket_path=socket_path):
+        return f"{warning}. {HELD_SPOOL_NOTE}"
+    return f"{warning} and reach the trail when the writer runs (aqt-trail serve)."
 
 
 class Sink(Protocol):
@@ -106,6 +108,10 @@ def shared_spool_base() -> Path:
     return state_dir() / "spool" / "spool.jsonl"
 
 
+def egress_spool_base() -> Path:
+    return state_dir() / "egress" / "spool.jsonl"
+
+
 def spool_for_target(path: Path, log_id: str | None, *, socket_path: str | os.PathLike | None = None) -> Path:
     """Place spool bytes in a file for their trail, or for the selected external endpoint."""
     if log_id is not None:
@@ -119,16 +125,32 @@ def spool_for_target(path: Path, log_id: str | None, *, socket_path: str | os.Pa
     return path.with_name(f"{path.stem}.{digest}{path.suffix}")
 
 
-def unassigned_spools(base: Path) -> list[str]:
+HELD_SPOOL_NOTE = "The destination trail is unknown. Confirm the trail, then run aqt-trail drain --adopt PATH."
+
+
+def held_spool_paths(base: Path, *, socket_path: str | os.PathLike | None = None) -> tuple[Path, ...]:
+    """The legacy, unassigned and endpoint-only queues, even if they are empty or absent."""
+    if socket_path is None:
+        _, default_socket = _trail_location(os.environ)
+        socket_path = _sink_socket(default_socket)
+    return base, spool_for_target(base, None), spool_for_target(base, None, socket_path=socket_path)
+
+
+def unassigned_spools(base: Path, *, socket_path: str | os.PathLike | None = None) -> list[str]:
     """Where legacy or newly buffered records without a destination are being held."""
     retained = []
-    for path in (base, spool_for_target(base, None)):
+    for path in held_spool_paths(base, socket_path=socket_path):
         try:
             if path.is_file() and path.stat().st_size:
                 retained.append(str(path))
         except OSError:
             continue
     return retained
+
+
+def _sink_socket(default_socket: Path) -> str | Path:
+    sink = os.environ.get("AQT_SINK", "")
+    return sink[5:] if sink.startswith("unix:") else default_socket
 
 
 def selected_spool(path: Path, *, meta_path: Path | None = None,
@@ -138,9 +160,7 @@ def selected_spool(path: Path, *, meta_path: Path | None = None,
         log_id = local_trail_id(meta_path or state / "trail.json")
     except WriterIdentityError:
         return spool_for_target(path, None)
-    sink = os.environ.get("AQT_SINK", "")
-    socket_path = socket_path or (sink[5:] if sink.startswith("unix:") else default_socket)
-    return spool_for_target(path, log_id, socket_path=socket_path)
+    return spool_for_target(path, log_id, socket_path=socket_path or _sink_socket(default_socket))
 
 
 def spool_file(*, meta_path: Path | None = None, socket_path: str | os.PathLike | None = None) -> Path:
@@ -319,6 +339,48 @@ def spool_status(path: str | os.PathLike, *, nofollow: bool = False) -> dict:
     except OSError as error:
         status["error"] = f"cannot read spool: {error}"
     return status
+
+
+def _known_spool(base: Path, meta_path: Path) -> Path | None:
+    try:
+        log_id = local_trail_id(meta_path)
+    except WriterIdentityError:
+        return None
+    return spool_for_target(base, log_id) if log_id is not None else None
+
+
+def target_spool_status(*, base: Path | None = None, meta_path: Path | None = None,
+                        socket_path: str | os.PathLike | None = None,
+                        nofollow: bool = False) -> dict:
+    """Count the active queue and show held files, including private egress files in trail status."""
+    active_base = base or shared_spool_base()
+    path = _known_spool(active_base, meta_path or trail_metadata_path())
+    status = (spool_status(path, nofollow=nofollow) if path is not None
+              else {"spooled": 0, "waiting": 0, "unreadable": 0, "refused": 0})
+    paths = held_spool_paths(active_base, socket_path=socket_path)
+    if base is None:
+        paths += held_spool_paths(egress_spool_base(), socket_path=socket_path)
+    held = []
+    for path in paths:
+        try:
+            with spool_batch(path, nofollow=True) as batch:
+                if batch.lines:
+                    held.append({"path": str(path), "records": len(batch.lines)})
+        except OSError as error:
+            held.append({"path": str(path), "records": None, "error": f"cannot read spool: {error}"})
+    if held:
+        status.update(held_back=held, held_back_note=HELD_SPOOL_NOTE)
+    return status
+
+
+def held_spool_summary(status: dict) -> str:
+    if not status.get("held_back"):
+        return ""
+    lines = [status["held_back_note"]]
+    for entry in status["held_back"]:
+        detail = entry["error"] if entry["records"] is None else f"{entry['records']} record(s)"
+        lines.append(f"  {entry['path']} ({detail})")
+    return "\n".join(lines)
 
 
 class JsonlSink:
@@ -591,15 +653,16 @@ TRAIL_LOG_NAME = "trail.jsonl"
 def evidence_sources(environ: dict | None = None) -> list[Path]:
     """Files other tools read records from: ``AQT_EVIDENCE`` (paths separated by ``os.pathsep``:
     a colon, a semicolon on Windows) or, by
-    default, the aqt-trail log, the sink file and the spool (records not yet in the trail),
-    when they exist."""
+    default, the aqt-trail log, the sink file and the identified trail's spool, when they exist."""
     environ = os.environ if environ is None else environ
     if environ.get("AQT_EVIDENCE"):
         return [Path(part) for part in environ["AQT_EVIDENCE"].split(os.pathsep) if part]
     sink = environ.get("AQT_SINK", "")
-    candidates = [_trail_location(environ)[0] / TRAIL_LOG_NAME]
+    trail = _trail_location(environ)[0]
+    candidates = [trail / TRAIL_LOG_NAME]
     candidates.append(Path(sink[5:]) if sink.startswith("file:") else state_dir() / "evidence.jsonl")
-    candidates.append(spool_file())
+    if path := _known_spool(shared_spool_base(), trail / "trail.json"):
+        candidates.append(path)
     unique = list(dict.fromkeys(candidates))
     return [path for path in unique if path.exists()]
 

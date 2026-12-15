@@ -107,6 +107,38 @@ def test_status_and_usage(env, capsys):
     assert cli.main(["nonsense"]) == 2
 
 
+def test_egress_status_and_drain_keep_unknown_private_spools(env, monkeypatch, capsys):
+    from aqt_evidence import SocketSink
+    from aqt_evidence.sink import spool_for_target
+    from aqt_egress.records import EgressSink, drain_spool, spool_append
+    from aqt_trail.config import load_config
+    from aqt_trail.state import init_state
+
+    config = load_config()
+    base = egress_state() / "spool.jsonl"
+    socket_queue = spool_for_target(base, None, socket_path=config.socket_path)
+    old = new_record("trail.event", SERVICE, "unknown-target")
+    for path in (base, socket_queue):
+        spool_append(old, path)
+    sink = EgressSink(SocketSink(config.socket_path))
+    sent = []
+
+    def request(payload):
+        sent.append(payload)
+        return {"ok": True, "appended": 1, "already_stored": 0, "refused": 0}
+
+    monkeypatch.setattr(sink.socket, "request", request)
+    assert drain_spool(sink)["drained"] == 0 and sent == []
+    init_state(config)
+    spool = cli.status()["spool"]
+    assert spool["waiting"] == 0
+    assert spool["held_back"] == [{"path": str(path), "records": 1} for path in (base, socket_queue)]
+    cli.main(["status"])
+    out = capsys.readouterr().out
+    assert str(base) in out and str(socket_queue) in out and "--adopt" in out
+    assert all(list(read_jsonl(path)) == [old] for path in (base, socket_queue))
+
+
 def test_x2_11_records_from_another_sender_are_unverified():
     records = sample()
     for record in records:

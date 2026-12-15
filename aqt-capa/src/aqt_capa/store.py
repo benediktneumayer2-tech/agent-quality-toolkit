@@ -10,11 +10,13 @@ a lost append reply so the evidence can still be replayed.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from aqt_evidence import iter_evidence, platform
+from aqt_evidence import SinkError, iter_evidence, platform
+from aqt_evidence.sink import held_spool_paths, shared_spool_base, spool_batch
 
 from .util import parse_time
 
@@ -265,10 +267,35 @@ class Store:
                         (record["time"], data.get("basis"), data["dev_id"]))
 
     # ---------------------------------------------------------------- rebuild
+    def _held_case_openings(self) -> dict[Path, dict[str, str]]:
+        openings = {row["id"]: row["dev_id"] for row in self.q(
+            "SELECT id, dev_id FROM records WHERE type = 'capa.deviation' AND action IN ('opened', 'accepted')")}
+        held = {}
+        if openings:
+            for path in held_spool_paths(shared_spool_base()):
+                with spool_batch(path, nofollow=True) as batch:
+                    ids = {record.get("id") for record in batch.records if isinstance(record, dict)
+                           and isinstance(record.get("id"), str)}
+                    if matches := openings.keys() & ids:
+                        held[path] = {identity: openings[identity] for identity in matches}
+        return held
+
     def rebuild(self, paths: list[Path] | None) -> int:
         """Keep the live index until all evidence has been read and replayed."""
         with self.transaction():
+            # Capture held openings first. Adoption writes to the trail before clearing its spool.
+            held = self._held_case_openings() if paths is None and not os.environ.get("AQT_EVIDENCE") else {}
             records = [r for r in iter_evidence(paths) if isinstance(r, dict) and r.get("type") in CAPA_TYPES]
+            if held:
+                replayed = {record["id"] for record in records}
+                missing = []
+                for path, cases in held.items():
+                    if absent := cases.keys() - replayed:
+                        names = ", ".join(sorted(cases[identity] for identity in absent))
+                        missing.append(f"{names} in {path}")
+                if missing:
+                    raise SinkError("CAPA index kept. Held-back evidence for " + ", ".join(missing)
+                                    + ". Confirm the trail and run aqt-trail drain --adopt PATH before rebuilding.")
             records.sort(key=lambda r: parse_time(r["time"]))  # stable: file order breaks ties
             for table in ("records", "deviations", "links", "candidates", "investigations", "actions", "evaluations"):
                 self.db.execute(f"DELETE FROM {table}")

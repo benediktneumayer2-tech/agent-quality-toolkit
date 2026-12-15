@@ -15,8 +15,10 @@ from pathlib import Path
 
 from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_context, load_public_key, load_signer,
                           new_id, new_record, platform, require_human, state_dir, subject)
-from aqt_evidence.sink import (SpoolWriteError, WriterIdentityError, local_trail_id, request_for_trail, shared_spool_base,
-                               spool_batch, spool_for_target, spool_status, trail_metadata_path, unassigned_spools)
+from aqt_evidence.sink import (HELD_SPOOL_NOTE, SpoolWriteError, WriterIdentityError, check_writer_identity,
+                               egress_spool_base, held_spool_paths, held_spool_summary, local_trail_id,
+                               request_for_trail, shared_spool_base, spool_batch, spool_for_target,
+                               target_spool_status, unassigned_spools)
 
 from . import __version__, anchors, importers
 from .alcoa import alcoa_report, export_dry_run, render as render_alcoa
@@ -59,6 +61,12 @@ def _service_up(config) -> bool:
         return bool(_client(config, 2.0).request({"op": "ping"}).get("ok"))
     except SinkError:
         return False
+
+
+def _checked_head(config) -> dict:
+    response = _client(config).request({"op": "head"})
+    check_writer_identity(local_trail_id(config.meta_path), response)
+    return response
 
 
 def _default_actor(explicit: str | None) -> dict:
@@ -113,11 +121,16 @@ def _test_mode(args, config) -> bool:
 
 def cmd_status(args, config):
     up = _service_up(config)
-    head = _client(config).request({"op": "head"}) if up else None
+    head, conflict = None, None
+    if up:
+        try:
+            head = _checked_head(config)
+        except WriterIdentityError as error:
+            conflict = error
     records = _records(config)
     test_mode = _test_mode(args, config)
     anchors_ = [r for r in records if anchored_seq(r, test_tsa=test_mode) is not None]
-    spool = spool_status(spool_path(config))
+    spool = target_spool_status(meta_path=config.meta_path, socket_path=config.socket_path)
     if "error" in spool:
         spool["spool_error"] = spool.pop("error")
     try:
@@ -129,6 +142,8 @@ def cmd_status(args, config):
              "records": len(records), "head_seq": records[-1]["chain"]["seq"] if records else None,
              **spool, "last_anchor": anchors_[-1]["time"] if anchors_ else None,
              "last_review": reviews[-1]["time"] if reviews else None}
+    if conflict:
+        value.update(writer="conflict", writer_error=str(conflict))
     if not test_mode:
         tests = [r for r in records if r.get("type") == "trail.anchor" and r.get("action") == "rfc3161"
                  and is_writer_record(r) and is_test_anchor(r)]
@@ -136,8 +151,11 @@ def cmd_status(args, config):
             value["last_test_anchor"] = f"{tests[-1]['time']} (TEST ONLY, not counted; --test-tsa counts it)"
     if head:
         value["head"] = head.get("head")
-    _out(args, value, "\n".join(f"{k}: {v}" for k, v in value.items()))
-    return 0
+    text = "\n".join(f"{key}: {item}" for key, item in value.items() if not key.startswith("held_back"))
+    if spool.get("held_back"):
+        text += "\n" + held_spool_summary(spool)
+    _out(args, value, text)
+    return 2 if conflict else 0
 
 
 def _read_input(source: str) -> list[dict]:
@@ -298,7 +316,7 @@ def cmd_head(args, config):
                 raise CliError(response.get("message", "checkpoint failed"))
             print(json.dumps(response["checkpoint"], sort_keys=True))
             return 0
-        response = _client(config).request({"op": "head"})
+        response = _checked_head(config)
         _out(args, response, f"seq {response['seq']} {response['head']}")
         return 0
     with _direct(config) as writer:
@@ -313,40 +331,34 @@ def cmd_head(args, config):
     return 0
 
 
-def _drain_online(config, base: Path, *, external_queue: bool) -> dict:
+def _drain_online(config, base: Path) -> dict:
     log_id = local_trail_id(config.meta_path)
-    paths = [spool_for_target(base, log_id, socket_path=config.socket_path)]
-    if external_queue and log_id is not None:
-        # A separate-user client can drain with the writer's config and its public metadata.
-        try:
-            if local_trail_id(trail_metadata_path()) is None:
-                paths.append(spool_for_target(base, None, socket_path=config.socket_path))
-        except WriterIdentityError:
-            pass
+    if log_id is None:
+        return {"appended": 0, "already_stored": 0, "waiting": 0, "unreadable": 0, "refused": 0}
+    path = spool_for_target(base, log_id)
+    with spool_batch(path) as batch:
+        return batch.send(_client(config, 30.0).request, source=str(path), log_id=log_id)
 
-    request = _client(config, 30.0).request
-    results = []
-    for path in paths:
-        with spool_batch(path) as batch:
-            if results and not batch.lines:
-                break
-            results.append(batch.send(request, source=str(path), log_id=log_id))
-        if results[-1].get("error"):
-            break
-    value = {**results[0], **results[-1]}
-    if len(results) > 1:
-        for key in ("appended", "already_stored", "waiting", "unreadable", "refused"):
-            value[key] = sum(result[key] for result in results)
-        archives = [result["refused_path"] for result in results if "refused_path" in result]
-        if len(archives) > 1:
-            value["refused_paths"] = archives
-    return value
+
+def _adopt_spool(config, selected: str) -> dict:
+    path = Path(os.path.abspath(Path(selected).expanduser()))
+    candidates = {Path(os.path.abspath(candidate)) for base in (shared_spool_base(), egress_spool_base())
+                  for candidate in held_spool_paths(base, socket_path=config.socket_path)}
+    if path not in candidates:
+        raise CliError(f"Choose a held-back spool listed for this endpoint. Received {path}.")
+    log_id = local_trail_id(config.meta_path)
+    if log_id is None:
+        raise CliError("select an initialized trail before adopting a spool")
+    with spool_batch(path, nofollow=True) as batch:
+        return batch.send(_client(config, 30.0).request, source=str(path), log_id=log_id)
 
 
 def cmd_drain(args, config):
     base = shared_spool_base()
-    if _service_up(config):
-        value = _drain_online(config, base, external_queue=args.config is not None and args.state is None)
+    if args.adopt is not None:
+        value = _adopt_spool(config, args.adopt)
+    elif _service_up(config):
+        value = _drain_online(config, base)
     else:
         with _direct(config) as writer:
             path = spool_for_target(base, writer.log_id)
@@ -357,12 +369,12 @@ def cmd_drain(args, config):
     text = (f"appended {value['appended']}, already stored {value['already_stored']}, "
             f"waiting {value['waiting']}, unreadable {value['unreadable']}, refused {value['refused']}")
     if value.get("refused_path"):
-        for archive in value.get("refused_paths", [value["refused_path"]]):
-            text += f"\nOriginal lines saved in {archive}"
-    retained = unassigned_spools(base)
+        text += f"\nOriginal lines saved in {value['refused_path']}"
+    retained = unassigned_spools(base, socket_path=config.socket_path)
     if retained:
         value["unassigned_paths"] = retained
         text += "".join(f"\nRecords with no trail identity are kept in {path}" for path in retained)
+        text += f"\n{HELD_SPOOL_NOTE}"
     if value.get("error"):
         text += f"\n{value['error']}"
     _out(args, value, text)
@@ -654,7 +666,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tsa", help="TSA URL (overrides config); test:<dir> for the TEST ONLY authority")
     add("head", cmd_head, "print the head; --export prints a signed head to store elsewhere").add_argument(
         "--export", action="store_true")
-    add("drain", cmd_drain, "append spooled records now (after a trail.gap marker)")
+    add("drain", cmd_drain, "append spooled records now (after a trail.gap marker)").add_argument(
+        "--adopt", metavar="PATH", help="deliver this held-back spool to the confirmed local trail")
     p = add("verify", cmd_verify, "verify chain, signatures, checkpoints, anchors and external heads")
     p.add_argument("--trail")
     p.add_argument("--key", action="append", help="service public key PEM (repeatable)")

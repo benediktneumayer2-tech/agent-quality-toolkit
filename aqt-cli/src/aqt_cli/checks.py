@@ -27,7 +27,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Callable
 
-from aqt_evidence import Text, platform
+from aqt_evidence import Text, platform, text_join
 from aqt_evidence.sink import WriterIdentityError, check_writer_identity, local_trail_id
 
 from . import tools
@@ -908,29 +908,38 @@ def step_writer(ctx: Context) -> None:
 
 def check_spool(ctx: Context) -> Result:
     from aqt_evidence import spool_file
-    from aqt_evidence.sink import spool_status
+    from aqt_evidence.sink import held_spool_summary, target_spool_status
 
-    path = spool_file()
-    data = spool_status(path)
+    data = target_spool_status()
+    held = held_spool_summary(data)
+
+    def warning(detail, fix=None, *, can_apply=True):
+        if held:
+            detail = text_join("\n", [detail, held])
+        return Result(WARN, detail, fix, data, can_apply)
+
     if data.get("error"):
-        return Result(WARN, data["error"], data=data, can_apply=False)
+        return warning(data["error"], can_apply=False)
     count = data["spooled"]
     if count:
         try:
             _writer_head(_trail())
         except WriterIdentityError as error:
-            return Result(WARN, str(error), data=data, can_apply=False)
+            return warning(str(error), can_apply=False)
     if data["unreadable"] or data["refused"]:
         detail = f"spool has {data['waiting']} waiting, {data['unreadable']} unreadable and {data['refused']} refused"
         if data.get("refused_path"):
             detail += f". Originals saved in {data['refused_path']}"
-        return Result(WARN, detail, "aqt-trail drain" if count else None, data=data, can_apply=bool(count))
+        return warning(detail, "aqt-trail drain" if count else None, can_apply=bool(count))
     if not count:
+        if held:
+            return Result(WARN, held, data=data, can_apply=False)
         return Result(OK, Text("cli.check.spool.empty", "spool empty"), data=data)
+    path = spool_file()
     waiting = (Text("cli.check.spool.one", "1 record waits in {path} and is not in the trail yet", path=str(path))
                if count == 1 else Text("cli.check.spool.many", "{n} records wait in {path} and are not in the trail yet",
                                        n=count, path=str(path)))
-    return Result(WARN, waiting, "aqt-trail drain", data=data)
+    return warning(waiting, "aqt-trail drain")
 
 
 def step_spool(ctx: Context) -> None:

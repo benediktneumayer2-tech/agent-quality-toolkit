@@ -16,21 +16,17 @@ import threading
 from pathlib import Path
 
 from aqt_evidence import SinkError, SinkUnavailable, SocketSink, actor, canonical_json, new_record, open_sink, validate_record
-from aqt_evidence.sink import (SpoolWriteError, WriterIdentityError, append_spool_bytes, append_to_writer, local_trail_id,
-                               selected_spool, spool_batch, spool_for_target, trail_metadata_path, unassigned_spools)
+from aqt_evidence.sink import (SpoolWriteError, WriterIdentityError, append_spool_bytes, append_to_writer,
+                               egress_spool_base, local_trail_id, selected_spool, spool_batch, spool_for_target,
+                               trail_metadata_path, unassigned_spools)
 
-from .settings import egress_state, private_dir
+from .settings import private_dir
 
 ACTOR = actor("service", "service:aqt-egress")
-SPOOL_NAME = "spool.jsonl"
-
-
-def _spool_base() -> Path:
-    return egress_state() / SPOOL_NAME
 
 
 def spool_path() -> Path:
-    return selected_spool(_spool_base())
+    return selected_spool(egress_spool_base())
 
 
 def spool_append(record: dict, path: Path | None = None) -> None:
@@ -44,7 +40,7 @@ class EgressSink:
 
     def __init__(self, sink=None, *, spool: Path | None = None):
         sink = sink if sink is not None else open_sink()
-        self.spool = spool or _spool_base()
+        self.spool = spool or egress_spool_base()
         self.socket = SocketSink(sink.path, spool=False) if isinstance(sink, SocketSink) else None
         self.other = None if self.socket else sink
 
@@ -76,16 +72,18 @@ def drain_spool(sink: EgressSink | None = None) -> dict:
     sink = sink or EgressSink()
     try:
         log_id = local_trail_id(trail_metadata_path())
-        if sink.socket is None:
-            with spool_batch(selected_spool(sink.spool), nofollow=True) as batch:
-                result = batch.counts()
-                if batch.lines:
-                    result["error"] = "no writer socket configured"
+        if log_id is None:
+            result = {"waiting": 0, "unreadable": 0, "refused": 0}
         else:
-            path = spool_for_target(sink.spool, log_id, socket_path=sink.socket.path)
+            path = spool_for_target(sink.spool, log_id)
             with spool_batch(path, nofollow=True) as batch:
-                result = batch.send(sink.socket.request, source="aqt-egress spool", log_id=log_id)
-        retained = unassigned_spools(sink.spool)
+                if sink.socket is not None:
+                    result = batch.send(sink.socket.request, source="aqt-egress spool", log_id=log_id)
+                else:
+                    result = batch.counts()
+                    if batch.lines:
+                        result["error"] = "no writer socket configured"
+        retained = unassigned_spools(sink.spool, socket_path=sink.socket.path if sink.socket else None)
         if retained:
             result["unassigned_paths"] = retained
     except WriterIdentityError as error:

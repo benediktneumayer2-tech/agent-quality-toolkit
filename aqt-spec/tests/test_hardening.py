@@ -72,6 +72,7 @@ def test_side_file_cannot_hide_or_replace_a_trail_record(env, capsys):
 def test_side_file_records_without_conflict_are_still_read(env, capsys):
     (stored,) = signed_chain(["stored"])
     write_lines(state_dir() / "trail" / "trail.jsonl", [stored])
+    write_lines(state_dir() / "trail" / "trail.json", [{"log_id": "trail_test"}])
     spooled = {key: value for key, value in stored.items() if key not in ("sig", "chain")}
     spooled["time"] = "2026-01-01T00:00:00Z"  # the producer's time; the trail restamped it
     own = new_record("trail.event", actor("agent", "agent:x:s1"), "own")
