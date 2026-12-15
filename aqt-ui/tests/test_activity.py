@@ -275,6 +275,8 @@ def test_activity_paging_and_filter(env):
 
 
 def test_activity_events_during_windows_header_replace(env, monkeypatch):
+    """On Windows, os.replace briefly holds the new session.json with delete access, so a read then raises
+    PermissionError. The Sessions view waits for it, and a lasting denial still fails after a bounded wait."""
     directory = folder() / "test-session"
     directory.mkdir(parents=True)
     log = SessionLog(directory)
@@ -285,24 +287,26 @@ def test_activity_events_during_windows_header_replace(env, monkeypatch):
     monkeypatch.setattr(activity, "folder", lambda: directory.parent)
     monkeypatch.setattr(activity.platform, "IS_WINDOWS", True)
     read_bytes = Path.read_bytes
-    denied = False
-    permanently_denied = False
+    denials = {"left": 3, "seen": 0}
 
     def read_header(path):
-        nonlocal denied
-        if path == log.header and (not denied or permanently_denied):
-            denied = True
-            # The Windows CRT reports a conflicting delete handle as EACCES.
+        if path == log.header and denials["left"]:
+            denials["left"] -= 1
+            denials["seen"] += 1
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
         return read_bytes(path)
 
     monkeypatch.setattr(Path, "read_bytes", read_header)
     route = "/api/sessions/test-session/events"
     page = core.handle("GET", route, {"limit": "1000"})
-    assert denied and page.status == 200, page.body
+    assert page.status == 200 and denials["seen"] == 3, page.body
     assert [row["argv"] for row in page.body["events"]] == [["fixture"]]
-    permanently_denied = True
+    denials.update(left=10**6, seen=0)
     assert core.handle("GET", route, {}).status == 500
+    assert denials["seen"] == 51
+    monkeypatch.setattr(activity.platform, "IS_WINDOWS", False)
+    denials.update(seen=0)
+    assert core.handle("GET", route, {}).status == 500 and denials["seen"] == 1
 
 
 @pytest.mark.parametrize("mode,peer", [(Mode(False, explicit=True), ["desktop", "systemd"]),
