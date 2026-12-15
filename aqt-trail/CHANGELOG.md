@@ -3,6 +3,15 @@
 ## 0.5.0 — 2026-12-09
 
 - The bundled pi extension records tool attempts and outcomes, keeps parent call IDs, and marks commands entered by the person. Calls that name AQT's protected paths are refused and recorded.
+- pi tool records now keep fractional durations. A tool refusal still takes effect if its report cannot be saved, and AQT names the channel that failed.
+- Journal entries, hook excerpts and exports mask more command-line secrets, including quoted credentials, whole assignment values, `curl --user=` credentials in shell text, and password values that start with a dash.
+- Setup preserves an existing log's identity and files. The writer checks its key pair while holding the trail lock. Socket clients can spool without access to the private key.
+- `checkpoint`, `head`, `head --export` and `drain` can work on a populated local trail with the writer offline. When a running writer serves a different trail, `head` and `status` report the mismatch, and `checkpoint` and `drain` stop.
+- Live and queued records stay with their intended trail. A different writer leaves the backlog in place. Temporary write failures keep each original record and ID for retry, and replies from a 0.4.0 writer that give only counts keep the batch for later delivery.
+- A manual drain can finish when the automatic drain falls due. Refused and unreadable lines are saved privately with their line numbers and reasons. Status shows waiting, unreadable and refused counts separately, with the paths to saved originals.
+- Status shows held-back spools and their paths even after a socket change or when trail metadata is missing. A queue that is being filed shows an unknown count. Backup copies are ignored.
+- `aqt-trail drain --adopt PATH` delivers one confirmed held spool to the selected trail and is safe to repeat. Use `--former-address unix:PATH` for a spool tied to a previous socket. Exit 1 signals refused or unreadable lines, and status lists the saved originals under `refused_archives`.
+- Exports preserve dotted names and leave existing archives in place. Folder and archive exports fail without leaving a bundle if the log is missing or the trail copy is incomplete. Bundle verification reads files only from within the bundle.
 
 ## 0.4.0 — 2026-12-04
 
