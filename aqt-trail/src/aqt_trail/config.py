@@ -56,9 +56,9 @@ def default_state() -> Path:
     return Path(env) if env else aqt_state_dir() / "trail"
 
 
-def spool_path() -> Path:
-    """The shared client spool (aqt-spec spec §10.4), the same file ``aqt_evidence.SocketSink`` uses."""
-    return spool_file()
+def spool_path(config: Config | None = None) -> Path:
+    """The selected trail's shared client spool, also used by aqt_evidence.SocketSink."""
+    return spool_file(meta_path=config.meta_path, socket_path=config.socket_path) if config else spool_file()
 
 
 def _merge(base: dict, extra: dict) -> dict:

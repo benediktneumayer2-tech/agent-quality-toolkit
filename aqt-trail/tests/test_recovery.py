@@ -7,10 +7,12 @@ import stat
 import threading
 import time
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
 from aqt_evidence import SinkError, SocketSink, canonical_json, generate_key, platform
+from aqt_evidence.sink import spool_status
 from aqt_trail import cli
 from aqt_trail.client import TrailClient, spool_append
 from aqt_trail.config import load_config, spool_path
@@ -51,8 +53,8 @@ def test_write_error_reply_spools_original_and_drains_once(server, config, monke
 
 
 def test_write_error_reply_reports_when_local_spool_write_fails(config, tmp_path, monkeypatch):
-    path = tmp_path / "cannot-write"
-    path.mkdir()
+    path = tmp_path / "cannot-write" / "spool.jsonl"
+    path.parent.touch()
     client = TrailClient(config.socket_path, spool=path)
     monkeypatch.setattr(client, "request", lambda payload: {"ok": False, "code": "internal", "message": "write failed"})
     with pytest.raises(SinkError, match=r"could not write.*spool"):
@@ -182,7 +184,8 @@ def test_torn_shared_spool_line_isolated_at_next_append(config, transport):
     with closing(open_writer(config)) as writer:
         drain_local_spool(writer)
     assert any(row["id"] == record["id"] for row in read_records(config.trail_path))
-    archive = path.parent.parent / "spool.refused.jsonl"
+    archive = Path(spool_status(path)["refused_path"])
+    assert archive.parent == path.parent.parent
     saved = json.loads(archive.read_bytes())
     assert saved["line"] == 1 and base64.b64decode(saved["raw_base64"]) == torn + b"\n"
 
@@ -199,7 +202,7 @@ def test_socket_drain_archives_originals_and_reports_counts(server, config, caps
     result = json.loads(capsys.readouterr().out)
     assert {key: result[key] for key in ("appended", "refused", "unreadable", "waiting")} == {
         "appended": 1, "refused": 1, "unreadable": 1, "waiting": 0}
-    archive = path.parent.parent / "spool.refused.jsonl"
+    archive = Path(result["refused_path"])
     saved = [json.loads(line) for line in archive.read_bytes().splitlines()]
     assert [(row["line"], base64.b64decode(row["raw_base64"])) for row in saved] == [
         (3, refused), (4, unreadable)]
@@ -239,7 +242,7 @@ def test_archive_write_error_keeps_spool(server, config, monkeypatch):
     real_open = platform.open_nofollow
 
     def fail_archive(path, *args):
-        if path.name == "spool.refused.jsonl":
+        if path.name.endswith(".refused.jsonl"):
             raise PermissionError("could not write the refused spool")
         return real_open(path, *args)
 

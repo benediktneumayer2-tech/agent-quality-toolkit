@@ -67,8 +67,9 @@ $hookPath = $hook.Replace('\', '/')
 foreach ($command in 'aqt trail hook claude-code', 'aqt change hook claude-code') {
     Invoke-Checked "Git Bash: $command" { & $bash -c "$command < '$hookPath'" }
 }
-$spool = Join-Path $env:XDG_STATE_HOME 'aqt\spool\spool.jsonl'
-$line = [IO.File]::ReadAllText($spool, [Text.Encoding]::UTF8)
+$spool = @(Get-ChildItem -LiteralPath (Join-Path $env:XDG_STATE_HOME 'aqt\spool') -Filter 'spool.*.jsonl' -File)
+if ($spool.Count -ne 1) { throw "expected one trail spool file, found $($spool.Count)" }
+$line = [IO.File]::ReadAllText($spool[0].FullName, [Text.Encoding]::UTF8)
 if ($line -notmatch 'Prüfung äöü') { throw "the trail hook did not spool the prompt as UTF-8: $line" }
 Write-Host 'Git Bash hooks: ok (the trail hook spooled its record with the UTF-8 prompt)'
 

@@ -1,9 +1,8 @@
 """Records: built on the proxy's event loop, appended by one background thread.
 
 Records go where ``aqt_evidence.open_sink()`` sends them (spec section 10.1): to the aqt-trail writer
-when one runs, else to the fallback file. While a trail's writer does not answer, they wait in
-aqt-egress's **own** spool (``$XDG_STATE_HOME/aqt/egress/spool.jsonl``, hidden in the box and opened
-without following symlinks), never in the shared spool, which the box can write for its hooks.
+when one runs, else to the fallback file. While a trail's writer is unavailable, they wait in
+aqt-egress's **own** queue for that trail, hidden in the box and opened without following symlinks.
 ``drain_spool`` moves them into the trail later (at the start and end of each session, and with
 ``aqt egress drain``). The writer attributes the records to this process; what the box sent is in
 ``data.process``.
@@ -17,7 +16,8 @@ import threading
 from pathlib import Path
 
 from aqt_evidence import SinkError, SinkUnavailable, SocketSink, actor, canonical_json, new_record, open_sink, validate_record
-from aqt_evidence.sink import SpoolWriteError, append_spool_bytes, spool_batch, trail_metadata_path
+from aqt_evidence.sink import (SpoolWriteError, WriterIdentityError, append_spool_bytes, append_to_writer, local_trail_id,
+                               selected_spool, spool_batch, spool_for_target, trail_metadata_path)
 
 from .settings import egress_state, private_dir
 
@@ -25,8 +25,12 @@ ACTOR = actor("service", "service:aqt-egress")
 SPOOL_NAME = "spool.jsonl"
 
 
-def spool_path() -> Path:
+def _spool_base() -> Path:
     return egress_state() / SPOOL_NAME
+
+
+def spool_path() -> Path:
+    return selected_spool(_spool_base())
 
 
 def spool_append(record: dict, path: Path | None = None) -> None:
@@ -40,7 +44,7 @@ class EgressSink:
 
     def __init__(self, sink=None, *, spool: Path | None = None):
         sink = sink if sink is not None else open_sink()
-        self.spool = spool or spool_path()
+        self.spool = spool or _spool_base()
         self.socket = SocketSink(sink.path, spool=False) if isinstance(sink, SocketSink) else None
         self.other = None if self.socket else sink
 
@@ -49,17 +53,21 @@ class EgressSink:
         if self.other is not None:
             self.other.append(record)
             return "file"
+        log_id = socket_path = None
         try:
-            self.socket.append(record)
+            log_id = local_trail_id(trail_metadata_path())
+            socket_path = self.socket.path
+            append_to_writer(self.socket.request, record, log_id)
             return "trail"
-        except SinkUnavailable:
+        except (SinkUnavailable, WriterIdentityError):
             errors = validate_record(record)
             if errors:
                 raise SinkError("; ".join(errors))
+            path = spool_for_target(self.spool, log_id, socket_path=socket_path)
             try:
-                spool_append(record, self.spool)
+                spool_append(record, path)
             except OSError as error:
-                raise SpoolWriteError(self.spool, error) from error
+                raise SpoolWriteError(path, error) from error
             return "spooled"
 
 
@@ -67,13 +75,20 @@ def drain_spool(sink: EgressSink | None = None) -> dict:
     """Send the records waiting in aqt-egress's spool to the trail writer ({"op": "drain"})."""
     sink = sink or EgressSink()
     try:
-        with spool_batch(sink.spool, nofollow=True) as batch:
-            if sink.socket is None:
+        log_id = local_trail_id(trail_metadata_path())
+        if sink.socket is None:
+            with spool_batch(selected_spool(sink.spool), nofollow=True) as batch:
                 result = batch.counts()
                 if batch.lines:
                     result["error"] = "no writer socket configured"
-            else:
-                result = batch.send(sink.socket.request, source="aqt-egress spool", meta_path=trail_metadata_path())
+        else:
+            path = spool_for_target(sink.spool, log_id, socket_path=sink.socket.path)
+            with spool_batch(path, nofollow=True) as batch:
+                result = batch.send(sink.socket.request, source="aqt-egress spool", log_id=log_id)
+        if sink.spool.is_file() and sink.spool.stat().st_size:
+            result["unassigned_path"] = str(sink.spool)
+    except WriterIdentityError as error:
+        return {"drained": 0, "waiting": None, "unreadable": None, "refused": None, "error": str(error)}
     except OSError as error:
         return {"drained": 0, "waiting": None, "unreadable": None, "refused": None,
                 "error": f"could not drain private spool: {error}"}

@@ -24,14 +24,15 @@ request ``{"op": "append", "record": {...}}``; response
 Appends are idempotent by record ``id``. Discovery checks the writer with the aqt-trail
 request ``{"op": "ping"}``, which stores nothing.
 
-When the socket cannot be reached, ``SocketSink`` spools the record to
-``$XDG_STATE_HOME/aqt/spool/spool.jsonl`` and sets ``last_spooled``; aqt-trail
-drains the spool later behind a ``trail.gap`` record. ``spool=False`` raises instead.
+When the writer cannot store the record, ``SocketSink`` puts it in the target's
+queue under ``$XDG_STATE_HOME/aqt/spool`` and sets ``last_spooled``. A drain
+later writes it behind a ``trail.gap`` record. ``spool=False`` raises instead.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import socket
@@ -100,14 +101,44 @@ def state_dir() -> Path:
     return platform.state_dir()
 
 
-def spool_file() -> Path:
-    """Where ``SocketSink`` spools records while aqt-trail is unavailable."""
+def shared_spool_base() -> Path:
+    """The former shared queue, whose existing lines have no recorded destination."""
     return state_dir() / "spool" / "spool.jsonl"
+
+
+def spool_for_target(path: Path, log_id: str | None, *, socket_path: str | os.PathLike | None = None) -> Path:
+    """Place spool bytes in a file for their trail, or for the selected external endpoint."""
+    if log_id is not None:
+        target = f"trail:{log_id}"
+    elif socket_path is not None:
+        target = "socket:" + os.path.normcase(os.path.abspath(socket_path))
+    else:
+        return path
+    digest = hashlib.sha256(target.encode("utf-8", "surrogatepass")).hexdigest()
+    return path.with_name(f"{path.stem}.{digest}{path.suffix}")
+
+
+def selected_spool(path: Path, *, meta_path: Path | None = None,
+                   socket_path: str | os.PathLike | None = None) -> Path:
+    state, default_socket = _trail_location(os.environ)
+    try:
+        log_id = local_trail_id(meta_path or state / "trail.json")
+    except WriterIdentityError:
+        return path  # local history without a usable identity can only hold unassigned records
+    sink = os.environ.get("AQT_SINK", "")
+    socket_path = socket_path or (sink[5:] if sink.startswith("unix:") else default_socket)
+    return spool_for_target(path, log_id, socket_path=socket_path)
+
+
+def spool_file(*, meta_path: Path | None = None, socket_path: str | os.PathLike | None = None) -> Path:
+    """Where records for the selected trail are waiting."""
+    return selected_spool(shared_spool_base(), meta_path=meta_path, socket_path=socket_path)
 
 
 def _refused_file(path: Path) -> Path:
     # Keep refused originals outside the shared spool directory that Activity can write.
-    return path.parent.parent / "spool.refused.jsonl" if path == spool_file() else path.with_suffix(".refused.jsonl")
+    archive = path.with_suffix(".refused.jsonl")
+    return archive.parent.parent / archive.name if path.parent == shared_spool_base().parent else archive
 
 
 @contextmanager
@@ -177,17 +208,11 @@ class SpoolBatch:
             self.handle.flush()
             os.fsync(self.handle.fileno())
 
-    def send(self, request, *, source: str, meta_path: Path | None = None) -> dict:
+    def send(self, request, *, source: str, log_id: str | None) -> dict:
         if not self.lines:
             return {"appended": 0, "already_stored": 0, **self.counts()}
         try:
-            payload = {"op": "drain", "records": self.records, "source": source}
-            if meta_path is not None:
-                identity = local_trail_id(meta_path)
-                if identity is not None:
-                    check_writer_identity(identity, request({"op": "head"}))
-                    payload["log_id"] = identity
-            reply = request(payload)
+            reply = request_for_trail(request, {"op": "drain", "records": self.records, "source": source}, log_id)
         except SinkError as error:
             return {"appended": 0, "already_stored": 0, **self.counts(), "error": str(error)}
         return self.acknowledge(reply)
@@ -357,19 +382,16 @@ class SocketSink:
         """Send ``record``; on a temporary writer failure spool it (unless ``spool=False``).
         Returns the stored record, or the record itself when spooled."""
         self.last_spooled = False
+        log_id = socket_path = None
         try:
-            response = self.request({"op": "append", "record": record})
-            if response.get("ok"):
-                return response["record"]
-            code = response.get("code", "error")
-            message = f"{code}: {response.get('message', 'append refused')}"
-            if code in RETRYABLE_WRITE_CODES:
-                raise SinkUnavailable(message)
-            raise SinkError(message)
-        except SinkUnavailable:
+            log_id = local_trail_id(trail_metadata_path())
+            socket_path = self.path
+            return append_to_writer(self.request, record, log_id)
+        except (SinkUnavailable, WriterIdentityError) as error:
             if not self.spool:
                 raise
-            spool = self.spool_path or spool_file()
+            base = Path(self.spool_path) if self.spool_path else shared_spool_base()
+            spool = spool_for_target(base, log_id, socket_path=socket_path)
             errors = validate_record(record)
             if errors:
                 raise SinkError("; ".join(errors))
@@ -378,7 +400,9 @@ class SocketSink:
             except OSError as error:
                 raise SpoolWriteError(spool, error) from error
             self.last_spooled = True
-            _warn_once(f"could not write to the aqt-trail writer at {self.path}; records are spooled to {spool}")
+            reason = (str(error).rstrip(".") if isinstance(error, WriterIdentityError)
+                      else f"could not write to the writer at {self.path}")
+            _warn_once(f"{reason}. Records are spooled to {spool}")
             return record
 
 
@@ -442,6 +466,17 @@ def request_for_trail(request, payload: dict, log_id: str | None) -> dict:
     return reply
 
 
+def append_to_writer(request, record: dict, log_id: str | None) -> dict:
+    response = request_for_trail(request, {"op": "append", "record": record}, log_id)
+    if response.get("ok"):
+        return response["record"]
+    code = response.get("code", "error")
+    message = f"{code}: {response.get('message', 'append refused')}"
+    if code in RETRYABLE_WRITE_CODES:
+        raise SinkUnavailable(message)
+    raise SinkError(message)
+
+
 def _ping(path) -> dict | None:
     """The writer's answer to ``{"op": "ping"}``, or None when nothing answers. (aqt-trail
     records a connection that closes without a request as a refused request; a ping stores nothing.)"""
@@ -485,7 +520,9 @@ def _resolve(environ, *, probe: bool) -> dict:
         return route("unix", target, source)
     answer = _ping(target)
     if answer is None:
-        return route("unix", target, source, False, _spool_warning(target, spool_file()))
+        return route("unix", target, source, False,
+                     _spool_warning(target, spool_file(meta_path=_trail_location(environ)[0] / "trail.json",
+                                                       socket_path=target)))
     return answered(target, answer)
 
 

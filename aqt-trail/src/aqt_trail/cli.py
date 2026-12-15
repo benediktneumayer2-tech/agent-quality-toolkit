@@ -15,7 +15,8 @@ from pathlib import Path
 
 from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_context, load_public_key, load_signer,
                           new_id, new_record, platform, require_human, state_dir, subject)
-from aqt_evidence.sink import SpoolWriteError, local_trail_id, request_for_trail, spool_batch, spool_status
+from aqt_evidence.sink import (SpoolWriteError, WriterIdentityError, local_trail_id, request_for_trail, shared_spool_base,
+                               spool_batch, spool_for_target, spool_status, trail_metadata_path)
 
 from . import __version__, anchors, importers
 from .alcoa import alcoa_report, export_dry_run, render as render_alcoa
@@ -50,7 +51,7 @@ def _lines(items) -> str:
 
 
 def _client(config, timeout: float = 5.0) -> TrailClient:
-    return TrailClient(config.socket_path, timeout=timeout)
+    return TrailClient(config.socket_path, timeout=timeout, meta_path=config.meta_path)
 
 
 def _service_up(config) -> bool:
@@ -116,7 +117,7 @@ def cmd_status(args, config):
     records = _records(config)
     test_mode = _test_mode(args, config)
     anchors_ = [r for r in records if anchored_seq(r, test_tsa=test_mode) is not None]
-    spool = spool_status(spool_path())
+    spool = spool_status(spool_path(config))
     if "error" in spool:
         spool["spool_error"] = spool.pop("error")
     try:
@@ -237,7 +238,7 @@ def cmd_hook(args, config):
 
 def cmd_import(args, config):
     known = importers.known_source_hashes(_records(config))
-    with locked_spool() as (entries, _clear):
+    with locked_spool(spool_path(config)) as (entries, _clear):
         known |= importers.known_source_hashes(entries)
     reader = importers.READERS[args.kind]
     total_new, total_skipped, results = 0, 0, []
@@ -312,22 +313,55 @@ def cmd_head(args, config):
     return 0
 
 
-def cmd_drain(args, config):
-    path = spool_path()
-    if _service_up(config):
+def _drain_online(config, base: Path, *, external_queue: bool) -> dict:
+    log_id = local_trail_id(config.meta_path)
+    paths = [spool_for_target(base, log_id, socket_path=config.socket_path)]
+    if external_queue and log_id is not None:
+        # A separate-user client can drain with the writer's config and its public metadata.
+        try:
+            if local_trail_id(trail_metadata_path()) is None:
+                paths.append(spool_for_target(base, None, socket_path=config.socket_path))
+        except WriterIdentityError:
+            pass
+
+    request = _client(config, 30.0).request
+    results = []
+    for path in paths:
         with spool_batch(path) as batch:
-            value = batch.send(_client(config, 30.0).request, source=str(path), meta_path=config.meta_path)
+            if results and not batch.lines:
+                break
+            results.append(batch.send(request, source=str(path), log_id=log_id))
+        if results[-1].get("error"):
+            break
+    value = {**results[0], **results[-1]}
+    if len(results) > 1:
+        for key in ("appended", "already_stored", "waiting", "unreadable", "refused"):
+            value[key] = sum(result[key] for result in results)
+        archives = [result["refused_path"] for result in results if "refused_path" in result]
+        if len(archives) > 1:
+            value["refused_paths"] = archives
+    return value
+
+
+def cmd_drain(args, config):
+    base = shared_spool_base()
+    if _service_up(config):
+        value = _drain_online(config, base, external_queue=args.config is not None and args.state is None)
     else:
-        with _direct(config) as writer, spool_batch(path) as batch:
-            if batch.lines:
-                result = writer.drain(batch.records, source=str(path))
-                value = batch.acknowledge(result.reply())
-            else:
+        with _direct(config) as writer:
+            path = spool_for_target(base, writer.log_id)
+            with spool_batch(path) as batch:
                 value = {"appended": 0, "already_stored": 0, **batch.counts()}
+                if batch.lines:
+                    value = batch.acknowledge(writer.drain(batch.records, source=str(path)).reply())
     text = (f"appended {value['appended']}, already stored {value['already_stored']}, "
             f"waiting {value['waiting']}, unreadable {value['unreadable']}, refused {value['refused']}")
     if value.get("refused_path"):
-        text += f"\nOriginal lines saved in {value['refused_path']}"
+        for archive in value.get("refused_paths", [value["refused_path"]]):
+            text += f"\nOriginal lines saved in {archive}"
+    if base.is_file() and base.stat().st_size:
+        value["unassigned_path"] = str(base)
+        text += f"\nRecords with no trail identity are kept in {base}"
     if value.get("error"):
         text += f"\n{value['error']}"
     _out(args, value, text)

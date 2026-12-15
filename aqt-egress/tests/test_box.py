@@ -257,15 +257,20 @@ def test_box_local_endpoint_loopback_boundary_private_tmp_and_session(env, upstr
 
 @needs_egress_box
 def test_x2_04_records_wait_in_a_private_spool_and_are_drained(env, upstream):
+    from aqt_evidence import spool_file
+    from aqt_egress.records import spool_path
+
     subprocess.run([sys.executable, "-m", "aqt_trail.cli", "init"], check=True, capture_output=True, timeout=60)
+    private_path = spool_path()
     done, results = run_box(env, upstream, script="curl -sS -o /dev/null https://upstream.test/spooled; "
-                            "test -e \"$XDG_STATE_HOME/aqt/egress/spool.jsonl\" && echo spool=visible || echo spool=hidden")
+                            f'test -e "$XDG_STATE_HOME/aqt/egress/{private_path.name}" '
+                            "&& echo spool=visible || echo spool=hidden")
     assert done.returncode == 0, done.stderr
     assert results["spool"] == "hidden"
     state = Path(os.environ["XDG_STATE_HOME"]) / "aqt"
-    private = list(read_jsonl(state / "egress" / "spool.jsonl"))
+    private = list(read_jsonl(private_path))
     assert {r["type"] for r in private} >= {"egress.session", "egress.request"}
-    shared = state / "spool" / "spool.jsonl"
+    shared = spool_file()
     assert not shared.exists() or not any(r["type"].startswith("egress.") for r in read_jsonl(shared))
     writer = subprocess.Popen([sys.executable, "-m", "aqt_trail.cli", "serve"], stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)

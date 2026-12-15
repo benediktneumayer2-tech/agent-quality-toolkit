@@ -320,7 +320,7 @@ class TrailView:
             state.update(problem=str(error), identities=error.identities)
         except (SinkError, OSError, ValueError):
             pass
-        spool = spool_status(spool_file())
+        spool = spool_status(spool_file(meta_path=self.config.meta_path, socket_path=self.config.socket_path))
         state.update(spooled=spool["spooled"], spool=spool)
         return state
 
@@ -882,7 +882,7 @@ class TrailView:
     def _send(self, record: dict) -> dict | None:
         from aqt_trail.client import TrailClient, TrailRefused
         try:
-            return TrailClient(self.config.socket_path, timeout=5.0).append(record)
+            return TrailClient(self.config.socket_path, timeout=5.0, meta_path=self.config.meta_path).append(record)
         except TrailRefused as error:
             raise UsageProblem(f"the trail refused the record: {error}") from error
 

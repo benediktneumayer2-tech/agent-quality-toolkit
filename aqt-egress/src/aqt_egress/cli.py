@@ -88,6 +88,8 @@ def cmd_drain(args) -> int:
           f"unreadable {result['unreadable']}, refused {result['refused']}")
     if result.get("refused_path"):
         print(f"Original lines saved in {result['refused_path']}")
+    if result.get("unassigned_path"):
+        print(f"Records with no trail identity are kept in {result['unassigned_path']}")
     if result.get("error"):
         print(f"aqt-egress: {result['error']}", file=sys.stderr)
         return 1

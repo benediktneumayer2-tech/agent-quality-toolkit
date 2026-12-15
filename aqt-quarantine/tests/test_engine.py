@@ -4,7 +4,7 @@ import stat
 
 import pytest
 
-from aqt_evidence import bytes_hash, read_jsonl
+from aqt_evidence import bytes_hash, read_jsonl, spool_file
 
 from aqt_quarantine import thresholds as th
 from aqt_quarantine.detectors import DetectorResult
@@ -150,10 +150,11 @@ def test_images_are_never_silently_passed(world):
 
 
 def test_unreachable_trail_socket_uses_the_shared_spool(world, tmp_path):
-    world.store.sink_spec = f"unix:{tmp_path / 'no-trail.sock'}"
+    address = tmp_path / "no-trail.sock"
+    world.store.sink_spec = f"unix:{address}"
     world.engine.scan("A calm paragraph about tea.", src())
     assert world.store.outbox_size() == 0
-    assert len(list(read_jsonl(world.config.state_dir.parent / "spool" / "spool.jsonl"))) == 1
+    assert len(list(read_jsonl(spool_file(socket_path=address)))) == 1
 
 
 def test_sink_failure_goes_to_outbox_and_flushes_later(world, tmp_path):
