@@ -125,7 +125,8 @@ def spool_for_target(path: Path, log_id: str | None, *, socket_path: str | os.Pa
     return path.with_name(f"{path.stem}.{digest}{path.suffix}")
 
 
-HELD_SPOOL_NOTE = "The destination trail is unknown. Confirm the trail, then run aqt-trail drain --adopt PATH."
+HELD_SPOOL_NOTE = ("The destination trail is unknown. Confirm the trail, then run aqt-trail drain --adopt PATH. "
+                   "For a former socket, add --former-address unix:PATH.")
 
 
 def held_spool_paths(base: Path, *, socket_path: str | os.PathLike | None = None) -> tuple[Path, ...]:
@@ -349,19 +350,32 @@ def _known_spool(base: Path, meta_path: Path) -> Path | None:
     return spool_for_target(base, log_id) if log_id is not None else None
 
 
+def _spool_paths_for_status(base: Path, socket_path) -> tuple[Path, ...]:
+    known = held_spool_paths(base, socket_path=socket_path)
+    other = sorted(path for path in base.parent.glob(f"{base.stem}.*{base.suffix}")
+                   if not path.name.endswith(f".refused{base.suffix}") and path.is_file())
+    return tuple(dict.fromkeys((*known, *other)))
+
+
 def target_spool_status(*, base: Path | None = None, meta_path: Path | None = None,
                         socket_path: str | os.PathLike | None = None,
                         nofollow: bool = False) -> dict:
     """Count the active queue and show held files, including private egress files in trail status."""
     active_base = base or shared_spool_base()
-    path = _known_spool(active_base, meta_path or trail_metadata_path())
-    status = (spool_status(path, nofollow=nofollow) if path is not None
+    metadata = meta_path or trail_metadata_path()
+    active = _known_spool(active_base, metadata)
+    status = (spool_status(active, nofollow=nofollow) if active is not None
               else {"spooled": 0, "waiting": 0, "unreadable": 0, "refused": 0})
-    paths = held_spool_paths(active_base, socket_path=socket_path)
+    paths = _spool_paths_for_status(active_base, socket_path)
+    bound = {active}
     if base is None:
-        paths += held_spool_paths(egress_spool_base(), socket_path=socket_path)
+        private = egress_spool_base()
+        bound.add(_known_spool(private, metadata))
+        paths += _spool_paths_for_status(private, socket_path)
     held = []
     for path in paths:
+        if path in bound:
+            continue
         try:
             with spool_batch(path, nofollow=True) as batch:
                 if batch.lines:
