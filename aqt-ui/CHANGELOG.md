@@ -16,6 +16,8 @@
 - The removal dialog explains what the passphrase unlocks and what AQT records. An interrupted removal stays visible after restart and checks the current files before retrying. The retry shows the original person and reason, asks only for the passphrase and can record the removal after the folder moves. Projects distinguishes **Disconnect** from a finished removal.
 - Log shows what its last verification covered, including the chain head, any newer records, human signatures and the external time stamp. It reports an unreadable signer registry. A timestamp request stops if the writer serves a different trail.
 - The desktop reports missing trail metadata. **Settings › Recording** shows waiting, unreadable and refused counts, including the archive paths. **Review held files** shows held shared and egress queues even after a socket change or with missing metadata. A queue being filed shows an unknown count, and backup copies are ignored.
+- On Windows, **Sessions** could briefly fail with "internal error: PermissionError" while AQT updated a running session. It now waits for the update.
+- On Linux, an observed session that ended normally could be reported as lost, because strace crashed after the session finished. bubblewrap now collects leftover processes, so strace sees each exit once.
 
 ## 0.4.0 — 2026-12-04
 
