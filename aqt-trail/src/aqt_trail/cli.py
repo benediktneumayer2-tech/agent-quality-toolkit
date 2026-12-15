@@ -15,7 +15,7 @@ from pathlib import Path
 
 from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_context, load_public_key, load_signer,
                           new_id, new_record, platform, require_human, state_dir, subject)
-from aqt_evidence.sink import SpoolWriteError, spool_batch, spool_status
+from aqt_evidence.sink import SpoolWriteError, local_trail_id, request_for_trail, spool_batch, spool_status
 
 from . import __version__, anchors, importers
 from .alcoa import alcoa_report, export_dry_run, render as render_alcoa
@@ -271,7 +271,9 @@ def cmd_checkpoint(args, config):
     if args.anchor and not tsa_url:
         raise CliError("no TSA configured: set [anchor] tsa_url or pass --tsa URL (test:<dir> for the TEST TSA)")
     if _service_up(config):
-        response = _client(config, 30.0).request({"op": "checkpoint", "anchor": args.anchor, "tsa_url": tsa_url})
+        response = request_for_trail(_client(config, 30.0).request,
+                                     {"op": "checkpoint", "anchor": args.anchor, "tsa_url": tsa_url},
+                                     local_trail_id(config.meta_path))
         if not response.get("ok"):
             raise CliError(response.get("message", "checkpoint failed"))
         point, anchor = response["checkpoint"], response.get("anchor")
@@ -289,7 +291,10 @@ def cmd_checkpoint(args, config):
 def cmd_head(args, config):
     if _service_up(config):
         if args.export:
-            response = _client(config).request({"op": "checkpoint", "export": True})
+            response = request_for_trail(_client(config).request, {"op": "checkpoint", "export": True},
+                                         local_trail_id(config.meta_path))
+            if not response.get("ok"):
+                raise CliError(response.get("message", "checkpoint failed"))
             print(json.dumps(response["checkpoint"], sort_keys=True))
             return 0
         response = _client(config).request({"op": "head"})

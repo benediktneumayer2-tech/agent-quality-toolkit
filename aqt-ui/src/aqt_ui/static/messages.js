@@ -480,6 +480,7 @@ export const MESSAGES = {
   "ui.timestamp.https": {"en": "Enter an HTTPS address for the time-stamp service.", "de": "Gib eine HTTPS-Adresse für den Zeitstempeldienst ein."},
   "ui.timestamp.save_failed": {"en": "AQT could not save the time-stamp service. Open Details.", "de": "AQT konnte den Zeitstempeldienst nicht speichern. Öffne Details."},
   "ui.timestamp.choose_settings": {"en": "Open Settings to choose a time-stamp service.", "de": "Öffne die Einstellungen, um einen Zeitstempeldienst auszuwählen."},
+  "ui.timestamp.writer_identity": {"en": "Open Settings to check which trail the recorder serves.", "de": "Öffne die Einstellungen und prüfe, welchen Trail die Aufzeichnung verwendet."},
   "ui.timestamp.writer_down": {"en": "Open the recording case to restart the recorder.", "de": "Öffne den Fall zur Aufzeichnung, um sie neu zu starten."},
   "ui.timestamp.try_again": {"en": "AQT could not add a time stamp. Check the service in Settings.", "de": "AQT konnte keinen Zeitstempel hinzufügen. Prüfe den Dienst in den Einstellungen."},
   "ui.settings.save_failed": {"en": "AQT could not change the setting. Open Details.", "de": "AQT konnte die Einstellung nicht ändern. Öffne Details."},

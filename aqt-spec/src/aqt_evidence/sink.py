@@ -407,9 +407,11 @@ def local_trail_id(meta_path: Path) -> str | None:
     try:
         meta = json.loads(meta_path.read_bytes())
     except FileNotFoundError:
-        if not os.path.lexists(meta_path):
-            return None
-        raise WriterIdentityError(f"cannot read local trail identity {meta_path}") from None
+        if os.path.lexists(meta_path):
+            raise WriterIdentityError(f"cannot read local trail identity {meta_path}") from None
+        if any(os.path.lexists(meta_path.with_name(name)) for name in (TRAIL_LOG_NAME, "trail.lock")):
+            raise WriterIdentityError(f"missing trail identity {meta_path}; restore the original metadata") from None
+        return None
     except (OSError, ValueError, RecursionError):
         raise WriterIdentityError(f"cannot read local trail identity {meta_path}") from None
     local_id = meta.get("log_id") if isinstance(meta, dict) else None
@@ -427,6 +429,17 @@ def check_writer_identity(local_id: str | None, head: dict) -> None:
     if local_id != writer_id:
         raise WriterIdentityError(f"The writer serves trail {writer_id}. This trail is {local_id}.",
                                   local_id=local_id, writer_id=writer_id)
+
+
+def request_for_trail(request, payload: dict, log_id: str | None) -> dict:
+    """Check before a write for old writers, and carry the target in case the listener changes."""
+    if log_id is not None:
+        check_writer_identity(log_id, request({"op": "head"}))
+        payload = {**payload, "log_id": log_id}
+    reply = request(payload)
+    if isinstance(reply, dict) and reply.get("code") == "unauthorized" and "log_id" in reply:
+        check_writer_identity(log_id, {"ok": True, "log_id": reply["log_id"]})
+    return reply
 
 
 def _ping(path) -> dict | None:

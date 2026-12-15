@@ -212,6 +212,30 @@ def test_recorder_setup_explains_missing_identity_and_preserves_log():
         core.recorder.close()
 
 
+def test_setup_and_desktop_refuse_foreign_writer_when_metadata_is_missing(start_writer, monkeypatch):
+    other = load_config()
+    init_state(other, log_id="trail_other")
+    start_writer()
+    local = load_config(state=other.state.with_name("local"))
+    init_state(local, log_id="trail_local")
+    with open_writer(local) as writer:
+        writer.write_internal("trail.event", "local-history")
+    original = local.trail_path.read_bytes()
+    local.meta_path.unlink()
+    monkeypatch.setenv("AQT_TRAIL_STATE", str(local.state))
+    monkeypatch.setenv("AQT_SINK", f"unix:{other.socket_path}")
+
+    ctx = checks.Context(yes=True, say=lambda _message: None)
+    result = checks.check_trail_init(ctx)
+    status = core_for().trail.writer()
+    assert result.result == "fail" and not result.can_apply
+    assert "missing" in result.explanation and str(local.meta_path) in result.explanation
+    assert not status["running"] and str(local.meta_path) in status["problem"]
+    monkeypatch.setattr(cli, "apply_steps", lambda *args: pytest.fail("setup must stop before applying steps"))
+    assert cli.setup(ctx) == 1
+    assert local.trail_path.read_bytes() == original and not local.meta_path.exists()
+
+
 def home_text() -> str:
     """Every readable text file under the test HOME and XDG folders."""
     out = []

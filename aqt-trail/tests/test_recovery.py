@@ -105,6 +105,36 @@ def test_timer_drain_does_not_block_manual_drain(server, config, monkeypatch, ca
     assert sum(row["id"] == pending["id"] for row in read_records(config.trail_path)) == 1
 
 
+@pytest.mark.parametrize("command", [("checkpoint",), ("head", "--export")])
+def test_checkpoint_commands_refuse_the_wrong_trail(server, config, monkeypatch, capsys, command):
+    local = load_config(state=config.state.with_name("local"))
+    init_state(local, log_id="trail_local")
+    monkeypatch.setenv("AQT_SINK", f"unix:{config.socket_path}")
+    original = config.trail_path.read_bytes()
+    request = TrailClient.request
+    ops = []
+
+    def observe_requests(self, payload):
+        ops.append(payload["op"])
+        return request(self, payload)
+
+    monkeypatch.setattr(TrailClient, "request", observe_requests)
+    assert cli.main([*command, "--state", str(local.state)]) == 2
+    error = capsys.readouterr().err
+    assert "trail_local" in error and "trail_test" in error
+    assert ops == ["ping", "head"]
+    assert config.trail_path.read_bytes() == original and not config.checkpoints_path.exists()
+
+
+@pytest.mark.parametrize("op", ["append", "checkpoint"])
+def test_writer_checks_target_before_mutating_the_trail(server, config, op):
+    original = config.trail_path.read_bytes()
+    reply = TrailClient(config.socket_path).request({
+        "op": op, "log_id": "trail_local", "record": event(), "export": True})
+    assert not reply["ok"] and "trail_local" in reply["message"] and "trail_test" in reply["message"]
+    assert config.trail_path.read_bytes() == original and not config.checkpoints_path.exists()
+
+
 def test_reinit_preserves_existing_log_without_metadata(config):
     with closing(open_writer(config)) as writer:
         writer.append(event(), observed_stub())

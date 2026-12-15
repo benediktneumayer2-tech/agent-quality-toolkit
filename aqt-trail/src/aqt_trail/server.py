@@ -94,6 +94,13 @@ class _Handler(socketserver.BaseRequestHandler):
             refused = writer.refuse("invalid_record", "request is not JSON", raw.decode("utf-8", "replace")[:2000],
                                     observed)
             return {"ok": False, "code": refused.code, "message": refused.message}
+        if op in ("append", "checkpoint", "drain"):
+            expected = payload.get("log_id")
+            if expected is not None and not isinstance(expected, str):
+                return {"ok": False, "code": "invalid_record", "message": f"{op} log_id must be a string"}
+            if expected is not None and expected != writer.log_id:
+                return {"ok": False, "code": "unauthorized", "log_id": writer.log_id,
+                        "message": f"The writer serves trail {writer.log_id}. This trail is {expected}."}
         if uid not in self.server.allowed_uids:
             refused = writer.refuse("unauthorized", f"uid {uid} may not append", payload.get("record"), observed,
                                     attempted_action=str(op))
@@ -120,12 +127,6 @@ class _Handler(socketserver.BaseRequestHandler):
                 return {"ok": False, "code": refused.code, "message": refused.message}
             return {"ok": True, "checkpoint": point, "anchor": anchor}
         if op == "drain":
-            expected = payload.get("log_id")
-            if expected is not None and not isinstance(expected, str):
-                return {"ok": False, "code": "invalid_record", "message": "drain log_id must be a string"}
-            if expected is not None and expected != writer.log_id:
-                return {"ok": False, "code": "unauthorized",
-                        "message": f"The writer serves trail {writer.log_id}. This trail is {expected}."}
             records = payload.get("records")
             if not isinstance(records, list):
                 return {"ok": False, "code": "invalid_record", "message": "drain needs a list of records"}
