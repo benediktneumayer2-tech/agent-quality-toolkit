@@ -267,35 +267,35 @@ class Store:
                         (record["time"], data.get("basis"), data["dev_id"]))
 
     # ---------------------------------------------------------------- rebuild
-    def _held_case_openings(self) -> dict[Path, dict[str, str]]:
-        openings = {row["id"]: row["dev_id"] for row in self.q(
-            "SELECT id, dev_id FROM records WHERE type = 'capa.deviation' AND action IN ('opened', 'accepted')")}
-        held = {}
-        if openings:
-            for path in held_spool_paths(shared_spool_base()):
-                with spool_batch(path, nofollow=True) as batch:
-                    ids = {record.get("id") for record in batch.records if isinstance(record, dict)
-                           and isinstance(record.get("id"), str)}
-                    if matches := openings.keys() & ids:
-                        held[path] = {identity: openings[identity] for identity in matches}
+    def _held_evidence_paths(self, missing_ids: set[str]) -> list[Path]:
+        held = []
+        for path in held_spool_paths(shared_spool_base()):
+            try:
+                with spool_batch(path, nofollow=True, blocking=False) as batch:
+                    if any(isinstance(record, dict) and isinstance(record.get("id"), str)
+                           and record["id"] in missing_ids for record in batch.records):
+                        held.append(path)
+            except OSError:
+                # The path is optional diagnostic information, even if a drain holds the file lock.
+                continue
         return held
 
     def rebuild(self, paths: list[Path] | None) -> int:
         """Keep the live index until all evidence has been read and replayed."""
         with self.transaction():
-            # Capture held openings first. Adoption writes to the trail before clearing its spool.
-            held = self._held_case_openings() if paths is None and not os.environ.get("AQT_EVIDENCE") else {}
             records = [r for r in iter_evidence(paths) if isinstance(r, dict) and r.get("type") in CAPA_TYPES]
-            if held:
-                replayed = {record["id"] for record in records}
-                missing = []
-                for path, cases in held.items():
-                    if absent := cases.keys() - replayed:
-                        names = ", ".join(sorted(cases[identity] for identity in absent))
-                        missing.append(f"{names} in {path}")
-                if missing:
-                    raise SinkError("CAPA index kept. Held-back evidence for " + ", ".join(missing)
-                                    + ". Confirm the trail and run aqt-trail drain --adopt PATH before rebuilding.")
+            replayed = {record["id"] for record in records}
+            missing = {row["id"]: row["action_id"] or row["dev_id"] or row["id"]
+                       for row in self.q("SELECT id, action_id, dev_id FROM records") if row["id"] not in replayed}
+            if missing:
+                names = ", ".join(sorted(set(missing.values())))
+                message = f"CAPA index kept. Rebuild sources are missing indexed evidence for {names}."
+                if paths is not None or os.environ.get("AQT_EVIDENCE"):
+                    message += " Include the missing evidence or use --db with a new path for the selected sources."
+                elif held := self._held_evidence_paths(set(missing)):
+                    message += (" Held-back evidence found in " + ", ".join(map(str, held))
+                                + ". Confirm the trail and run aqt-trail drain --adopt PATH before rebuilding.")
+                raise SinkError(message)
             records.sort(key=lambda r: parse_time(r["time"]))  # stable: file order breaks ties
             for table in ("records", "deviations", "links", "candidates", "investigations", "actions", "evaluations"):
                 self.db.execute(f"DELETE FROM {table}")
