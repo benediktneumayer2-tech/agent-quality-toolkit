@@ -114,7 +114,7 @@ def test_dev_run_without_lock_then_locked_test_run(aqt_env):
     report = next(r for r in recs if r["type"] == "validate.report" and r["data"]["run"] == test_run["id"])
     assert report["data"]["conclusion"] == "meets"
     md = (result.run_dir / "report.md").read_text()
-    assert "Intended use" in md and "not a validated system" in md and "C1" in md
+    assert "Intended use" in md and "validating your own system for its intended use" in md and "C1" in md
     assert "<table>" in (result.run_dir / "report.html").read_text()
     # private text never lands in records or run files other than the inputs
     blob = aqt_env.sink.read_text() + (result.run_dir / "splits.jsonl").read_text()

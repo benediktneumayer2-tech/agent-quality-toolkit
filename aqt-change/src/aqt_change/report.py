@@ -13,8 +13,8 @@ from .ledger import Ledger
 from .plan import EVENT_SECTIONS, Plan
 from .plans import read_plan, require_valid, status
 
-STATEMENT = ("Agent Quality Toolkit supports quality-management practices; it is not a validated system and "
-             "does not by itself make any process compliant with GMP, GDP, 21 CFR Part 11 or EU Annex 11.")
+STATEMENT = ("Agent Quality Toolkit supports quality-management practices. You are responsible for validating your own "
+             "system for its intended use and meeting applicable GMP, GDP, 21 CFR Part 11 and EU Annex 11 requirements.")
 
 
 def _task_commits(ledger: Ledger, plan: Plan, base: str | None) -> dict[str, list[str]]:
