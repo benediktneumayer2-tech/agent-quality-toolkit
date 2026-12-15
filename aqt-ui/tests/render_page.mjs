@@ -1,7 +1,7 @@
 // Run the front end's router on one page with JSON responses and a small DOM: what the page shows outside Details,
 // which list row is selected, which settings rows say what they do.
-// stdin: { path, responses, overview, setup, sessions, lang, platform, projects, features, steps } (platform: what the core runs
-// on; features: GET /api/session's features, the quality process is off unless it says on).
+// stdin: { path, responses, overview, setup, sessions, lang, platform, projects, features, desktop, steps }
+// (platform: what the core runs on; features: GET /api/session's features; desktop: use the Tauri bridge).
 // steps, done in order after the page is shown: {set: id prefix, value} types into a field (an input event that bubbles),
 // {key: "Enter", on: id prefix} or {key: "Enter", onText: words} presses a key on a field or a button, {click: words} clicks
 // the button with these words, {uncheck: id prefix} unticks a box, {press: id prefix} clicks the first button inside that
@@ -15,7 +15,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const { path, responses, overview, setup, sessions, lang, platform, projects, features, steps, skip } = JSON.parse(readFileSync(0, "utf8"));
+const { path, responses, overview, setup, sessions, lang, platform, projects, features, desktop, steps, skip } = JSON.parse(readFileSync(0, "utf8"));
 const moduleUrl = pathToFileURL(process.argv[2]);
 const noOp = () => {};
 
@@ -129,6 +129,9 @@ const defaults = { "/api/overview": overview, "/api/sessions": { sessions: sessi
   "/api/setup": setup || { checks: [], service: true, command: {} } };
 const posted = [];
 const bodies = [];
+const copied = [];
+globalThis.navigator ??= {};
+navigator.clipboard = { writeText: async (text) => { copied.push(text); } };
 globalThis.fetch = async (url, options) => {
   // a slow machine, for tests of the waiting itself: SLOW_MS of busy time per request
   if (process.env.SLOW_MS) { const end = Date.now() + Number(process.env.SLOW_MS); while (Date.now() < end) { /* busy */ } }
@@ -140,6 +143,13 @@ globalThis.fetch = async (url, options) => {
   const status = typeof answers[url]?.__status === "number" ? answers[url].__status : 200;
   return { ok: status < 400, status, json: async () => answers[url] };
 };
+if (desktop) {
+  window.__TAURI__ = { core: { invoke: async (command, args) => {
+    if (command !== "core_request") return { enabled: false };
+    const response = await fetch(args.path, { method: args.method, body: JSON.stringify(args.body) });
+    return { status: response.status, body: await response.json() };
+  } } };
+}
 
 moduleUrl.searchParams.set("lang", lang);
 const app = await import(moduleUrl.href);
@@ -203,7 +213,7 @@ process.stdout.write(JSON.stringify({
     label: node.querySelector("span.setting-label")?.textContent || "",
     effect: node.querySelector("p.setting-effect")?.textContent || "" })),
   location: location.pathname + location.search,
-  requested, unexpected, posted, bodies, reads, prevented, dialogs: document.body.children.filter((node) => node.tag === "dialog").length,
+  requested, unexpected, posted, bodies, reads, prevented, copied, dialogs: document.body.children.filter((node) => node.tag === "dialog").length,
   // the open pads: their title, their legends in order, what they show outside Details, their keys, and what has the focus
   pads: document.body.children.filter((node) => node.tag === "dialog").map((pad) => ({
     title: pad.querySelector("h2.pad-title")?.textContent || "",

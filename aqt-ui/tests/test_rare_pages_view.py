@@ -159,13 +159,19 @@ def test_settings_shows_an_unknown_spool_count(app_module):
     ("en", "Held back 1", "Confirm which trail these records belong to before filing them."),
     ("de", "Zurückgehalten 1", "Vor der Übernahme prüfen, zu welchem Audit Trail diese Einträge gehören."),
 ])
-def test_recording_settings_shows_held_spool_and_recovery(app_module, lang, count, note):
-    path = "/home/demo/.local/state/aqt/spool/spool.jsonl"
+@pytest.mark.parametrize(("desktop", "command"), [
+    (False, "aqt-trail drain --adopt PATH"),
+    (True, 'aqt trail drain --adopt "PATH"'),
+])
+def test_recording_settings_shows_held_spool_and_recovery(app_module, lang, count, note, desktop, command):
+    path = f"/home/demo/.local/state/aqt/spool/spool.{HASH.removeprefix('sha256:')}.jsonl"
     spool = {"spooled": 0, "waiting": 0, "unreadable": 0, "refused": 0, "held_back": [{"path": path, "records": 1}]}
     overview = {**OVERVIEW, "status": {**STATUS, "writer": {**STATUS["writer"], "spool": spool}}}
-    page = render(app_module, "/settings", lang, overview=overview)
+    page = render(app_module, "/settings", lang, overview=overview, desktop=desktop, steps=[{"press": "recording"}])
     assert count in page["words"] and note in page["words"]
-    assert path in page["text"] and "aqt-trail drain --adopt PATH" in page["text"]
+    assert path in page["text"]
+    assert page["copied"] == [command]
+    assert command in page["text"]
     assert "File them now" not in page["words"] and "Jetzt übernehmen" not in page["words"]
 
 

@@ -246,7 +246,7 @@ The writer refuses client records that carry `sig`, `chain` or `observed`. It ne
 
 ### 10.4 Spool and gaps
 
-When the socket cannot be reached, a client SHOULD append the record to `$XDG_STATE_HOME/aqt/spool/spool.jsonl` (locked, mode 0600) instead of losing it (`aqt_evidence.SocketSink` does this and sets `last_spooled`; `spool=False` raises instead). The writer drains the spool on start and on request: it first writes one `trail.gap` record, then each spooled record with `observed.via = "spool"` and no process attribution. Nothing is silently lost.
+When the socket cannot be reached, a client SHOULD append the record to a queue under `$XDG_STATE_HOME/aqt/spool/` (locked, mode 0600) to keep it for later delivery. Queue files are usually named `spool.<hash>.jsonl`. Run `aqt-trail status --json` to find held paths. `aqt_evidence.SocketSink` sets `last_spooled` when it queues a record and raises if `spool=False`. The writer drains its queue on start and on request. It first writes one `trail.gap` record, then each spooled record with `observed.via = "spool"` and no process attribution. Nothing is silently lost.
 
 ### 10.5 Reading records
 
