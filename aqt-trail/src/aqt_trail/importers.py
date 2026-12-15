@@ -31,9 +31,17 @@ class ImportError_(ValueError):
 
 
 _VALUE = r"(?:[^\s\\\"',;}]|\\(?!\"))+"  # up to a space, quote (also an escaped one), comma, semicolon or brace
+_QUOTE = r"""(?:\\"|["'])"""
+# Within escaped double quotes, a shell backslash is encoded as two backslashes
+# followed by the JSON representation of the escaped character.
+_QUOTED_VALUE = (r'\\"(?:[^"\\]|\\[^"\\]|\\\\(?:[^"\\]|\\.))*+\\"'
+                 r'|"(?:[^"\\]|\\.)*+"'
+                 r"|'[^']*+'")
 _KEYWORDS = (r"passw(?:or)?d|passphrase|secret|token(?!s)|api[_-]?key|access[_-]?key|private[_-]?key"
              r"|credential")
-_CURL_USER = re.compile(r"(?<![A-Za-z0-9_-])((?:--user=|(?:-u|--user)[ \t]++)[^\s:\"']+:)[^\s\"']+")
+_CURL_OPTION = r"(?<![A-Za-z0-9_-])(?:--user=|(?:-u|--user)[ \t]++)"
+_CURL_USER = re.compile(rf"({_CURL_OPTION}[^\s:\"']+:)[^\s\"']+")
+_QUOTED_CURL_USER = re.compile(rf"({_CURL_OPTION})({_QUOTED_VALUE})")
 _SECRETS = [
     # PEM private keys: from BEGIN to END, or to the end of the excerpt when END is cut off
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\Z)"),
@@ -45,8 +53,8 @@ _SECRETS = [
                 r"|[rs]k_(?:live|test)_[A-Za-z0-9]{16,}"
                 r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})"), "[masked]"),
     # Authorization headers and bearer tokens
-    (re.compile(r"(?i)(authorization[\"']?[ \t]*+[:=][ \t]*+[\"']?(?:(?:bearer|basic|token|digest|negotiate)[ \t]++)?)"
-                + _VALUE), r"\1[masked]"),
+    (re.compile(rf"(?i)(authorization{_QUOTE}?[ \t]*+[:=][ \t]*+{_QUOTE}?"
+                rf"(?:(?:bearer|basic|token|digest|negotiate)[ \t]++)?){_VALUE}"), r"\1[masked]"),
     (re.compile(r"(?i)(?<![A-Za-z0-9_-])(bearer[ \t]++)[A-Za-z0-9._~+/=-]{8,}"), r"\1[masked]"),
     # passwords in URLs (scheme://user:password@host) and in curl -u user:password
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@\"']+:)[^\s@/\"']+(@)"), r"\1[masked]\2"),
@@ -56,9 +64,8 @@ _SECRETS = [
 # (DB_PASSWORD, GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY, x-api-key, --password, ...); quoted values also
 # with the escaped quotes of a JSON-encoded tool input (\"...\").
 _NAME = rf"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*?(?:{_KEYWORDS})[A-Za-z0-9_.-]*+)"
-_QUOTED_VALUE = r"""\\"[^"]*"|"[^"]*"|'[^']*'"""
-_QUOTED = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+)({_QUOTED_VALUE})")
-_ASSIGNMENT = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+[\"']?)({_VALUE})")
+_QUOTED = re.compile(rf"(?i){_NAME}({_QUOTE}?[ \t]*+[:=][ \t]*+)({_QUOTED_VALUE})")
+_ASSIGNMENT = re.compile(rf"(?i){_NAME}({_QUOTE}?[ \t]*+[:=][ \t]*+{_QUOTE}?)({_VALUE})")
 _FLAG = re.compile(rf"(?i)(?<![A-Za-z0-9_-])(--?[A-Za-z0-9_-]*?(?:{_KEYWORDS})[A-Za-z0-9_-]*+)"
                    rf"([ \t]++)({_QUOTED_VALUE}|(?!--)[^\s\"']+)")
 _ARG_ASSIGNMENT = re.compile(rf"{_NAME}=.+", re.IGNORECASE | re.DOTALL)
@@ -71,9 +78,9 @@ def _masked_value(match: re.Match, replacement: str) -> str:
     bare = value.strip("\\\"'")
     if not bare or bare.startswith(("[masked", replacement)):
         return match.group(0)
-    quote = '\\"' if value.startswith('\\"') else value[:1] if value[:1] in ("'", '"') else ""
-    if quote and len(value) > len(quote):
-        return f"{name}{separator}{quote}{replacement}{quote}"
+    quote = re.match(_QUOTE, value)
+    if quote and len(value) > quote.end():
+        return f"{name}{separator}{quote[0]}{replacement}{quote[0]}"
     return f"{name}{separator}{replacement}"
 
 
@@ -83,6 +90,13 @@ def mask(text: str, *, replacement: str = "[masked]") -> str:
     def hidden(match: re.Match) -> str:
         return _masked_value(match, replacement)
 
+    def curl_password(match: re.Match) -> str:
+        option, credential = match.groups()
+        quote = re.match(_QUOTE, credential)[0]
+        user, colon, password = credential[len(quote):-len(quote)].partition(":")
+        return f"{option}{quote}{user}{colon}{replacement}{quote}" if password else match[0]
+
+    text = _QUOTED_CURL_USER.sub(curl_password, text)
     for pattern, substitute in _SECRETS:
         text = pattern.sub(substitute.replace("[masked]", replacement), text)
     text = _QUOTED.sub(hidden, text)

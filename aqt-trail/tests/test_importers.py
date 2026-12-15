@@ -273,6 +273,20 @@ def test_mask_common_secret_forms(text, secret):
     assert secret not in (importers.excerpt(text, 160) or "")
 
 
+@pytest.mark.parametrize(("command", "secret"), [
+    pytest.param(r'curl -u "name:fixture \"DUMMY\" phrase" https://example.invalid',
+                 r'fixture \"DUMMY\" phrase', id="curl-short-option"),
+    pytest.param(r'tool --password "fixture \"DUMMY\" phrase" --verbose',
+                 r'fixture \"DUMMY\" phrase', id="password-flag"),
+    pytest.param("""tool --header 'Authorization: "Basic DUMMY"'""", "DUMMY", id="authorization"),
+    pytest.param("""tool --config '{"password": "DUMMY"}'""", "DUMMY", id="json-key"),
+])
+def test_mask_quoted_credentials_in_shell_and_json(command, secret):
+    expected = command.replace(secret, "[masked]")
+    assert importers.mask(command) == expected
+    assert json.loads(importers.mask(json.dumps({"command": command}))) == {"command": expected}
+
+
 def test_mask_argv_masks_a_secret_starting_with_a_dash():
     assert importers.mask_argv(["tool", "--password", "-DUMMY_PASSWORD", "--verbose"]) == [
         "tool", "--password", "[masked]", "--verbose",
