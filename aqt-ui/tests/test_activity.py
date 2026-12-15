@@ -459,6 +459,42 @@ def test_journal_masks_secret_arguments_before_writing(tmp_path, argv, expected)
     assert original["argv"] == update["fields"]["argv"] == expected
 
 
+def test_bash_credentials_are_masked_in_the_journal_and_exported_pi_hook(trail, tmp_path, monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from aqt_trail.cli import main
+    from aqt_trail.export import export_bundle, verify_bundle
+    from aqt_trail.state import read_records
+    from aqt_ui.activity_reports import ToolReports
+
+    secret = b"DUMMY_CURL_PASSWORD"
+    command = f"curl --user=name:{secret.decode()} https://example.invalid"
+    payload = {"harness": "pi", "hook_event_name": "PreToolUse", "session_id": "pi-test",
+               "tool_use_id": "bash-test", "tool_name": "bash", "cwd": str(tmp_path),
+               "tool_input": {"command": command}}
+    log = SessionLog(tmp_path)
+    with log.claim():
+        log.emit("program", argv=["bash", "-c", command])
+        ToolReports(log).hook(payload)
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=BytesIO(json.dumps(payload).encode())))
+    assert main(["hook", "pi"]) == 0
+    bundle = export_bundle(trail, tmp_path / "bundle")
+    report = verify_bundle(bundle, pin_key=trail.state / "keys" / "service.key.pub")
+    assert report.ok, report.problems
+    call, = (row for row in read_records(bundle / "trail.jsonl") if row["action"] == "tool.call")
+    assert call["sig"] and call["data"]["source"]["format"] == "pi-hook"
+
+    rows, _ = log.read()
+    program, step = rows.values()
+    contents = {"program line": program["argv"][-1].encode(), "step summary": step["summary"].encode()}
+    contents.update({path.relative_to(bundle).as_posix(): path.read_bytes()
+                     for path in bundle.rglob("*") if path.is_file()})
+    assert [name for name, data in contents.items() if secret in data] == []
+    assert "--user=name:[masked]" in call["data"]["tool"]["input_excerpt"]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Codex's observed launcher is Linux-only")
 def test_codex_box_flags_keep_the_persons_web_search_setting(tmp_path):
     import tomllib

@@ -253,6 +253,8 @@ SECRETS = [
     ("x-api-key: abcdef123456", "abcdef123456"),
     ("psql postgres://bob:pa55word@db.example/app", "pa55word"),
     ("curl -u bob:pa55word https://x", "pa55word"),
+    ("curl --user=name:DUMMY_CURL_PASSWORD https://example.invalid", "DUMMY_CURL_PASSWORD"),
+    ("tool --password -DUMMY_PASSWORD --verbose", "-DUMMY_PASSWORD"),
     ("-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAABG5vbmU -----END OPENSSH PRIVATE KEY-----",
      "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU"),
     ("-----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEAexamplecutoff", "MIIEowIBAAKCAQEAexamplecutoff"),
@@ -269,6 +271,12 @@ def test_mask_common_secret_forms(text, secret):
     masked = importers.mask(text)
     assert secret not in masked and "[masked" in masked
     assert secret not in (importers.excerpt(text, 160) or "")
+
+
+def test_mask_argv_masks_a_secret_starting_with_a_dash():
+    assert importers.mask_argv(["tool", "--password", "-DUMMY_PASSWORD", "--verbose"]) == [
+        "tool", "--password", "[masked]", "--verbose",
+    ]
 
 
 @pytest.mark.parametrize("text", ["git commit -m 'fix the password check'", "max_tokens=4096 tokens_before=12",
