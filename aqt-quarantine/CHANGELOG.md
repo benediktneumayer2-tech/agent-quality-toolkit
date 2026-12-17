@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — 2026-12-09
+## 0.5.0 — 2026-12-17
 
 - Quarantine decisions refuse token-like secrets in the text before signing it.
 

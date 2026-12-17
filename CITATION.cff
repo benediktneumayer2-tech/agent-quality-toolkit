@@ -12,7 +12,7 @@ authors:
   - family-names: Neumayer
     given-names: Benedikt
 version: 0.5.0
-date-released: 2026-12-09
+date-released: 2026-12-17
 doi: 10.5281/zenodo.24183902
 license: Apache-2.0
 repository-code: "https://github.com/benediktneumayer2-tech/agent-quality-toolkit"

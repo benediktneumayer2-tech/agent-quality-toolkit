@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — 2026-12-09
+## 0.5.0 — 2026-12-17
 
 - End sessions started by AQT before updating. On Windows, the installer now stops the AQT recorder before replacing its runtime. If it names a running program, close it and retry. On Linux and macOS, sign out and back in after updating to load the new recorder.
 - **Connect** names the protected folder when a project overlaps agent data or AQT's own files. Observed starts name the same overlap, and the setup summary checks observation again after a window reload.

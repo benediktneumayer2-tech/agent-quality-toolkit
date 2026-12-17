@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — 2026-12-09
+## 0.5.0 — 2026-12-17
 
 - Reports describe how AQT supports quality-management practices and your responsibility for validating your own system for its intended use.
 

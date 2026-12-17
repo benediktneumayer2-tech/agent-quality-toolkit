@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — 2026-12-09
+## 0.5.0 — 2026-12-17
 
 - Concurrent commands allocate distinct case IDs. The index reports conflicting evidence for a case.
 - A rebuild keeps the existing index if a configured evidence source is missing or indexed evidence would disappear, including when you pass explicit sources. The missing case, action or record is reported and the command exits with status 2. A fresh `--db` lets you build a deliberately narrower index. Auto-discovery can still create a first index.

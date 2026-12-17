@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — 2026-12-09
+## 0.5.0 — 2026-12-17
 
 - The macOS Activity box blocks access to Codex's background server and keeps Codex's alternate profiles, hooks, rules, skills, plugins and instructions read-only.
 - If a Linux observation box is still running one second after the agent harness exits, AQT ends the box, keeps the harness's exit code and marks program and file-read observations as sampled.

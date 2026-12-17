@@ -1435,7 +1435,7 @@ permissions. A peer allowed to append can still submit a false claim.
   determines whether an otherwise allowed transfer was appropriate
   for the task.
 
-[0.5.0 known limits](../aqt-cli/CHANGELOG.md#050--2026-12-09),
+[0.5.0 known limits](../aqt-cli/CHANGELOG.md#050--2026-12-17),
 [setup probe](../aqt-ui/src/aqt_ui/box_setup.py),
 [session observations](../aqt-ui/src/aqt_ui/activity.py),
 [tool matching](../aqt-ui/src/aqt_ui/activity_reports.py),
@@ -1449,7 +1449,7 @@ same-user files, and the evidence required for replay and
 truncation checks. Treat this report as historical review evidence.
 The 0.5.0 sandbox and updater have separate code and test coverage.
 [Review scope and status](security-review-2026-10.md),
-[0.5.0 UI changelog](../aqt-ui/CHANGELOG.md#050--2026-12-09),
+[0.5.0 UI changelog](../aqt-ui/CHANGELOG.md#050--2026-12-17),
 [desktop workflow](../.github/workflows/desktop.yml).
 
 ## 9. Testing, build and release
