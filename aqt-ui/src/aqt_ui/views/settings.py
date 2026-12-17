@@ -2,9 +2,9 @@
 
 from pathlib import Path
 
-from aqt_evidence import actor, content_hash, new_record, open_sink, subject
+from aqt_evidence import JsonlSink, SinkError, actor, content_hash, new_record, open_sink, read_jsonl, subject
 
-from ..config import CONFIG_LOCK, load_config, replace_text
+from ..config import read_text_if_exists, replace_text, settings_lock
 from . import UsageProblem, require
 
 
@@ -42,25 +42,50 @@ def authenticate(purpose: str, passphrase: str | None = None) -> dict:
     return {"ok": True, "actor": person}
 
 
-def record_change(kind: str, action: str, who: dict, path: Path, *, reason: str,
+def change_record(kind: str, action: str, who: dict, path: Path, *, reason: str,
                   before: dict, after: dict, data: dict | None = None, project: bool = False) -> dict:
     target = subject("agent-control" if project else "file", str(path), sha256=content_hash(after))
+    return new_record(kind, who, action, subject=target, reason=reason, before=before, after=after, data=data or {})
+
+
+def store_change(record: dict, *, retry: bool = False) -> dict:
     sink = open_sink()
-    stored = sink.append(new_record(kind, who, action, subject=target, reason=reason,
-                                    before=before, after=after, data=data or {}))
+    stored = None
+    if retry and isinstance(sink, JsonlSink):
+        # The socket writer deduplicates IDs. A plain evidence file needs this check on retry.
+        try:
+            for existing in read_jsonl(sink.path):
+                if isinstance(existing, dict) and existing.get("id") == record["id"]:
+                    if existing != record:
+                        raise SinkError("The settings record ID is already in use.")
+                    stored = existing
+                    break
+        except FileNotFoundError:
+            pass
+    if stored is None:
+        stored = sink.append(record)
+    if stored.get("id") != record["id"]:
+        raise SinkError("AQT could not confirm the settings record.")
     return {"record_id": stored.get("id"), "time": stored.get("time"),
             "spooled": bool(getattr(sink, "last_spooled", False))}
+
+
+def record_change(kind: str, action: str, who: dict, path: Path, *, reason: str,
+                  before: dict, after: dict, data: dict | None = None, project: bool = False) -> dict:
+    return store_change(change_record(kind, action, who, path, reason=reason, before=before, after=after,
+                                      data=data, project=project))
 
 
 def set_quality_module(path: Path, on: bool) -> dict:
     import tomlkit
 
-    with CONFIG_LOCK:
-        before = load_config(path).quality_module if path.exists() else False
+    with settings_lock(path):
+        text = read_text_if_exists(path)
+        doc = tomlkit.parse(text) if text is not None else tomlkit.document()
+        before = doc.get("quality_module") is True
         if before == on:
             return {"ok": True, "on": on}
         who = desk_actor()
-        doc = tomlkit.parse(path.read_text(encoding="utf-8")) if path.exists() else tomlkit.document()
         doc["quality_module"] = on
         action = "on" if on else "off"
         replace_text(path.resolve(), doc.as_string())

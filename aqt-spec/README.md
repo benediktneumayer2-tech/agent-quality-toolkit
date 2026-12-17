@@ -8,7 +8,7 @@ This package holds the shared ground of all AQT tools:
 - **[GxP catalogues](catalogues/)** (ALCOA++, EU GMP Annex 11 2011 and 2025 draft, 21 CFR Part 11, Chapter 4 and Annex 22 drafts, EU GDP, ISO 9001, EU AI Act, ICH Q9/Q10) and the generated **[crosswalk](crosswalk.md)**: requirement → AQT feature → evidence record type → what you still must do;
 - **`aqt_evidence`**, the Python reference library and the `aqt-evidence` CLI that every AQT tool uses.
 
-> Agent Quality Toolkit supports quality-management practices; it is not a validated system and does not by itself make any process compliant with GMP, GDP, 21 CFR Part 11 or EU Annex 11.
+> Agent Quality Toolkit supports quality-management practices. You are responsible for validating your own system for its intended use and meeting applicable GMP, GDP, 21 CFR Part 11 and EU Annex 11 requirements.
 
 ## The problem
 
@@ -47,7 +47,7 @@ flowchart LR
     R -- "open_sink().append()" --> S{"Sink"}
     S -- "file:" --> J["JSONL file<br/>(L1)"]
     S -- "unix:" --> W["aqt-trail writer<br/>sets time, observed, chain; signs"]
-    S -. "socket down" .-> SP["spool.jsonl"] -. "drained behind trail.gap" .-> W
+    S -. "socket down" .-> SP["spool file per trail"] -. "drained behind trail.gap" .-> W
     W --> L["Trail log<br/>(L2 chained)"]
     W --> C["Signed checkpoint<br/>kept elsewhere"]
     L & C --> V["Verifier<br/>aqt-evidence conform --level 3<br/>pinned keys"]

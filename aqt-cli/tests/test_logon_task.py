@@ -3,6 +3,7 @@ is never touched. The definition itself is checked on every system."""
 
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 from aqt_evidence import platform
 from aqt_trail.config import load_config
@@ -24,7 +25,15 @@ def test_the_task_definition_reads_back_with_its_command(schtasks):
                "C:\\Users\\a b\\AppData\\Local\\AQT\\trail", "serve"]
     definition = checks.task_xml(command, "S-1-5-21-1-2-3-1001")
     assert "<LogonType>InteractiveToken</LogonType>" in definition and "<ExecutionTimeLimit>PT0S" in definition
-    assert "<MultipleInstancesPolicy>IgnoreNew" in definition and "<Interval>PT5M</Interval>" in definition
+    assert "<MultipleInstancesPolicy>IgnoreNew" in definition
+    root = ElementTree.fromstring(definition)
+    ns = {"": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    assert root.findtext("Triggers/LogonTrigger/UserId", namespaces=ns) == "S-1-5-21-1-2-3-1001"
+    # Recovery must run even before the first logon after setup.
+    retry = root.find("Triggers/TimeTrigger", ns)
+    assert retry is not None
+    assert retry.findtext("StartBoundary", namespaces=ns)
+    assert retry.findtext("Repetition/Interval", namespaces=ns) == "PT1M"
     schtasks.available = True
     schtasks.tasks[checks.TASK] = definition
     task = checks.query_task(_ctx())

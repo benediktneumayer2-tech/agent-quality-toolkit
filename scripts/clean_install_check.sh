@@ -31,8 +31,11 @@ if [ "${1:-}" = "--docker" ]; then
         exec su checker -c "/src/scripts/clean_install_check.sh"'
 fi
 GIVEN=""
-if [ "${1:-}" = "--dist" ] && [ $# -eq 2 ] && [ -d "$2" ]; then
-    GIVEN="$(cd "$2" && pwd)"
+if [ "${1:-}" = "--dist" ] && [ $# -eq 2 ]; then
+    if [ ! -d "$2" ] || ! GIVEN="$(cd -- "$2" && pwd)"; then
+        echo "cannot access --dist folder: $2" >&2
+        exit 2
+    fi
     shift 2
 fi
 [ $# -eq 0 ] || { echo "usage: $0 [--docker | --dist DIR]" >&2; exit 2; }
@@ -65,9 +68,14 @@ run_isolated() {  # throw-away HOME/XDG dirs, no AQT_* overrides, no PYTHONPATH,
 
 # ---- 1. build ---------------------------------------------------------------------------------------
 PACKAGES=()
-NEW_PYTHON=0
-"$(uv python find ${UV_PYTHON:+"$UV_PYTHON"})" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null \
-    && NEW_PYTHON=1                                # the interpreter uv venv takes below
+install_python="$(uv python find ${UV_PYTHON:+"$UV_PYTHON"})" \
+    || { echo "no usable Python interpreter" >&2; exit 2; }
+"$install_python" -c 'import sys; sys.exit(10 if sys.version_info < (3, 12) else 0)'
+case "$?" in
+    0) NEW_PYTHON=1 ;;
+    10) NEW_PYTHON=0 ;;
+    *) echo "no usable Python interpreter" >&2; exit 2 ;;
+esac
 for project in "$REPO"/aqt-*/pyproject.toml; do
     pkg="$(basename "$(dirname "$project")")"
     if [ "$pkg" = aqt-egress ] && [ "$NEW_PYTHON" = 0 ]; then
@@ -81,7 +89,7 @@ if [ -n "$GIVEN" ]; then
     echo "== wheels from $GIVEN"
     for wheel in "$GIVEN"/*.whl; do
         case "$(basename "$wheel")" in aqt_egress-*) [ "$NEW_PYTHON" = 1 ] || continue ;; esac
-        cp "$wheel" "$DIST/"
+        cp "$wheel" "$DIST/" || { fail "copy wheel $wheel"; exit 1; }
     done
     shopt -s nullglob
     WHEELS=("$DIST"/*.whl)

@@ -57,8 +57,10 @@ ensure_venv() {   # $1 = package directory name
 python_ok() {  # $1 = package directory name; aqt-egress needs Python 3.12 or newer
     [ "$1" = aqt-egress ] || return 0
     local py="$SUITE/$1/.venv/$VENV_PY"
-    [ -x "$py" ] || py="$(uv python find ${UV_PYTHON:+"$UV_PYTHON"} 2>/dev/null)"   # what uv venv would take
-    [ -n "$py" ] && "$py" -c 'import sys; sys.exit(sys.version_info < (3, 12))'
+    if [ ! -x "$py" ]; then
+        py="$(uv python find ${UV_PYTHON:+"$UV_PYTHON"})" || return 2   # what uv venv would take
+    fi
+    "$py" -c 'import sys; sys.exit(10 if sys.version_info < (3, 12) else 0)'
 }
 
 ensure_demo_venv() {
@@ -72,10 +74,11 @@ ensure_demo_venv() {
 SANDBOX_BASE="${TMPDIR:-/tmp}"
 # macOS: $TMPDIR is about 50 bytes long and AF_UNIX socket paths are limited to 104 bytes
 [ "$(uname)" = Darwin ] && SANDBOX_BASE=/tmp
-SANDBOX="$(mktemp -d "$SANDBOX_BASE/aqt-test-all-XXXXXX")"
-RUNTIME="$(mktemp -d /tmp/aqtr-XXXXXX)"           # short path: AF_UNIX socket paths are limited
-chmod 700 "$RUNTIME"
+SANDBOX="$(mktemp -d "$SANDBOX_BASE/aqt-test-all-XXXXXX")" || exit 1
+RUNTIME=""
 trap 'rm -rf "$SANDBOX" "$RUNTIME"' EXIT
+RUNTIME="$(mktemp -d /tmp/aqtr-XXXXXX)" || exit 1  # short path: AF_UNIX socket paths are limited
+chmod 700 "$RUNTIME" || exit 1
 
 run_isolated() {  # run a command with throw-away HOME/XDG dirs and without AQT_* overrides
     local name
@@ -122,18 +125,28 @@ run_suite() {  # $1 = label, $2 = directory, $3 = python, $4... = pytest args
 
 for pkg in "${PACKAGES[@]}"; do
     [ -d "$SUITE/$pkg" ] || { echo "no package $pkg" >&2; STATUS=1; continue; }
-    if ! python_ok "$pkg"; then
-        echo "$pkg: skipped (needs Python 3.12 or newer)"
-        ROWS+=("$(printf '%-16s %s' "$pkg" "skipped: needs Python 3.12 or newer")")
-        continue
-    fi
+    python_ok "$pkg"
+    case "$?" in
+        0) ;;
+        10) echo "$pkg: skipped (needs Python 3.12 or newer)"
+            ROWS+=("$(printf '%-16s %s' "$pkg" "skipped: needs Python 3.12 or newer")")
+            continue ;;
+        *) echo "$pkg: no usable Python interpreter" >&2
+           ROWS+=("$(printf '%-16s %s' "$pkg" "Python setup FAILED")")
+           STATUS=1
+           continue ;;
+    esac
     ensure_venv "$pkg" || { ROWS+=("$(printf '%-16s %s' "$pkg" "venv setup FAILED")"); STATUS=1; continue; }
     run_suite "$pkg" "$SUITE/$pkg" "$SUITE/$pkg/.venv/$VENV_PY"
 done
 if [ $# -eq 0 ]; then
-    ensure_demo_venv && run_suite "demo" "$SUITE" "$SUITE/examples/demo/.venv/$VENV_PY" examples/demo/test_demo.py
-    # the release helpers (README links for PyPI, versions, release notes): standard library only
-    ensure_demo_venv && run_suite "scripts" "$SUITE/scripts" "$SUITE/examples/demo/.venv/$VENV_PY" tests
+    if ensure_demo_venv; then
+        run_suite "demo" "$SUITE" "$SUITE/examples/demo/.venv/$VENV_PY" examples/demo/test_demo.py
+        run_suite "scripts" "$SUITE/scripts" "$SUITE/examples/demo/.venv/$VENV_PY" tests
+    else
+        ROWS+=("$(printf '%-16s %s' "demo/scripts" "venv setup FAILED")")
+        STATUS=1
+    fi
 fi
 
 echo

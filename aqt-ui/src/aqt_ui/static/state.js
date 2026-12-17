@@ -17,6 +17,10 @@ export const WORDS = {
   faultSub: "Records may have been changed or lost. Do not edit the log; find the cause first.",
   commandSub: "Your agents cannot report to AQT until this is fixed.",
   checkSub: "AQT works only in part until this is fixed.",
+  otherLog: "The recorder writes to another log.", unknownLog: "AQT cannot tell which log the recorder writes to.",
+  otherLogSub: "The writer serves trail {writer}. This trail is {local}.",
+  spoolUnknown: "Spool status unknown", spoolAttention: "Spool needs a look",
+  spoolSub: "Review the counts and saved lines in Recording.",
   continueSetup: "Continue setup", seeWhy: "See why", restart: "Restart recording", howToStart: "See how to start it", fix: "Fix",
   recOn: "Rec", recOff: "Rec off", recordingRuns: "Recording runs", recordingPaused: "Recording is paused",
   oneProject: "1 project connected", manyProjects: "{n} projects connected", noProject: "No project connected yet",
@@ -68,10 +72,14 @@ export function deskState({ overview, problems = [], decisions = true, projects 
   const status = overview.status || {};
   const count = (overview.needs || []).filter((x) => laneOf(x) === "now").length;
   const recording = recordingOf(status);
+  const spool = status.writer?.spool;
   const setupOpen = !!(overview.setup && overview.setup.needed);
   const inDoubt = IN_DOUBT.includes(status.state);
   const writerCheck = problems.find((x) => x.id === "writer");
-  const startRecording = recording === "paused"
+  // a writer that answers for another trail (or cannot say which) is named as Settings names it, never "paused"
+  const issue = status.writer?.problem ? status.writer : null;
+  const issueTitle = issue && (issue.identities ? W.otherLog : W.unknownLog);
+  const startRecording = status.writer?.problem ? { label: W.seeWhy, path: "/settings#recording" } : recording === "paused"
     ? { label: decisions && writerCheck && writerCheck.can_apply ? W.restart : W.howToStart, path: "/case/trail:writer_down",
       apply: decisions && writerCheck && writerCheck.can_apply ? "writer" : null }
     : { label: W.howToStart, path: "/case/trail:trail_missing" };
@@ -79,13 +87,17 @@ export function deskState({ overview, problems = [], decisions = true, projects 
   const faultAction = { label: W.seeWhy, path: `/case/trail:trail_${status.state}` };
   const problem = problems.find((x) => x.result === "fail" && x.id !== "writer") || problems.find((x) => x.id === "command");
 
-  let kind, label, headline, sub, action, covered = [], headlineVars = {};
+  let kind, label, headline, sub, action, covered = [], headlineVars = {}, subVars = {};
   if (inDoubt) {
     [kind, label, headline, sub, action] = ["fault", W.logFault, W.faultTitle, W.faultSub, faultAction];
     covered = ["trail_broken", "trail_changed", "trail_problems"];
   } else if (setupOpen) {
     [kind, label, headline, sub, action] = ["setup", W.setupOpen, W.setupTitle, recording === "on" ? W.setupOn : W.setupOff, setupAction];
     covered = ["trail_missing", "writer_down"];
+  } else if (recording === "paused" && issue) {
+    [kind, label, headline, action] = ["health", W.needsFix, issueTitle, startRecording];
+    [sub, subVars] = issue.identities ? [W.otherLogSub, issue.identities] : [issue.problem, {}];
+    covered = ["writer_down"];
   } else if (recording === "paused") {
     [kind, label, headline, sub, action] = ["paused", W.notRecording, W.pausedTitle, W.pausedSub, startRecording];
     covered = ["writer_down"];
@@ -100,6 +112,9 @@ export function deskState({ overview, problems = [], decisions = true, projects 
       install: command && app && !!(problem.data && problem.data.in_app === "aqt_command") };
   } else if (count) {
     [kind, label, headline, sub, action] = ["now", count === 1 ? W.oneNow : W.manyNow, null, null, null];
+  } else if (spool?.error || spool?.unreadable || spool?.refused) {
+    [kind, label, headline, sub, action] = ["health", W.needsFix, spool.error ? W.spoolUnknown : W.spoolAttention,
+      W.spoolSub, { label: W.seeWhy, path: "/settings#recording" }];
   } else {
     [kind, label, headline, sub, action] = ["quiet", W.quiet, W.nothing, W.quietSub, null];
   }
@@ -111,7 +126,7 @@ export function deskState({ overview, problems = [], decisions = true, projects 
   const checked = status.check && status.check.checked_at;
   const rows = [
     recording === "on" ? { id: "recording", tone: "finished", words: W.recordingRuns }
-      : { id: "recording", tone: "blocked", words: recording === "paused" ? W.recordingPaused : W.notRecording, action: fixRecording },
+      : { id: "recording", tone: "blocked", words: issueTitle || (recording === "paused" ? W.recordingPaused : W.notRecording), action: fixRecording },
     projects ? { id: "projects", tone: "finished", words: projects === 1 ? W.oneProject : W.manyProjects, vars: { n: projects } }
       : { id: "projects", tone: "later", words: W.noProject, action: { path: "/projects" } },
     status.state === "intact" ? { id: "log", tone: "finished", words: W.logIntact, checked: checked || null }
@@ -123,8 +138,8 @@ export function deskState({ overview, problems = [], decisions = true, projects 
   const toLook = problems.length;                 // the number Settings shows, all of them
   if (toLook) rows.push({ id: "settings", tone: "later", words: toLook === 1 ? W.oneSetting : W.manySettings, vars: { n: toLook }, action: { path: "/settings" } });
 
-  return { kind, count, recording, readout, readoutVars: { n: count }, lit: kind !== "quiet", headline, headlineVars, sub, action, covered, rows,
+  return { kind, count, recording, readout, readoutVars: { n: count }, lit: kind !== "quiet", headline, headlineVars, sub, subVars, action, covered, rows,
     sessions: running, observe,
     rec: { on: recording === "on", word: recording === "on" ? W.recOn : W.recOff,
-      title: recording === "on" ? W.recordingRuns : recording === "paused" ? W.recordingPaused : W.notRecording } };
+      title: recording === "on" ? W.recordingRuns : issueTitle || (recording === "paused" ? W.recordingPaused : W.notRecording) } };
 }

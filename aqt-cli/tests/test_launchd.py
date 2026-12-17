@@ -25,7 +25,7 @@ REAL_LAUNCHCTL = checks.launchctl_run          # taken at import, before the fix
 def test_agent_plist_runs_the_writer_with_this_shells_folders():
     agent = plistlib.loads(checks.agent_plist())
     assert agent["Label"] == checks.LABEL and agent["ProgramArguments"] == [*checks.trail_command(), "serve"]
-    assert agent["RunAtLoad"] is True and agent["KeepAlive"] == {"SuccessfulExit": False}
+    assert agent["RunAtLoad"] is True and agent["KeepAlive"] is True
     assert agent["StandardOutPath"] == agent["StandardErrorPath"] == str(platform.state_dir() / "trail-writer.log")
     assert agent["EnvironmentVariables"]["XDG_STATE_HOME"] == os.environ["XDG_STATE_HOME"]
     assert agent["EnvironmentVariables"]["XDG_RUNTIME_DIR"] == os.environ["XDG_RUNTIME_DIR"]

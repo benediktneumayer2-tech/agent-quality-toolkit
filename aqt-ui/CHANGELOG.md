@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0 — 2026-12-17
+
+- **Start pi, observed** opens pi with AQT's extension on Linux, macOS and Windows. Sessions links reported shell steps to the programs AQT observes and shows refusals and commands entered by the person.
+- On Linux, **Sessions** matches tool calls reported by AQT-started Codex to observed programs and file changes. Calls that name AQT's protected files are refused and recorded.
+- On macOS, **Start Codex, observed** opens Codex in AQT's box with file-backed sign-in and the person's normal session history. Changes to `config.toml`, which Codex writes when you trust a folder, are pinned in Activity.
+- On macOS, **Sessions** matches Codex's reported tool calls to the programs and file changes AQT observed.
+- **Projects** and setup show when a connected folder is waiting for its first Codex hook report and flag sessions found in local Codex history without a report.
+- On macOS, Claude Code in AQT's box signs in with a token from `claude setup-token`. You paste it once; AQT keeps it in your Keychain and passes it only to the boxed Claude Code. Without one, **Start Claude Code, observed** shows the sign-in steps first, and **Settings › Observation** shows when it was saved and can replace or remove it. Records and session logs show Claude Code sign-in tokens as `[hidden]`.
+- First run explains observation for each platform and opens Windows sessions in observed mode by default. It names the tools missing Claude Code hooks and shows when a hook check could not run. The first observed start and **Settings › Observation › Observe every start** explain the local session journal.
+- Sessions shows **Waiting for acceptance** until the end proof is in the trail. The recorder can deliver it from the spool after an interruption, and Sessions keeps checking for it.
+- New session-journal entries mask obvious secrets in command arguments. Activity matches reported commands against the masked journal lines, so a hidden value can still match its program. File changes and similar shells stay separate from a step when attribution is ambiguous or a failed step could explain the change. A late file change matched to a single edit is shown as presumed.
+- Tool refusals stay in effect when the report cannot be recorded. AQT warns which channel failed.
+- Project connection and the command line give the same message for protected folders and symlinks that leave the project. Unreadable project settings name the file and explain how to repair it. Concurrent edits to UI settings or the pi project list are kept, and unreadable files are left in place for repair.
+- The removal dialog explains what the passphrase unlocks and what AQT records. An interrupted removal stays visible after restart and checks the current files before retrying. The retry shows the original person and reason, asks only for the passphrase and can record the removal after the folder moves. Projects distinguishes **Disconnect** from a finished removal.
+- Log shows what its last verification covered, including the chain head, any newer records, human signatures and the external time stamp. It reports an unreadable signer registry. A timestamp request stops if the writer serves a different trail.
+- The desktop reports missing trail metadata. **Settings › Recording** shows waiting, unreadable and refused counts, including the archive paths. **Review held files** shows held shared and egress queues even after a socket change or with missing metadata. A held queue being filed shows an unknown count. Status still waits for the active queue's lock. Backup copies are ignored.
+- On Windows, **Sessions** could briefly fail with "internal error: PermissionError" while AQT updated a running session. It now waits for the update.
+- On Linux, an observed session that ended normally could be reported as lost, because strace crashed after the session finished. bubblewrap now collects leftover processes, so strace sees each exit once.
+
 ## 0.4.0 — 2026-12-04
 
 - **Sessions** brings live and past sessions together, with a session log check for past sessions. **Log** groups trail verification and export, held pages, approvals and signature checks. **More** holds Projects, Settings and Help. Bookmarks for `/activity` and `/records/…` lead to the corresponding new pages.

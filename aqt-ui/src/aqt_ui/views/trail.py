@@ -44,7 +44,9 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
-from aqt_evidence import SinkError, Text, platform, spool_file
+from aqt_evidence import SinkError, Text, platform
+from aqt_evidence.sink import (WriterIdentityError, check_writer_identity, local_trail_id, request_for_trail,
+                               target_spool_status)
 
 from ..config import replace_text
 from . import NotFound, Stale, UsageProblem, coded_fields, coded_list, fingerprint, message, refusal_text
@@ -157,6 +159,7 @@ class TrailIndex:
         self.reviews: list[dict] = []             # trail.review rows; their signatures are checked on use
         self.enrolments: list[dict] = []          # signoff.key.enrolled/revoked rows: what registry keys count
         self.hooks: list[dict] = []
+        self.codex_reported: set[str] = set()
         self.refused: list[dict] = []
         self.by_id: dict[str, int] = {}          # record id -> position in rows
         self.version = 0                          # grows with every change of rows
@@ -175,8 +178,11 @@ class TrailIndex:
             self.enrolments.append(row)
         if kind.endswith(".refused"):
             self.refused.append(row)
-        if row.get("_hook"):
-            self.hooks.append(row)
+        if hook := row.get("_hook"):
+            if not hook["observed"]:
+                self.hooks.append(row)
+            if hook["harness"] == "codex" and isinstance(hook["native_id"], str):
+                self.codex_reported.add(hook["native_id"].lower())
 
     def refresh(self) -> list[dict]:
         from aqt_trail.review import anchored_seq
@@ -206,8 +212,8 @@ class TrailIndex:
                             record = json.loads(line)
                             row = compact(record, position, len(line))
                             if row["type"] == "trail.import":
-                                from ..activity_reports import outside_hook
-                                row["_hook"] = outside_hook(record)
+                                from ..activity_reports import hook_report
+                                row["_hook"] = hook_report(record)
                             if row["type"] == "trail.anchor":
                                 row["_anchored"] = _counts_as_anchor(record, anchored_seq, self.test_tsa)
                             self._add(row)
@@ -308,10 +314,15 @@ class TrailView:
         state = {"socket": str(self.config.socket_path), "running": False, "head_seq": None}
         try:
             response = request(self.config.socket_path, {"op": "head"}, timeout=1.5)
-            state.update(running=bool(response.get("ok")), head_seq=response.get("seq"))
+            if isinstance(response, dict) and response.get("ok"):
+                check_writer_identity(local_trail_id(self.config.meta_path), response)
+                state.update(running=True, head_seq=response.get("seq"))
+        except WriterIdentityError as error:
+            state.update(problem=str(error), identities=error.identities)
         except (SinkError, OSError, ValueError):
             pass
-        state["spooled"] = _count_lines(spool_file())
+        spool = target_spool_status(meta_path=self.config.meta_path, socket_path=self.config.socket_path)
+        state.update(spooled=spool["spooled"], spool=spool)
         return state
 
     # -- verification ----------------------------------------------------------------------------------
@@ -352,10 +363,14 @@ class TrailView:
             return {"ok": False, "missing": True, "checked_at": _stamp(), "count": 0, "alcoa": [],
                     "summary": summary, **coded_fields("summary", summary), "problems": [], "warnings": []}
         snapshot = take_snapshot(config.trail_path)        # the bytes this result is about
+        register = {"register": "read"}                    # an unreadable register is not an empty one
         try:
             signer_keys = registry_keys(load_registry())
-        except (ValueError, OSError):
+            if not signer_keys.signers:
+                register["register"] = "none"
+        except (ValueError, OSError) as error:
             signer_keys = {}
+            register = {"register": "unreadable", "register_error": f"{type(error).__name__}: {error}"}
         ca_path = config.section("anchor").get("tsa_ca")
         log_id = config.meta()["log_id"] if config.meta_path.exists() else None
         report = verify_trail(config.trail_path, keys=service_keys(config), checkpoints=config.checkpoints_path,
@@ -374,7 +389,8 @@ class TrailView:
                   "reason": report.reason, **coded_fields("reason", report.reason),
                   "problems": report.problems, "problem_codes": coded_list(report.problems),
                   "warnings": report.warnings, "warning_codes": coded_list(report.warnings), "log_id": log_id,
-                  "signatures": report.signatures, "anchors": report.anchors, "checked_at": _stamp(), "alcoa": alcoa,
+                  "signatures": report.signatures, "signatures_unchecked": report.signatures_unchecked, **register,
+                  "covered_seq": report.covered_seq, "anchors": report.anchors, "checked_at": _stamp(), "alcoa": alcoa,
                   "_snapshot": snapshot}
         changed = snapshot_change(config.trail_path, snapshot)
         if changed:                                        # changed while it was being verified
@@ -469,14 +485,20 @@ class TrailView:
     def anchor_now(self) -> dict:
         """Sign the head and add an RFC 3161 time stamp now, as ``aqt-trail checkpoint --anchor``: through the
         writer, from the time-stamp service set in trail.toml ([anchor] tsa_url). Only the head's hash is sent."""
-        from aqt_trail.client import request
+        from aqt_trail.client import TrailClient
         tsa_url = self.timestamp()["url"]
         if not tsa_url:
             explanation = Text("ui.timestamp.choose_settings", "Open Settings to choose a time-stamp service.")
             return {"ok": False, "reason_code": "no_tsa", "message": explanation, **coded_fields("message", explanation)}
         try:
-            response = request(self.config.socket_path, {"op": "checkpoint", "anchor": True, "tsa_url": tsa_url},
-                               timeout=float(self.config.section("anchor").get("timeout_s", 10)) + 20)
+            client = TrailClient(self.config.socket_path,
+                                 timeout=float(self.config.section("anchor").get("timeout_s", 10)) + 20)
+            response = request_for_trail(client.request, {"op": "checkpoint", "anchor": True, "tsa_url": tsa_url},
+                                         local_trail_id(self.config.meta_path))
+        except WriterIdentityError as error:
+            explanation = Text("ui.timestamp.writer_identity", "Open Settings to check which trail the recorder serves.")
+            return {"ok": False, "reason_code": "writer_identity", "message": explanation,
+                    **coded_fields("message", explanation), "details": str(error)}
         except (SinkError, OSError, ValueError) as error:
             explanation = Text("ui.timestamp.writer_down", "Open the recording case to restart the recorder.")
             return {"ok": False, "reason_code": "writer_down", "message": explanation,
@@ -861,7 +883,7 @@ class TrailView:
     def _send(self, record: dict) -> dict | None:
         from aqt_trail.client import TrailClient, TrailRefused
         try:
-            return TrailClient(self.config.socket_path, timeout=5.0).append(record)
+            return TrailClient(self.config.socket_path, timeout=5.0, meta_path=self.config.meta_path).append(record)
         except TrailRefused as error:
             raise UsageProblem(f"the trail refused the record: {error}") from error
 
@@ -945,14 +967,6 @@ def read_all(path: Path) -> list[dict]:
     """The trail itself, strictly parsed as ``aqt-trail review sign`` reads it (up to an unreadable line)."""
     from aqt_trail.verify import load_lines
     return load_lines(path)[0] if Path(path).exists() else []
-
-
-def _count_lines(path: Path) -> int:
-    try:
-        with open(path, "rb") as handle:
-            return sum(1 for line in handle if line.strip())
-    except OSError:
-        return 0
 
 
 def _person() -> dict | None:

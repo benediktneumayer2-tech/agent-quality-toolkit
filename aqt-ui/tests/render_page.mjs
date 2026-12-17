@@ -1,19 +1,21 @@
 // Run the front end's router on one page with JSON responses and a small DOM: what the page shows outside Details,
 // which list row is selected, which settings rows say what they do.
-// stdin: { path, responses, overview, setup, sessions, lang, platform, projects, features, steps } (platform: what the core runs
-// on; features: GET /api/session's features, the quality process is off unless it says on).
+// stdin: { path, responses, overview, setup, sessions, lang, platform, projects, features, desktop, steps }
+// (platform: what the core runs on; features: GET /api/session's features; desktop: use the Tauri bridge).
 // steps, done in order after the page is shown: {set: id prefix, value} types into a field (an input event that bubbles),
 // {key: "Enter", on: id prefix} or {key: "Enter", onText: words} presses a key on a field or a button, {click: words} clicks
-// the button with these words, {press: id prefix} clicks the first button inside that element (a switch), {poll: true} runs
+// the button with these words, {uncheck: id prefix} unticks a box, {press: id prefix} clicks the first button inside that
+// element (a switch), {poll: true} runs
 // the periodic look at the queue, {route: true} draws the page again, {go: path} moves to another page; {read: id prefix}
 // reads a field's value into "reads", {options: id prefix} the values a list offers, {checked: id prefix} whether a box is
-// ticked as drawn. Add waitForRequest to a step to wait for that request before inspecting the page.
+// ticked as drawn. Add waitForRequest to a step to wait for that request before inspecting the page. A response with
+// __status: n is answered with that HTTP status.
 // Fields and keys of an open pad (a dialog) are found like those of the page. skip: ids of elements whose
 // words are left out of "words" (a setting that names what it switches on).
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const { path, responses, overview, setup, sessions, lang, platform, projects, features, steps, skip } = JSON.parse(readFileSync(0, "utf8"));
+const { path, responses, overview, setup, sessions, lang, platform, projects, features, desktop, steps, skip } = JSON.parse(readFileSync(0, "utf8"));
 const moduleUrl = pathToFileURL(process.argv[2]);
 const noOp = () => {};
 
@@ -37,6 +39,8 @@ class Element {
   get className() { return this.attrs.class || ""; }
   set className(value) { this.attrs.class = String(value); }
   setAttribute(name, value) { this.attrs[name] = String(value); if (name === "hidden") this.hidden = true; }
+  get checked() { return Object.hasOwn(this.attrs, "checked"); }
+  set checked(value) { if (value) this.attrs.checked = ""; else delete this.attrs.checked; }
   getAttribute(name) { return this.attrs[name] ?? null; }
   removeAttribute(name) { delete this.attrs[name]; if (name === "hidden") this.hidden = false; }
   addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
@@ -125,6 +129,9 @@ const defaults = { "/api/overview": overview, "/api/sessions": { sessions: sessi
   "/api/setup": setup || { checks: [], service: true, command: {} } };
 const posted = [];
 const bodies = [];
+const copied = [];
+globalThis.navigator ??= {};
+navigator.clipboard = { writeText: async (text) => { copied.push(text); } };
 globalThis.fetch = async (url, options) => {
   // a slow machine, for tests of the waiting itself: SLOW_MS of busy time per request
   if (process.env.SLOW_MS) { const end = Date.now() + Number(process.env.SLOW_MS); while (Date.now() < end) { /* busy */ } }
@@ -132,8 +139,17 @@ globalThis.fetch = async (url, options) => {
   if (options && options.method === "POST") { posted.push(url); bodies.push(JSON.parse(options.body || "null")); }
   const answers = { ...defaults, ...responses };
   if (!Object.hasOwn(answers, url)) { unexpected.push(url); return { ok: false, status: 404, json: async () => ({ message: "not found" }) }; }
-  return { ok: true, status: 200, json: async () => answers[url] };
+  // an answer with __status stands for a refusal or failure with that HTTP status
+  const status = typeof answers[url]?.__status === "number" ? answers[url].__status : 200;
+  return { ok: status < 400, status, json: async () => answers[url] };
 };
+if (desktop) {
+  window.__TAURI__ = { core: { invoke: async (command, args) => {
+    if (command !== "core_request") return { enabled: false };
+    const response = await fetch(args.path, { method: args.method, body: JSON.stringify(args.body) });
+    return { status: response.status, body: await response.json() };
+  } } };
+}
 
 moduleUrl.searchParams.set("lang", lang);
 const app = await import(moduleUrl.href);
@@ -164,6 +180,7 @@ for (const step of steps || []) {
   if (step.set) { const field = byId(step.set); field.value = step.value; field.dispatch("input"); }
   else if (step.key) prevented.push((step.onText ? button(step.onText) : byId(step.on)).dispatch("keydown", { key: step.key }));
   else if (step.click) button(step.click).click();
+  else if (step.uncheck) byId(step.uncheck).checked = false;
   else if (step.press) [...elements(byId(step.press))].find((node) => node.tag === "button").click();
   else if (step.poll) await app.refresh();
   else if (step.route) await route(true);
@@ -185,6 +202,7 @@ const all = [...elements(main)];
 // written out, then the end: a running session's page keeps looking again on a timer
 process.stdout.write(JSON.stringify({
   words: [...visible(main)].map((word) => word.trim()).filter(Boolean),
+  text: main.textContent,                                  // everything, Details too
   // the row of first-level pages and the pages behind More
   nav: [...visible(shell.tabs), ...visible(shell["more-pages"])].map((word) => word.trim()).filter(Boolean),
   title: shell.title.textContent,
@@ -195,7 +213,7 @@ process.stdout.write(JSON.stringify({
     label: node.querySelector("span.setting-label")?.textContent || "",
     effect: node.querySelector("p.setting-effect")?.textContent || "" })),
   location: location.pathname + location.search,
-  requested, unexpected, posted, bodies, reads, prevented, dialogs: document.body.children.filter((node) => node.tag === "dialog").length,
+  requested, unexpected, posted, bodies, reads, prevented, copied, dialogs: document.body.children.filter((node) => node.tag === "dialog").length,
   // the open pads: their title, their legends in order, what they show outside Details, their keys, and what has the focus
   pads: document.body.children.filter((node) => node.tag === "dialog").map((pad) => ({
     title: pad.querySelector("h2.pad-title")?.textContent || "",

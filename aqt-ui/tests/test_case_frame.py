@@ -158,8 +158,15 @@ def fixture_for(key, lane, state):
             status["check"]["problems"] = [EVIDENCE]
         if key == "writer_down":
             status["writer"]["running"] = False
+        if key == "writer_down" and state == "identity":
+            message = "The writer serves trail log-other. This trail is log-here."
+            status["writer"].update(problem=message, identities={"local": "log-here", "writer": "log-other"})
+            item["args"].update(problem=message, local="log-here", writer="log-other")
+            setup["checks"].append({"id": "writer", "can_apply": False, "result": "fail"})
         if key == "spooled":
-            status["writer"]["spooled"] = 2
+            unreadable = 1 if state == "mixed" else 0
+            status["writer"].update(spooled=2 + unreadable, spool={"spooled": 2 + unreadable, "waiting": 2,
+                                                                  "unreadable": unreadable, "refused": 0})
             setup["checks"].append({"id": "spool", "can_apply": True, "result": "warn"})
         if key == "alcoa_fail":
             item["id"] = "trail:alcoa:alcoa:attributable"
@@ -207,6 +214,7 @@ CASES = [
     ("trail_missing", "status", "first_run", "todo"),
     ("writer_down", "now", "paused", "todo"),
     ("writer_down", "status", "waiting", "todo"),
+    ("writer_down", "now", "identity", "todo"),
     ("capa_candidates", "later", "pending", "options"),
     ("capa_overdue", "later", "overdue", "options"),
     ("qualification_expiring", "later", "expiring", "todo"),
@@ -221,6 +229,7 @@ CASES = [
     ("alcoa_fail", "later", "failed", "todo"),
     ("spooled", "later", "backlog", "todo"),
     ("spooled", "status", "waiting", "todo"),
+    ("spooled", "status", "mixed", "todo"),
     ("case_held", "now", "read_only", "read_only"),
 ]
 
@@ -262,6 +271,17 @@ def test_case_frame(app_module, key, lane, state, options):
         if state == "weakened_test":
             assert "Undo the weakened test or check (skip_marker: tests/test_total.py)." in prompt
         assert not any("accept" in choice.lower() for choice in en["choices"])
+    if key == "writer_down":                # a writer for another trail is named, never "does not run" with a restart
+        en, de = cases["en"], cases["de"]
+        other = state == "identity"
+        assert ("The writer serves trail log-other. This trail is log-here." in en["words"]) is other, en["words"]
+        assert ("Der Schreibdienst gehört zu Trail log-other. Dieser Trail ist log-here." in de["words"]) is other
+        assert ("Recording is paused: the background service (writer) does not run." in en["words"]) is not other
+        assert ("Try again" in en["choices"]) is not other and ("Start the writer in a terminal:" in en["words"]) is not other
+    if key == "spooled":                    # only lines that can be filed wait; unreadable ones are named as such
+        en = cases["en"]
+        assert "2 records wait to be filed in the log." in en["words"], en["words"]
+        assert ("Waiting 2 · Unreadable 1 · Refused 0" in en["words"]) is (state == "mixed")
     if key == "capa_overdue":               # one overdue deviation at a time: record its investigation here, or ask for a draft
         assert cases["en"]["choices"][:2] == ["Record the investigation", "Copy for the agent"], cases["en"]["choices"]
         assert cases["de"]["choices"][:2] == ["Untersuchung erfassen", "Für den Agenten kopieren"], cases["de"]["choices"]

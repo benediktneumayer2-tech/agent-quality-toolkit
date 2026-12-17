@@ -8,7 +8,7 @@
    ``$XDG_CONFIG_HOME/aqt/trail.toml``, else ``$XDG_RUNTIME_DIR/aqt/trail.sock``, else
    ``aqt-trail.sock`` in the trail state directory; on Windows a named pipe instead,
    ``platform.trail_socket()``), when a writer answers there or a
-   trail has been initialised (``trail.json`` in the trail state directory). A trail
+   trail has been initialised or its log exists in the trail state directory. A trail
    whose writer is down gets the records through the spool below.
 3. The fallback file ``$XDG_STATE_HOME/aqt/evidence.jsonl`` (not chained, not in a trail).
 The folders are those of ``aqt_evidence.platform`` (XDG on Linux; macOS and Windows have their own,
@@ -24,23 +24,28 @@ request ``{"op": "append", "record": {...}}``; response
 Appends are idempotent by record ``id``. Discovery checks the writer with the aqt-trail
 request ``{"op": "ping"}``, which stores nothing.
 
-When the socket cannot be reached, ``SocketSink`` spools the record to
-``$XDG_STATE_HOME/aqt/spool/spool.jsonl`` and sets ``last_spooled``; aqt-trail
-drains the spool later behind a ``trail.gap`` record. ``spool=False`` raises instead.
+When the writer cannot store the record, ``SocketSink`` puts it in the target's
+queue under ``$XDG_STATE_HOME/aqt/spool`` and sets ``last_spooled``. A drain
+later writes it behind a ``trail.gap`` record. ``spool=False`` raises instead.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
+import re
 import socket
 import sys
 import tomllib
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Protocol
 
 from . import platform
-from .canonical import CanonicalError, canonical_json, parse_canonical_line
+from .canonical import CanonicalError, canonical_json, parse_canonical_line, parse_json
 from .record import record_content_hash, validate_record
 
 
@@ -49,7 +54,18 @@ class SinkError(RuntimeError):
 
 
 class SinkUnavailable(SinkError):
-    """The aqt-trail socket could not be reached (nothing was stored by the service)."""
+    """The writer could not be reached or could not confirm a write. Retrying by record ID is safe."""
+
+
+class SpoolWriteError(SinkError):
+    def __init__(self, path, error: OSError):
+        super().__init__(f"could not write record to spool {path}: {error}")
+
+
+class WriterIdentityError(SinkError):
+    def __init__(self, message: str, *, local_id: str | None = None, writer_id: str | None = None):
+        super().__init__(message)
+        self.identities = {"local": local_id, "writer": writer_id} if local_id and writer_id else None
 
 
 class RecordLineError(SinkError):
@@ -61,6 +77,7 @@ class RecordLineError(SinkError):
 
 
 ERROR_CODES = ("invalid_record", "unauthorized", "duplicate_id", "unavailable", "internal")
+RETRYABLE_WRITE_CODES = ("internal", "unavailable")
 PROBE_TIMEOUT = 0.5  # seconds for the discovery ping; a local writer answers in about a millisecond
 _warned: set[str] = set()
 
@@ -72,8 +89,10 @@ def _warn_once(message: str) -> None:
 
 
 def _spool_warning(socket_path, spool) -> str:
-    return (f"no aqt-trail writer answers at {socket_path}; records are spooled to {spool} "
-            "and reach the trail when the writer runs (aqt-trail serve)")
+    warning = f"No aqt-trail writer answers at {socket_path}. Records are spooled to {spool}"
+    if spool in held_spool_paths(shared_spool_base(), socket_path=socket_path):
+        return f"{warning}. {HELD_SPOOL_NOTE}"
+    return f"{warning} and reach the trail when the writer runs (aqt-trail serve)."
 
 
 class Sink(Protocol):
@@ -85,9 +104,333 @@ def state_dir() -> Path:
     return platform.state_dir()
 
 
-def spool_file() -> Path:
-    """Where ``SocketSink`` spools records while aqt-trail is unavailable."""
+def shared_spool_base() -> Path:
+    """The former shared queue, whose existing lines have no recorded destination."""
     return state_dir() / "spool" / "spool.jsonl"
+
+
+def egress_spool_base() -> Path:
+    return state_dir() / "egress" / "spool.jsonl"
+
+
+def spool_for_target(path: Path, log_id: str | None, *, socket_path: str | os.PathLike | None = None) -> Path:
+    """Place spool bytes in a file for their trail, or for the selected external endpoint."""
+    if log_id is not None:
+        target = f"trail:{log_id}"
+    elif socket_path is not None:
+        target = "socket:" + os.path.normcase(os.path.abspath(socket_path))
+    else:
+        # A 0.4.0 writer still drains the original filename.
+        return path.with_suffix(".unassigned.jsonl")
+    digest = hashlib.sha256(target.encode("utf-8", "surrogatepass")).hexdigest()
+    return path.with_name(f"{path.stem}.{digest}{path.suffix}")
+
+
+HELD_SPOOL_NOTE = ("The destination trail is unknown. Confirm the trail, then run aqt-trail drain --adopt PATH. "
+                   "For a former socket, add --former-address unix:PATH.")
+
+
+def held_spool_paths(base: Path, *, socket_path: str | os.PathLike | None = None) -> tuple[Path, ...]:
+    """The legacy, unassigned and endpoint-only queues, even if they are empty or absent."""
+    if socket_path is None:
+        _, default_socket = _trail_location(os.environ)
+        socket_path = _sink_socket(default_socket)
+    return base, spool_for_target(base, None), spool_for_target(base, None, socket_path=socket_path)
+
+
+def unassigned_spools(base: Path, *, socket_path: str | os.PathLike | None = None) -> list[str]:
+    """Where legacy or newly buffered records without a destination are being held."""
+    retained = []
+    for path in held_spool_paths(base, socket_path=socket_path):
+        try:
+            if path.is_file() and path.stat().st_size:
+                retained.append(str(path))
+        except OSError:
+            continue
+    return retained
+
+
+def _sink_socket(default_socket: Path) -> str | Path:
+    sink = os.environ.get("AQT_SINK", "")
+    return sink[5:] if sink.startswith("unix:") else default_socket
+
+
+def selected_spool(path: Path, *, meta_path: Path | None = None,
+                   socket_path: str | os.PathLike | None = None) -> Path:
+    state, default_socket = _trail_location(os.environ)
+    try:
+        log_id = local_trail_id(meta_path or state / "trail.json")
+    except WriterIdentityError:
+        return spool_for_target(path, None)
+    return spool_for_target(path, log_id, socket_path=socket_path or _sink_socket(default_socket))
+
+
+def spool_file(*, meta_path: Path | None = None, socket_path: str | os.PathLike | None = None) -> Path:
+    """Where records for the selected trail are waiting."""
+    return selected_spool(shared_spool_base(), meta_path=meta_path, socket_path=socket_path)
+
+
+def _refused_file(path: Path) -> Path:
+    # Keep refused originals outside the shared spool directory that Activity can write.
+    archive = path.with_suffix(".refused.jsonl")
+    return archive.parent.parent / archive.name if path.parent == shared_spool_base().parent else archive
+
+
+@contextmanager
+def _locked_spool_fd(fd: int, *, blocking: bool = True):
+    with os.fdopen(fd, "r+b") as handle:
+        platform.lock(handle, blocking=blocking)
+        try:
+            yield handle
+        finally:
+            platform.unlock(handle)
+
+
+def append_spool_bytes(path: str | os.PathLike, data: bytes, *, nofollow: bool = False) -> None:
+    """Append newline-terminated data under the spool lock, isolating a torn previous line."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    opener = platform.open_nofollow if nofollow else platform.open_fd
+    with _locked_spool_fd(opener(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)) as handle:
+        if nofollow:
+            platform.fchmod(handle.fileno(), 0o600)
+        if handle.seek(0, os.SEEK_END):
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.write(b"\n")
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+@dataclass(frozen=True)
+class _SpoolLine:
+    number: int
+    raw: bytes
+    record: object
+    error: str | None = None
+
+
+def _spool_lines(handle) -> Iterator[_SpoolLine]:
+    for number, line in enumerate(handle, 1):
+        if line.strip():
+            try:
+                yield _SpoolLine(number, line, parse_json(line))
+            except CanonicalError as error:
+                # The writer still records a refusal. The archive keeps the original bytes.
+                yield _SpoolLine(number, line, line.decode("utf-8", "replace"), str(error))
+
+
+class SpoolBatch:
+    """One locked spool snapshot, including the bytes to retain when an entry is refused."""
+
+    def __init__(self, path: Path, handle):
+        self.path, self.handle = path, handle
+        self.lines = list(_spool_lines(handle)) if handle is not None else []
+
+    @property
+    def records(self) -> list:
+        return [line.record for line in self.lines]
+
+    def counts(self) -> dict:
+        unreadable = sum(line.error is not None for line in self.lines)
+        return {"waiting": len(self.lines) - unreadable, "unreadable": unreadable, "refused": 0}
+
+    def clear(self) -> None:
+        if self.handle is not None:
+            self.handle.seek(0)
+            self.handle.truncate()
+            self.handle.flush()
+            os.fsync(self.handle.fileno())
+
+    def send(self, request, *, source: str, log_id: str | None) -> dict:
+        if not self.lines:
+            return {"appended": 0, "already_stored": 0, **self.counts()}
+        try:
+            reply = request_for_trail(request, {"op": "drain", "records": self.records, "source": source}, log_id)
+        except SinkError as error:
+            return {"appended": 0, "already_stored": 0, **self.counts(), "error": str(error)}
+        return self.acknowledge(reply)
+
+    def acknowledge(self, reply: dict) -> dict:
+        """Clear only after every line is accounted for and the refused originals are durable."""
+        result = {"appended": 0, "already_stored": 0, **self.counts()}
+        if not isinstance(reply, dict):
+            return {**result, "error": "unreadable writer reply; batch kept"}
+        if reply.get("ok") is not True:
+            return {**result, "error": reply.get("message") or "drain refused"}
+        counts = {key: reply.get(key) for key in ("appended", "already_stored", "refused")}
+        if any(type(n) is not int or n < 0 for n in counts.values()) or sum(counts.values()) != len(self.lines):
+            return {**result, "error": "writer reply did not account for every line; batch kept"}
+        result.update(counts)
+        # An unreadable line goes over the wire as a string, so the writer also counts it as refused.
+        result["refused"] = max(0, counts["refused"] - result["unreadable"])
+        details = reply.get("refusal_details", [])
+        if not isinstance(details, list) or len(details) != counts["refused"]:
+            return {**result, "error": "writer did not identify the refused lines; batch kept"}
+        saved = {}
+        for item in details:
+            index = item.get("index") if isinstance(item, dict) else None
+            if type(index) is not int or not 0 <= index < len(self.lines) or index in saved \
+                    or not isinstance(item.get("code"), str) or not isinstance(item.get("message"), str):
+                return {**result, "error": "writer gave invalid refusal details; batch kept"}
+            line = self.lines[index]
+            saved[index] = {
+                "line": line.number, "raw_base64": base64.b64encode(line.raw).decode("ascii"),
+                "code": "unreadable" if line.error else item["code"], "reason": line.error or item["message"],
+            }
+        if any(line.error and index not in saved for index, line in enumerate(self.lines)):
+            return {**result, "error": "writer reply did not identify the unreadable lines; batch kept"}
+        if saved:
+            path = _refused_file(self.path)
+            data = b"".join(canonical_json(row) + b"\n" for row in saved.values())
+            try:
+                append_spool_bytes(path, data, nofollow=True)
+                if not platform.IS_WINDOWS:
+                    fd = os.open(path.parent, os.O_RDONLY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+            except OSError as error:
+                return {**result, "error": f"could not save refused spool lines: {error}"}
+            result["refused_path"] = str(path)
+        self.clear()
+        return {**result, "ok": True, "gap": reply.get("gap"), "waiting": 0}
+
+
+@contextmanager
+def spool_batch(path: str | os.PathLike, *, nofollow: bool = False, blocking: bool = True) -> Iterator[SpoolBatch]:
+    path = Path(path)
+    opener = platform.open_nofollow if nofollow else platform.open_fd
+    try:
+        fd = opener(path, os.O_RDWR)
+    except FileNotFoundError:
+        yield SpoolBatch(path, None)
+        return
+    with _locked_spool_fd(fd, blocking=blocking) as handle:
+        yield SpoolBatch(path, handle)
+
+
+def _count_refused_archive(status: dict, archive: Path) -> None:
+    try:
+        fd = platform.open_nofollow(archive, os.O_RDONLY)
+        with os.fdopen(fd, "rb") as handle:
+            unreadable, refused = 0, 0
+            for row in _spool_lines(handle):
+                if row.error or not isinstance(row.record, dict):
+                    raise ValueError(f"{archive} has unreadable lines")
+                if row.record.get("code") == "unreadable":
+                    unreadable += 1
+                else:
+                    refused += 1
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as error:
+        status.update(unreadable=None, refused=None)
+        status.setdefault("error", f"cannot read refused spool: {error}")
+        return
+    status.setdefault("refused_archives", []).append(
+        {"path": str(archive), "unreadable": unreadable, "refused": refused})
+    for key, count in (("unreadable", unreadable), ("refused", refused)):
+        if status[key] is not None:
+            status[key] += count
+
+
+def spool_status(path: str | os.PathLike, *, nofollow: bool = False) -> dict:
+    """Count waiting, unreadable and refused lines without exposing the saved originals."""
+    path = Path(path)
+    archive = _refused_file(path)
+    status = {"spooled": None, "waiting": None, "unreadable": None, "refused": None}
+    try:
+        with spool_batch(path, nofollow=nofollow) as batch:
+            status.update(batch.counts(), spooled=len(batch.lines))
+            _count_refused_archive(status, archive)
+    except OSError as error:
+        status["error"] = f"cannot read spool: {error}"
+        _count_refused_archive(status, archive)
+    if status.get("refused_archives"):
+        status["refused_path"] = str(archive)
+    return status
+
+
+def _known_spool(base: Path, meta_path: Path) -> Path | None:
+    try:
+        log_id = local_trail_id(meta_path)
+    except WriterIdentityError:
+        return None
+    return spool_for_target(base, log_id) if log_id is not None else None
+
+
+def _spool_paths_for_status(base: Path, socket_path) -> tuple[Path, ...]:
+    known = held_spool_paths(base, socket_path=socket_path)
+    pattern = f"{base.stem}.*{base.suffix}"
+    archive_suffix = f".refused{base.suffix}"
+    # Only names AQT gives a queue (spool_for_target: 64 hex digits); a backup copy beside them is no queue.
+    named = re.compile(rf"{re.escape(base.stem)}\.[0-9a-f]{{64}}{re.escape(base.suffix)}")
+    other = sorted(path for path in base.parent.glob(pattern) if named.fullmatch(path.name) and path.is_file())
+    # An archive can outlast the queue it came from. Reverse the archive filename to find its queue.
+    archived = sorted(queue for archive in _refused_file(base).parent.glob(pattern)
+                      if archive.name.endswith(archive_suffix) and archive.is_file()
+                      for queue in [base.with_name(archive.name.removesuffix(archive_suffix) + base.suffix)]
+                      if queue in known or named.fullmatch(queue.name))
+    return tuple(dict.fromkeys((*known, *other, *archived)))
+
+
+def target_spool_status(*, base: Path | None = None, meta_path: Path | None = None,
+                        socket_path: str | os.PathLike | None = None,
+                        nofollow: bool = False) -> dict:
+    """Count the active queue and show held files, including private egress files in trail status."""
+    active_base = base or shared_spool_base()
+    metadata = meta_path or trail_metadata_path()
+    active = _known_spool(active_base, metadata)
+    status = (spool_status(active, nofollow=nofollow) if active is not None
+              else {"spooled": 0, "waiting": 0, "unreadable": 0, "refused": 0})
+    paths = _spool_paths_for_status(active_base, socket_path)
+    bound = {active}
+    if base is None:
+        private = egress_spool_base()
+        bound.add(_known_spool(private, metadata))
+        paths += _spool_paths_for_status(private, socket_path)
+    held = []
+    for path in paths:
+        if path == active:
+            continue
+        archive = _refused_file(path)
+        if path in bound and not archive.is_file():
+            continue
+        try:
+            # Never wait for another queue's lock (a drain of another trail): show it with an unknown count.
+            with spool_batch(path, nofollow=True, blocking=False) as batch:
+                if batch.lines and path not in bound:
+                    held.append({"path": str(path), "records": len(batch.lines)})
+                _count_refused_archive(status, archive)
+        except BlockingIOError:
+            if path not in bound:
+                held.append({"path": str(path), "records": None, "error": "busy: another process is filing it"})
+            _count_refused_archive(status, archive)
+        except OSError as error:
+            if path not in bound:
+                held.append({"path": str(path), "records": None, "error": f"cannot read spool: {error}"})
+            _count_refused_archive(status, archive)
+    if held:
+        status.update(held_back=held, held_back_note=HELD_SPOOL_NOTE)
+    return status
+
+
+def held_spool_summary(status: dict) -> str:
+    if not status.get("held_back"):
+        return ""
+    lines = [status["held_back_note"]]
+    for entry in status["held_back"]:
+        detail = entry["error"] if entry["records"] is None else f"{entry['records']} record(s)"
+        lines.append(f"  {entry['path']} ({detail})")
+    return "\n".join(lines)
+
+
+def refused_spool_summary(status: dict) -> str:
+    return "\n".join(f"Original lines saved in {entry['path']} ({entry['unreadable']} unreadable, {entry['refused']} refused)"
+                     for entry in status.get("refused_archives", []))
 
 
 class JsonlSink:
@@ -161,22 +504,31 @@ class SocketSink:
         return writer_request(self.path, payload, timeout=self.timeout)
 
     def append(self, record: dict) -> dict:
-        """Send ``record``; on an unreachable socket spool it (unless ``spool=False``).
+        """Send ``record``; on a temporary writer failure spool it (unless ``spool=False``).
         Returns the stored record, or the record itself when spooled."""
         self.last_spooled = False
+        log_id = socket_path = None
         try:
-            response = self.request({"op": "append", "record": record})
-        except SinkUnavailable:
+            log_id = local_trail_id(trail_metadata_path())
+            socket_path = self.path
+            return append_to_writer(self.request, record, log_id)
+        except (SinkUnavailable, WriterIdentityError) as error:
             if not self.spool:
                 raise
-            spool = self.spool_path or spool_file()
-            JsonlSink(spool).append(record)
+            base = Path(self.spool_path) if self.spool_path else shared_spool_base()
+            spool = spool_for_target(base, log_id, socket_path=socket_path)
+            errors = validate_record(record)
+            if errors:
+                raise SinkError("; ".join(errors))
+            try:
+                append_spool_bytes(spool, canonical_json(record) + b"\n")
+            except OSError as error:
+                raise SpoolWriteError(spool, error) from error
             self.last_spooled = True
-            _warn_once(_spool_warning(self.path, spool))
+            reason = (str(error).rstrip(".") if isinstance(error, WriterIdentityError)
+                      else f"could not write to the writer at {self.path}")
+            _warn_once(f"{reason}. Records are spooled to {spool}")
             return record
-        if not response.get("ok"):
-            raise SinkError(f"{response.get('code', 'error')}: {response.get('message', 'append refused')}")
-        return response["record"]
 
 
 def _trail_location(environ) -> tuple[Path, Path]:
@@ -193,6 +545,61 @@ def _trail_location(environ) -> tuple[Path, Path]:
     if writer.get("socket"):
         return state, Path(writer["socket"])
     return state, platform.trail_socket(state)
+
+
+def trail_metadata_path() -> Path:
+    return _trail_location(os.environ)[0] / "trail.json"
+
+
+def local_trail_id(meta_path: Path) -> str | None:
+    """Read the public identity without using the service key or taking the writer lock."""
+    try:
+        meta = json.loads(meta_path.read_bytes())
+    except FileNotFoundError:
+        if os.path.lexists(meta_path):
+            raise WriterIdentityError(f"cannot read local trail identity {meta_path}") from None
+        if any(os.path.lexists(meta_path.with_name(name)) for name in (TRAIL_LOG_NAME, "trail.lock")):
+            raise WriterIdentityError(f"missing trail identity {meta_path}; restore the original metadata") from None
+        return None
+    except (OSError, ValueError, RecursionError):
+        raise WriterIdentityError(f"cannot read local trail identity {meta_path}") from None
+    local_id = meta.get("log_id") if isinstance(meta, dict) else None
+    if not isinstance(local_id, str) or not local_id.strip():
+        raise WriterIdentityError(f"missing or invalid log_id in {meta_path}")
+    return local_id
+
+
+def check_writer_identity(local_id: str | None, head: dict) -> None:
+    if local_id is None:
+        return
+    writer_id = head.get("log_id") if isinstance(head, dict) and head.get("ok") else None
+    if not isinstance(writer_id, str) or not writer_id.strip():
+        raise WriterIdentityError(f"the writer did not identify itself for local trail {local_id}")
+    if local_id != writer_id:
+        raise WriterIdentityError(f"The writer serves trail {writer_id}. This trail is {local_id}.",
+                                  local_id=local_id, writer_id=writer_id)
+
+
+def request_for_trail(request, payload: dict, log_id: str | None) -> dict:
+    """Check before a write for old writers, and carry the target in case the listener changes."""
+    if log_id is not None:
+        check_writer_identity(log_id, request({"op": "head"}))
+        payload = {**payload, "log_id": log_id}
+    reply = request(payload)
+    if isinstance(reply, dict) and reply.get("code") == "unauthorized" and "log_id" in reply:
+        check_writer_identity(log_id, {"ok": True, "log_id": reply["log_id"]})
+    return reply
+
+
+def append_to_writer(request, record: dict, log_id: str | None) -> dict:
+    response = request_for_trail(request, {"op": "append", "record": record}, log_id)
+    if response.get("ok"):
+        return response["record"]
+    code = response.get("code", "error")
+    message = f"{code}: {response.get('message', 'append refused')}"
+    if code in RETRYABLE_WRITE_CODES:
+        raise SinkUnavailable(message)
+    raise SinkError(message)
 
 
 def _ping(path) -> dict | None:
@@ -226,7 +633,7 @@ def _resolve(environ, *, probe: bool) -> dict:
     else:
         source = "discovered"
         trail, target = _trail_location(environ)
-        if not (trail / "trail.json").exists():  # no trail here: only a writer that answers counts
+        if not any(os.path.lexists(trail / name) for name in ("trail.json", TRAIL_LOG_NAME)):
             answer = _ping(target)
             if answer is not None:
                 return answered(target, answer)
@@ -238,7 +645,9 @@ def _resolve(environ, *, probe: bool) -> dict:
         return route("unix", target, source)
     answer = _ping(target)
     if answer is None:
-        return route("unix", target, source, False, _spool_warning(target, spool_file()))
+        return route("unix", target, source, False,
+                     _spool_warning(target, spool_file(meta_path=_trail_location(environ)[0] / "trail.json",
+                                                       socket_path=target)))
     return answered(target, answer)
 
 
@@ -294,15 +703,16 @@ TRAIL_LOG_NAME = "trail.jsonl"
 def evidence_sources(environ: dict | None = None) -> list[Path]:
     """Files other tools read records from: ``AQT_EVIDENCE`` (paths separated by ``os.pathsep``:
     a colon, a semicolon on Windows) or, by
-    default, the aqt-trail log, the sink file and the spool (records not yet in the trail),
-    when they exist."""
+    default, the aqt-trail log, the sink file and the identified trail's spool, when they exist."""
     environ = os.environ if environ is None else environ
     if environ.get("AQT_EVIDENCE"):
         return [Path(part) for part in environ["AQT_EVIDENCE"].split(os.pathsep) if part]
     sink = environ.get("AQT_SINK", "")
-    candidates = [_trail_location(environ)[0] / TRAIL_LOG_NAME]
+    trail = _trail_location(environ)[0]
+    candidates = [trail / TRAIL_LOG_NAME]
     candidates.append(Path(sink[5:]) if sink.startswith("file:") else state_dir() / "evidence.jsonl")
-    candidates.append(spool_file())
+    if path := _known_spool(shared_spool_base(), trail / "trail.json"):
+        candidates.append(path)
     unique = list(dict.fromkeys(candidates))
     return [path for path in unique if path.exists()]
 

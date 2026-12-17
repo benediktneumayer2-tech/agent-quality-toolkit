@@ -3,17 +3,20 @@
 The index is *derived*: every state change is first an evidence record, and
 ``apply()`` folds a stored ``capa.*`` record into the index. Live commands and
 ``rebuild`` use the same function, so a rebuilt index equals the live one.
-Undecided scan candidates are the only index content without a record; the
-next scan recreates them.
+The next scan recreates undecided candidates. Number reservations survive
+a lost append reply so the evidence can still be replayed.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
-from aqt_evidence import iter_evidence
+from aqt_evidence import SinkError, iter_evidence, platform
+from aqt_evidence.sink import held_spool_paths, shared_spool_base, spool_batch
 
 from .util import parse_time
 
@@ -44,10 +47,15 @@ CREATE TABLE IF NOT EXISTS actions (
 CREATE TABLE IF NOT EXISTS evaluations (
     record_id TEXT PRIMARY KEY, action_id TEXT NOT NULL, kind TEXT NOT NULL, time TEXT NOT NULL,
     result TEXT, json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reserved_numbers (scope TEXT PRIMARY KEY, last INTEGER NOT NULL);
 """
 
 CAPA_TYPES = ("capa.deviation", "capa.investigation", "capa.action", "capa.effectiveness",
               "capa.closure", "capa.refused")
+
+
+class IndexConflict(ValueError):
+    """Two records claim the same CAPA entry."""
 
 
 class Store:
@@ -58,6 +66,30 @@ class Store:
         self.db = sqlite3.connect(str(path))
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+
+    @contextmanager
+    def transaction(self):
+        """Take the SQLite write lock before reading any state used for a write."""
+        if self.db.in_transaction:
+            yield
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            yield
+
+    @contextmanager
+    def numbering(self):
+        """Serialize number reservation and the following evidence and index writes."""
+        if self.path == Path(":memory:"):
+            yield
+            return
+        path = self.path.resolve()
+        with path.with_name(path.name + ".ids.lock").open("ab") as lock:
+            platform.lock(lock)
+            try:
+                yield
+            finally:
+                platform.unlock(lock)
 
     # ------------------------------------------------------------------ queries
     def q(self, sql: str, *args) -> list[sqlite3.Row]:
@@ -70,12 +102,20 @@ class Store:
         return self.one("SELECT 1 FROM records LIMIT 1") is None
 
     def next_dev_num(self) -> int:
-        row = self.one("SELECT MAX(num) AS n FROM deviations")
-        return (row["n"] or 0) + 1
+        return self._reserve_number("deviations", "SELECT MAX(num) FROM deviations")
 
     def next_action_seq(self, dev_id: str) -> int:
-        row = self.one("SELECT MAX(seq) AS n FROM actions WHERE dev_id = ?", dev_id)
-        return (row["n"] or 0) + 1
+        return self._reserve_number(dev_id, "SELECT MAX(seq) FROM actions WHERE dev_id = ?", dev_id)
+
+    def _reserve_number(self, scope: str, query: str, *args) -> int:
+        # A sink may append durably and then lose its reply, so commit the number before calling it.
+        with self.transaction():
+            indexed = self.one(query, *args)[0] or 0
+            reserved = self.one("SELECT last FROM reserved_numbers WHERE scope = ?", scope)
+            number = max(indexed, reserved["last"] if reserved else 0) + 1
+            self.db.execute("INSERT INTO reserved_numbers VALUES (?, ?) ON CONFLICT(scope) DO UPDATE SET last = ?",
+                            (scope, number, number))
+        return number
 
     def deviation(self, dev_id: str) -> sqlite3.Row | None:
         return self.one("SELECT * FROM deviations WHERE dev_id = ?", dev_id)
@@ -100,41 +140,56 @@ class Store:
     # ------------------------------------------------------------- candidates
     def upsert_candidate(self, cand: dict) -> bool:
         """Insert a new candidate; returns False when its key is already known."""
-        if self.one("SELECT 1 FROM candidates WHERE key = ?", cand["key"]):
-            return False
-        self.db.execute(
-            "INSERT INTO candidates (candidate_id, key, rule, source_type, source_ref, time, title, severity,"
-            " category, session, status) VALUES (?,?,?,?,?,?,?,?,?,?, 'open')",
-            (cand["candidate_id"], cand["key"], cand["rule"], cand["source_type"], cand["source_ref"],
-             cand["time"], cand["title"], cand["severity"], cand["category"], cand.get("session")))
-        self.db.commit()
+        with self.transaction():
+            if self.one("SELECT 1 FROM candidates WHERE key = ?", cand["key"]):
+                return False
+            self.db.execute(
+                "INSERT INTO candidates (candidate_id, key, rule, source_type, source_ref, time, title, severity,"
+                " category, session, status) VALUES (?,?,?,?,?,?,?,?,?,?, 'open')",
+                (cand["candidate_id"], cand["key"], cand["rule"], cand["source_type"], cand["source_ref"],
+                 cand["time"], cand["title"], cand["severity"], cand["category"], cand.get("session")))
         return True
 
     def candidate(self, candidate_id: str) -> sqlite3.Row | None:
         return self.one("SELECT * FROM candidates WHERE candidate_id = ?", candidate_id)
 
     # ------------------------------------------------------------------ apply
+    def check_conflict(self, record: dict) -> None:
+        kind, action, data = record["type"], record["action"], record.get("data") or {}
+        if kind == "capa.deviation" and action in ("opened", "accepted"):
+            identity = data["dev_id"]
+            exists = self.deviation(identity)
+        elif kind == "capa.action" and action == "planned":
+            identity = data["action_id"]
+            exists = self.action(identity)
+        else:
+            return
+        if exists and not self.record(record["id"]):
+            raise IndexConflict(f"{identity} already belongs to a different record")
+
     def apply(self, record: dict) -> None:
         """Fold one stored ``capa.*`` record into the index (idempotent by record id)."""
         if record.get("type") not in CAPA_TYPES:
             return
-        if self.one("SELECT 1 FROM records WHERE id = ?", record["id"]):
-            return
-        data = record.get("data") or {}
-        kind, action, time = record["type"], record["action"], record["time"]
-        dev_id, action_id = data.get("dev_id"), data.get("action_id")
-        self.db.execute("INSERT INTO records (id, type, action, time, dev_id, action_id, json) VALUES (?,?,?,?,?,?,?)",
-                        (record["id"], kind, action, time, dev_id, action_id, json.dumps(record, sort_keys=True)))
-        handler = getattr(self, "_" + kind.split(".", 1)[1], None)
-        if handler:
-            handler(record, action, data)
-        self.db.commit()
+        with self.transaction():
+            if self.one("SELECT 1 FROM records WHERE id = ?", record["id"]):
+                return
+            self.check_conflict(record)
+            data = record.get("data") or {}
+            kind, action, time = record["type"], record["action"], record["time"]
+            dev_id, action_id = data.get("dev_id"), data.get("action_id")
+            self.db.execute("INSERT INTO records (id, type, action, time, dev_id, action_id, json)"
+                            " VALUES (?,?,?,?,?,?,?)",
+                            (record["id"], kind, action, time, dev_id, action_id, json.dumps(record, sort_keys=True)))
+            handler = getattr(self, "_" + kind.split(".", 1)[1], None)
+            if handler:
+                handler(record, action, data)
 
     def _deviation(self, record: dict, action: str, data: dict) -> None:
         if action in ("opened", "accepted"):
             source = data.get("source") or {}
             self.db.execute(
-                "INSERT OR REPLACE INTO deviations (dev_id, num, title, description, severity, category, source_type,"
+                "INSERT INTO deviations (dev_id, num, title, description, severity, category, source_type,"
                 " source_ref, subject_ref, candidate_id, occurred_at, opened_at, opened_by, due, state)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'open')",
                 (data["dev_id"], int(data["dev_id"].split("-")[1]), data["title"], data.get("description"),
@@ -212,16 +267,40 @@ class Store:
                         (record["time"], data.get("basis"), data["dev_id"]))
 
     # ---------------------------------------------------------------- rebuild
+    def _held_evidence_paths(self, missing_ids: set[str]) -> list[Path]:
+        held = []
+        for path in held_spool_paths(shared_spool_base()):
+            try:
+                with spool_batch(path, nofollow=True, blocking=False) as batch:
+                    if any(isinstance(record, dict) and isinstance(record.get("id"), str)
+                           and record["id"] in missing_ids for record in batch.records):
+                        held.append(path)
+            except OSError:
+                # The path is optional diagnostic information, even if a drain holds the file lock.
+                continue
+        return held
+
     def rebuild(self, paths: list[Path] | None) -> int:
-        """Drop everything and replay ``capa.*`` records from the evidence files."""
-        for table in ("records", "deviations", "links", "candidates", "investigations", "actions", "evaluations"):
-            self.db.execute(f"DELETE FROM {table}")
-        self.db.commit()
-        paths = None if paths is None else [p for p in paths if Path(p).exists()]
-        records = [r for r in iter_evidence(paths) if isinstance(r, dict) and r.get("type") in CAPA_TYPES]
-        records.sort(key=lambda r: parse_time(r["time"]))  # stable: file order breaks ties
-        for record in records:
-            self.apply(record)
+        """Keep the live index until all evidence has been read and replayed."""
+        with self.transaction():
+            records = [r for r in iter_evidence(paths) if isinstance(r, dict) and r.get("type") in CAPA_TYPES]
+            replayed = {record["id"] for record in records}
+            missing = {row["id"]: row["action_id"] or row["dev_id"] or row["id"]
+                       for row in self.q("SELECT id, action_id, dev_id FROM records") if row["id"] not in replayed}
+            if missing:
+                names = ", ".join(sorted(set(missing.values())))
+                message = f"CAPA index kept. Rebuild sources are missing indexed evidence for {names}."
+                if paths is not None or os.environ.get("AQT_EVIDENCE"):
+                    message += " Include the missing evidence or use --db with a new path for the selected sources."
+                elif held := self._held_evidence_paths(set(missing)):
+                    message += (" Held-back evidence found in " + ", ".join(map(str, held))
+                                + ". Confirm the trail and run aqt-trail drain --adopt PATH before rebuilding.")
+                raise SinkError(message)
+            records.sort(key=lambda r: parse_time(r["time"]))  # stable: file order breaks ties
+            for table in ("records", "deviations", "links", "candidates", "investigations", "actions", "evaluations"):
+                self.db.execute(f"DELETE FROM {table}")
+            for record in records:
+                self.apply(record)
         return len(records)
 
     def snapshot(self) -> dict:

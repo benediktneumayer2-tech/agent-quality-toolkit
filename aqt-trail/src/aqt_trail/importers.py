@@ -31,8 +31,17 @@ class ImportError_(ValueError):
 
 
 _VALUE = r"(?:[^\s\\\"',;}]|\\(?!\"))+"  # up to a space, quote (also an escaped one), comma, semicolon or brace
+_QUOTE = r"""(?:\\"|["'])"""
+# Within escaped double quotes, a shell backslash is encoded as two backslashes
+# followed by the JSON representation of the escaped character.
+_QUOTED_VALUE = (r'\\"(?:[^"\\]|\\[^"\\]|\\\\(?:[^"\\]|\\.))*+\\"'
+                 r'|"(?:[^"\\]|\\.)*+"'
+                 r"|'[^']*+'")
 _KEYWORDS = (r"passw(?:or)?d|passphrase|secret|token(?!s)|api[_-]?key|access[_-]?key|private[_-]?key"
              r"|credential")
+_CURL_OPTION = r"(?<![A-Za-z0-9_-])(?:--user=|(?:-u|--user)[ \t]++)"
+_CURL_USER = re.compile(rf"({_CURL_OPTION}[^\s:\"']+:)[^\s\"']+")
+_QUOTED_CURL_USER = re.compile(rf"({_CURL_OPTION})({_QUOTED_VALUE})")
 _SECRETS = [
     # PEM private keys: from BEGIN to END, or to the end of the excerpt when END is cut off
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\Z)"),
@@ -44,42 +53,75 @@ _SECRETS = [
                 r"|[rs]k_(?:live|test)_[A-Za-z0-9]{16,}"
                 r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})"), "[masked]"),
     # Authorization headers and bearer tokens
-    (re.compile(r"(?i)(authorization[\"']?[ \t]*+[:=][ \t]*+[\"']?(?:(?:bearer|basic|token|digest|negotiate)[ \t]++)?)"
-                + _VALUE), r"\1[masked]"),
+    (re.compile(rf"(?i)(authorization{_QUOTE}?[ \t]*+[:=][ \t]*+{_QUOTE}?"
+                rf"(?:(?:bearer|basic|token|digest|negotiate)[ \t]++)?){_VALUE}"), r"\1[masked]"),
     (re.compile(r"(?i)(?<![A-Za-z0-9_-])(bearer[ \t]++)[A-Za-z0-9._~+/=-]{8,}"), r"\1[masked]"),
     # passwords in URLs (scheme://user:password@host) and in curl -u user:password
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@\"']+:)[^\s@/\"']+(@)"), r"\1[masked]\2"),
-    (re.compile(r"(?<![A-Za-z0-9_-])((?:-u|--user)[ \t]++[^\s:\"']+:)[^\s\"']+"), r"\1[masked]"),
+    (_CURL_USER, r"\1[masked]"),
 ]
 # NAME=value, NAME: value, "name": "value" and --name value, where NAME contains a keyword
 # (DB_PASSWORD, GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY, x-api-key, --password, ...); quoted values also
 # with the escaped quotes of a JSON-encoded tool input (\"...\").
 _NAME = rf"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*?(?:{_KEYWORDS})[A-Za-z0-9_.-]*+)"
-_QUOTED = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+)(\\\"[^\"]*\"|\"[^\"]*\"|'[^']*')")
-_ASSIGNMENT = re.compile(rf"(?i){_NAME}([\"']?[ \t]*+[:=][ \t]*+[\"']?)({_VALUE})")
-_FLAG = re.compile(rf"(?i)(?<![A-Za-z0-9_-])(--?[A-Za-z0-9_-]*?(?:{_KEYWORDS})[A-Za-z0-9_-]*+)([ \t]++)([^\s\"'-][^\s\"']*)")
+_QUOTED = re.compile(rf"(?i){_NAME}({_QUOTE}?[ \t]*+[:=][ \t]*+)({_QUOTED_VALUE})")
+_ASSIGNMENT = re.compile(rf"(?i){_NAME}({_QUOTE}?[ \t]*+[:=][ \t]*+{_QUOTE}?)({_VALUE})")
+_FLAG = re.compile(rf"(?i)(?<![A-Za-z0-9_-])(--?[A-Za-z0-9_-]*?(?:{_KEYWORDS})[A-Za-z0-9_-]*+)"
+                   rf"([ \t]++)({_QUOTED_VALUE}|(?!--)[^\s\"']+)")
+_ARG_ASSIGNMENT = re.compile(rf"{_NAME}=.+", re.IGNORECASE | re.DOTALL)
+_CURL_USER_ARG = re.compile(r"(--user=[^:]*:).+", re.DOTALL)
 _MASK_WINDOW = 4096  # characters masked beyond the excerpt limit, so a secret at its end is still masked
 
 
-def _masked_value(match: re.Match) -> str:
+def _masked_value(match: re.Match, replacement: str) -> str:
     name, separator, value = match.groups()
     bare = value.strip("\\\"'")
-    if not bare or bare.startswith("[masked"):
+    if not bare or bare.startswith(("[masked", replacement)):
         return match.group(0)
-    quote = '\\"' if value.startswith('\\"') else value[:1] if value[:1] in ("'", '"') else ""
-    if quote and len(value) > len(quote):
-        return f"{name}{separator}{quote}[masked]{quote}"
-    return f"{name}{separator}[masked]"
+    quote = re.match(_QUOTE, value)
+    if quote and len(value) > quote.end():
+        return f"{name}{separator}{quote[0]}{replacement}{quote[0]}"
+    return f"{name}{separator}{replacement}"
 
 
-def mask(text: str) -> str:
+def mask(text: str, *, replacement: str = "[masked]") -> str:
     """Mask obvious secrets in an excerpt. A safety net, not a guarantee: set ``excerpt_chars = 0``
     to keep no excerpts at all."""
-    for pattern, replacement in _SECRETS:
-        text = pattern.sub(replacement, text)
-    text = _QUOTED.sub(_masked_value, text)
-    text = _ASSIGNMENT.sub(_masked_value, text)
-    return _FLAG.sub(_masked_value, text)
+    def hidden(match: re.Match) -> str:
+        return _masked_value(match, replacement)
+
+    def curl_password(match: re.Match) -> str:
+        option, credential = match.groups()
+        quote = re.match(_QUOTE, credential)[0]
+        user, colon, password = credential[len(quote):-len(quote)].partition(":")
+        return f"{option}{quote}{user}{colon}{replacement}{quote}" if password else match[0]
+
+    text = _QUOTED_CURL_USER.sub(curl_password, text)
+    for pattern, substitute in _SECRETS:
+        text = pattern.sub(substitute.replace("[masked]", replacement), text)
+    text = _QUOTED.sub(hidden, text)
+    text = _ASSIGNMENT.sub(hidden, text)
+    return _FLAG.sub(hidden, text)
+
+
+def mask_argv(argv: list[str], *, replacement: str = "[masked]") -> list[str]:
+    """Apply the excerpt rules with argument boundaries supplied by the OS."""
+    masked = []
+    for arg in argv:
+        if assignment := _ARG_ASSIGNMENT.fullmatch(arg):
+            masked.append(f"{assignment[1]}={replacement}")
+        elif user := _CURL_USER_ARG.fullmatch(arg):
+            masked.append(mask(user[1] + replacement, replacement=replacement))
+        else:
+            masked.append(mask(arg, replacement=replacement))
+    for index, (option, value) in enumerate(zip(argv, argv[1:]), 1):
+        prefix = option + " "
+        # A separated value is a whole argument, even when it contains spaces. Preserve following long options.
+        if value and not value.startswith("--") and _FLAG.fullmatch(prefix + "value"):
+            masked[index] = replacement
+        elif (user := _CURL_USER.match(prefix + value)) and user[1].startswith(prefix):
+            masked[index] = mask(user[1][len(prefix):] + replacement, replacement=replacement)
+    return masked
 
 
 def _json_text(value) -> str:
@@ -192,19 +234,40 @@ def _tool_subject(use_id) -> dict | None:
     return subject("tool-call", str(use_id)) if use_id else None
 
 
-# -- Claude Code hooks ---------------------------------------------------------
+# -- Agent hooks ---------------------------------------------------------------
 HOOK_ACTIONS = {"SessionStart": "session.start", "SessionEnd": "session.end", "UserPromptSubmit": "prompt",
                 "PreToolUse": "tool.call", "PostToolUse": "tool.result", "Stop": "stop",
                 "SubagentStop": "subagent.stop", "PreCompact": "compaction", "Notification": "notification"}
+CODEX_HOOK_EVENTS = ("SessionStart", "PreToolUse", "PostToolUse")
+PI_HOOK_EVENTS = ("SessionStart", "SessionEnd", "PreToolUse", "PostToolUse", "ToolPolicy")
+
+
+def hook_payload(raw: bytes | str, harness: str) -> dict:
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or not isinstance(payload.get("hook_event_name"), str) \
+            or not payload["hook_event_name"] or payload.get("harness", harness) != harness:
+        raise ImportError_("invalid agent hook payload")
+    if harness == "codex" and payload["hook_event_name"] not in CODEX_HOOK_EVENTS:
+        raise ImportError_("unsupported Codex hook event")
+    if harness == "pi" and payload["hook_event_name"] not in PI_HOOK_EVENTS:
+        raise ImportError_("unsupported pi hook event")
+    return {**payload, "harness": harness}
 
 
 def claude_hook(raw: bytes, *, excerpt_chars: int = 160) -> Session:
-    payload = json.loads(raw)
-    if not isinstance(payload, dict) or not payload.get("hook_event_name"):
-        raise ImportError_("not a Claude Code hook payload")
+    return hook_session(hook_payload(raw, "claude-code"), raw, excerpt_chars=excerpt_chars)
+
+
+def hook_session(payload: dict, raw: bytes, *, excerpt_chars: int, refusal: str | None = None) -> Session:
     name = payload["hook_event_name"]
-    session = Session("claude-code-hook", "claude-code", payload.get("session_id"))
+    harness = payload["harness"]
+    session = Session(f"{harness}-hook", harness, payload.get("session_id"))
     fields: dict = {"hook_event": name, "cwd": payload.get("cwd"), "permission_mode": payload.get("permission_mode")}
+    if harness == "codex":
+        if isinstance(payload.get("turn_id"), str):
+            fields["turn_id"] = payload["turn_id"][:200]
+        if isinstance(payload.get("model"), str):
+            session.model = payload["model"][:200]
     use_id = payload.get("tool_use_id")
     if "tool_name" in payload:
         tool = {"name": payload.get("tool_name"), "use_id": use_id,
@@ -215,6 +278,16 @@ def claude_hook(raw: bytes, *, excerpt_chars: int = 160) -> Session:
             tool["output_sha256"] = value_hash(response)
             if isinstance(response, dict) and isinstance(response.get("is_error"), bool):
                 tool["is_error"] = response["is_error"]
+        if harness == "pi":
+            if isinstance(payload.get("parent_tool_call_id"), str):
+                tool["parent_call_id"] = payload["parent_tool_call_id"][:200]
+            if payload.get("tool_origin") == "user":
+                tool["origin"] = "user"
+            duration = payload.get("duration_ms")
+            if type(duration) is int:
+                tool["duration_ms"] = duration
+            elif type(duration) is float:
+                tool["duration_ms"] = str(duration)  # Canonical records store fractional numbers as strings.
         fields["tool"] = {key: value for key, value in tool.items() if value is not None}
     if "prompt" in payload:
         fields["prompt_sha256"] = value_hash(payload["prompt"])
@@ -223,8 +296,12 @@ def claude_hook(raw: bytes, *, excerpt_chars: int = 160) -> Session:
     for key, target in (("source", "session_source"), ("reason", "end_reason"), ("model", "model")):
         if isinstance(payload.get(key), str):
             fields[target] = payload[key][:200]
-    session.events.append(Event(HOOK_ACTIONS.get(name, "hook." + name.lower()), f"hook:{name}:{use_id or ''}",
-                                bytes_hash(raw), utc_now(), fields, _tool_subject(use_id)))
+    action = HOOK_ACTIONS.get(name, "hook." + name.lower())
+    if refusal:
+        action = "tool.refused"
+        fields["reason"] = refusal
+    session.events.append(Event(action, f"hook:{name}:{use_id or ''}", bytes_hash(raw), utc_now(), fields,
+                                _tool_subject(use_id)))
     return session
 
 

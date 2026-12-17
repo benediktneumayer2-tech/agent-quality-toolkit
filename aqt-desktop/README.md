@@ -83,6 +83,11 @@ signed; see [Install on macOS](#install-on-macos) for the first start) and Windo
   refusals): never `aqt-<tool>`, which the app's runtime does not have.
   `aqt status` reports which AQT command agents run (the `command` check).
 
+  For held records, find the path under **More → Settings → Recording → Review held files**. Confirm which
+  trail the records belong to, then run `aqt trail drain --adopt "PATH"` with that path on the machine that holds the file.
+  Run `aqt trail status --json` to check the result, then `aqt capa rebuild` if you need to refresh the CAPA index.
+  See [Recover held-back records](../docs/manual.md#recover-held-back-records) for the full steps.
+
 **The page's commands** besides the three of the core: `machines` (below), `show_notifications(seq, words)` (above; it can only
 word the cases the core reported) and `desktop_settings`, which answers
 `{close_to_tray, tray, autostart, appimage, aqt_command, links}`. Called with `{"change": {...}}` it first applies
@@ -178,7 +183,7 @@ has the owner's steps.
 
 - **Look:** a minute after start, then once a day, the app reads `latest.json` of the newest release
   (`releases/latest/download/latest.json`). A newer version only shows: a dot at *Settings* in the rail and a line
-  under *Settings*, *This app*. Nothing is downloaded before the person agrees.
+  under *Settings*, *This app*. The app downloads the update package only after the person agrees.
 - **Agree:** *Install at next start* downloads the file for this bundle type (`linux-x86_64-appimage`,
   `linux-x86_64-deb`, `darwin-<arch>-app`, `windows-x86_64-nsis`) and checks its minisign signature against the
   public key built into the app, including the version it was signed for (`requireSignedVersion`). It keeps the file

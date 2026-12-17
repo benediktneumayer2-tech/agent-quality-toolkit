@@ -27,7 +27,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import Callable
 
-from aqt_evidence import Text, platform
+from aqt_evidence import Text, platform, text_join
+from aqt_evidence.sink import WriterIdentityError, check_writer_identity, local_trail_id
 
 from . import tools
 
@@ -182,14 +183,17 @@ def _trail():
 
 
 def _writer_head(config, timeout: float = 1.5) -> dict | None:
-    """The writer's ``head`` answer, or None when no writer answers on the socket."""
+    """The matching writer's head, or None when no writer answers on the socket."""
     from aqt_evidence import SinkError
     from aqt_trail.client import request
     try:
         response = request(config.socket_path, {"op": "head"}, timeout=timeout)
     except (SinkError, OSError, ValueError):
         return None
-    return response if response.get("ok") else None
+    if isinstance(response, dict) and response.get("ok"):
+        check_writer_identity(local_trail_id(config.meta_path), response)
+        return response
+    return None
 
 
 def _wait_for_writer(ctx: Context, config) -> bool:
@@ -248,7 +252,7 @@ def unit_text() -> str:
     for name in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "AQT_TRAIL_STATE"):
         if os.environ.get(name):   # the service must use the same trail as this shell
             lines.append(f"Environment={_quote(f'{name}={os.environ[name]}')}")
-    lines += ["Restart=on-failure", "RestartSec=3", "", "[Install]", "WantedBy=default.target", ""]
+    lines += ["Restart=always", "RestartSec=3", "", "[Install]", "WantedBy=default.target", ""]
     return "\n".join(lines)
 
 
@@ -281,7 +285,7 @@ def writer_log() -> Path:
 
 def agent_plist() -> bytes:
     value = {"Label": LABEL, "ProgramArguments": [*trail_command(), "serve"], "RunAtLoad": True,
-             "KeepAlive": {"SuccessfulExit": False}, "ProcessType": "Background",
+             "KeepAlive": True, "ProcessType": "Background",
              "StandardOutPath": str(writer_log()), "StandardErrorPath": str(writer_log())}
     environment = {name: os.environ[name] for name in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR",
                                                        "AQT_TRAIL_STATE") if os.environ.get(name)}
@@ -352,10 +356,13 @@ def task_command() -> list[str]:
 
 def task_xml(command: list[str], user: str) -> str:
     """The task definition: at the user's logon, with the user's normal rights while logged on, no
-    time limit, one instance; started again every 5 minutes when it is not running, and up to three
-    times a minute apart when it fails to start."""
+    time limit, one instance. A one-minute timer covers clean exits even before the next logon.
+    A deliberate stop disables the task before ending it."""
+    from datetime import UTC, datetime, timedelta
     from subprocess import list2cmdline
     from xml.sax.saxutils import escape
+
+    first_retry = (datetime.now(UTC) + timedelta(minutes=1)).isoformat(timespec="seconds")
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -365,8 +372,12 @@ def task_xml(command: list[str], user: str) -> str:
     <LogonTrigger>
       <Enabled>true</Enabled>
       <UserId>{escape(user)}</UserId>
-      <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
     </LogonTrigger>
+    <TimeTrigger>
+      <StartBoundary>{first_retry}</StartBoundary>
+      <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+      <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -495,14 +506,6 @@ def _write_new(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "x", encoding="utf-8") as handle:
         handle.write(text)
-
-
-def _count_lines(path: Path) -> int:
-    try:
-        with open(path, "rb") as handle:
-            return sum(1 for line in handle if line.strip())
-    except OSError:
-        return 0
 
 
 def _last_line(path: Path) -> bytes | None:
@@ -637,13 +640,37 @@ def is_toolkit(path: str) -> bool:
     return done.stdout.startswith("agent-quality-toolkit")
 
 
+MACOS_PATHS = (Path("/etc/paths"), Path("/etc/paths.d"))
+
+
+def shell_path() -> str:
+    """The PATH to look for the aqt command on. On macOS it adds the folders a login shell gets from /etc/paths and
+    /etc/paths.d: the app started from the Finder has only /usr/bin:/bin:/usr/sbin:/sbin, without /usr/local/bin,
+    where it links the aqt command that agents' shells find."""
+    path = os.environ.get("PATH", os.defpath)
+    if not platform.IS_MACOS:
+        return path
+    listed, folder = [], MACOS_PATHS[1]
+    for file in (MACOS_PATHS[0], *(sorted(folder.iterdir()) if folder.is_dir() else ())):
+        try:
+            listed += [line.strip() for line in file.read_text().splitlines() if line.strip()]
+        except OSError:
+            continue
+    return os.pathsep.join(dict.fromkeys([*path.split(os.pathsep), *listed]))
+
+
+def which(name: str) -> str | None:
+    """``shutil.which`` on the PATH agents' shells have (see ``shell_path``)."""
+    return shutil.which(name, path=shell_path())
+
+
 def command_name() -> str:
     """The name that hooks call: ``aqt``, or ``aqt-toolkit`` when the first ``aqt`` on PATH is another program
     (aqtinstall's) or missing while ``aqt-toolkit`` is there."""
-    found = shutil.which("aqt")
+    found = which("aqt")
     if found and is_toolkit(found):
         return "aqt"
-    return "aqt-toolkit" if found or shutil.which("aqt-toolkit") else "aqt"
+    return "aqt-toolkit" if found or which("aqt-toolkit") else "aqt"
 
 
 def _command_fix(mine: Path | None) -> str:
@@ -679,9 +706,9 @@ def check_command(ctx: Context) -> Result:
         return Result(WARN, Text("cli.check.command.launcher_missing", "Install the AQT launcher so agents can report."),
                       _command_fix(image), data={"name": "aqt", "this": str(image), "in_app": "aqt_command"})
     name = command_name()
-    found = shutil.which(name)
+    found = which(name)
     mine = this_command(name)
-    data = {"name": name, "path": found, "this": str(mine) if mine else None, "aqt": shutil.which("aqt")}
+    data = {"name": name, "path": found, "this": str(mine) if mine else None, "aqt": which("aqt")}
     other = (Text("cli.check.command.other_aqt", "; the first aqt on PATH ({aqt}) is another program", aqt=data["aqt"])
              if name == "aqt-toolkit" and data["aqt"] else "")
     if not found:
@@ -711,15 +738,28 @@ def check_command(ctx: Context) -> Result:
 
 
 def check_trail_init(ctx: Context) -> Result:
+    from aqt_trail.state import check_identity
+    from aqt_trail.writer import WriterBusy
+
     config = _trail()
-    if config.meta_path.exists():
-        return Result(OK, Text("cli.check.trail.ok", "trail {log_id} in {state}", log_id=config.meta()["log_id"],
-                               state=str(config.state)))
-    external = _writer_head(config)
+    try:
+        external = _writer_head(config)
+    except WriterIdentityError as error:
+        return Result(FAIL, str(error), data=error.identities, can_apply=False)
     if external:
-        return Result(OK, f"no trail state here, but a writer serves trail {external.get('log_id')} on "
-                          f"{config.socket_path} (separate-user mode)")
-    return Result(FAIL, Text("cli.check.trail.missing", "no trail in {state}", state=str(config.state)), "aqt-trail init")
+        if not config.meta_path.exists():
+            return Result(OK, f"writer serves trail {external.get('log_id')} on {config.socket_path}")
+        meta = external
+    elif os.path.lexists(config.meta_path) or os.path.lexists(config.trail_path):
+        try:
+            meta = check_identity(config)
+        except (OSError, ValueError, WriterBusy) as error:
+            return Result(FAIL, str(error), can_apply=False)
+    else:
+        return Result(FAIL, Text("cli.check.trail.missing", "no trail in {state}", state=str(config.state)),
+                      "aqt-trail init")
+    return Result(OK, Text("cli.check.trail.ok", "trail {log_id} in {state}", log_id=meta["log_id"],
+                           state=str(config.state)))
 
 
 def step_trail_init(ctx: Context) -> None:
@@ -803,10 +843,12 @@ def step_agent(ctx: Context) -> None:
 
 
 def step_service(ctx: Context) -> None:
+    config = _trail()
+    _writer_head(config)
     if platform.IS_WINDOWS:
         _step_task(ctx)
         return
-    if not _trail().meta_path.exists():
+    if not config.meta_path.exists():
         raise StepSkipped("create the trail first (aqt-trail init)")
     if platform.IS_MACOS:
         return step_agent(ctx)
@@ -823,7 +865,10 @@ def step_service(ctx: Context) -> None:
 
 def check_writer(ctx: Context) -> Result:
     config = _trail()
-    head = _writer_head(config)
+    try:
+        head = _writer_head(config)
+    except WriterIdentityError as error:
+        return Result(FAIL, str(error), data=error.identities, can_apply=False)
     if head:
         return Result(OK, Text("cli.check.writer.ok", "running on {socket}, head seq {seq}", socket=str(config.socket_path),
                                seq=head.get("seq")),
@@ -838,6 +883,8 @@ def check_writer(ctx: Context) -> Result:
 
 
 def step_writer(ctx: Context) -> None:
+    config = _trail()
+    _writer_head(config)
     if platform.IS_WINDOWS:
         _run_task(ctx)
         return
@@ -848,27 +895,50 @@ def step_writer(ctx: Context) -> None:
             code, output = ctx.launchd("kickstart", launchd_target())
         if code != 0:
             raise StepFailed(f"launchctl could not start {LABEL}: {output}")
-        if not _wait_for_writer(ctx, _trail()):
+        if not _wait_for_writer(ctx, config):
             raise StepFailed(f"the LaunchAgent started, but the writer does not answer yet; see {writer_log()}")
         return
     code, output = ctx.systemd("start", "aqt-trail")
     if code != 0:
         raise StepFailed(f"systemctl --user start aqt-trail: {output}")
-    if not _wait_for_writer(ctx, _trail()):
+    if not _wait_for_writer(ctx, config):
         raise StepFailed("the service started, but the writer does not answer yet; see: "
                          "journalctl --user -u aqt-trail")
 
 
 def check_spool(ctx: Context) -> Result:
     from aqt_evidence import spool_file
-    count = _count_lines(spool_file())
+    from aqt_evidence.sink import held_spool_summary, refused_spool_summary, target_spool_status
+
+    data = target_spool_status()
+    held = held_spool_summary(data)
+    archived = refused_spool_summary(data)
+
+    def warning(detail, fix=None, *, can_apply=True):
+        if held or archived:
+            detail = text_join("\n", [part for part in (detail, held, archived) if part])
+        return Result(WARN, detail, fix, data, can_apply)
+
+    if data.get("error"):
+        return warning(data["error"], can_apply=False)
+    count = data["spooled"]
+    if count:
+        try:
+            _writer_head(_trail())
+        except WriterIdentityError as error:
+            return warning(str(error), can_apply=False)
+    if data["unreadable"] or data["refused"]:
+        detail = f"spool has {data['waiting']} waiting, {data['unreadable']} unreadable and {data['refused']} refused"
+        return warning(detail, "aqt-trail drain" if count else None, can_apply=bool(count))
     if not count:
-        return Result(OK, Text("cli.check.spool.empty", "spool empty"))
-    waiting = (Text("cli.check.spool.one", "1 record waits in {path} and is not in the trail yet", path=str(spool_file()))
+        if held:
+            return Result(WARN, held, data=data, can_apply=False)
+        return Result(OK, Text("cli.check.spool.empty", "spool empty"), data=data)
+    path = spool_file()
+    waiting = (Text("cli.check.spool.one", "1 record waits in {path} and is not in the trail yet", path=str(path))
                if count == 1 else Text("cli.check.spool.many", "{n} records wait in {path} and are not in the trail yet",
-                                       n=count, path=str(spool_file())))
-    return Result(WARN, waiting,
-                  "aqt-trail drain", data={"spooled": count})
+                                       n=count, path=str(path)))
+    return warning(waiting, "aqt-trail drain")
 
 
 def step_spool(ctx: Context) -> None:

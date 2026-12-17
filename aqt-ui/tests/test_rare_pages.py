@@ -107,6 +107,134 @@ def test_the_log_check_compares_the_session_log_with_the_trail(trail, ui_factory
     assert client.get("/api/sessions/s-nothing-here/check")[0] == 404
 
 
+def test_session_end_proof_recovers_after_save(trail, monkeypatch):
+    from aqt_evidence import SinkError, open_sink
+
+    from aqt_ui.activity import COVERAGE, SessionLog, Sessions, new_session
+    from aqt_ui.views.trail import TrailView
+
+    sid, directory = new_session()
+    log = SessionLog(directory)
+    sessions = Sessions(TrailView())
+    session = {"id": sid, "project": "/example", "harness": "claude", "started": "2026-12-01T10:00:00+00:00",
+               "ended": None, "state": "running", "observed": "full", "coverage": dict(COVERAGE), "end_reason": None}
+
+    def crash_after_save(meta):
+        save(meta)
+        raise KeyboardInterrupt
+
+    with log.claim():
+        start = log.start(session)
+        save = log.save
+        monkeypatch.setattr(log, "save", crash_after_save)
+        with pytest.raises(KeyboardInterrupt):
+            log.finish("ended", "harness_exited", "2026-12-01T10:01:00+00:00", COVERAGE, start_record=start)
+
+    pending = sessions.view(sid)
+    check_before = sessions.check(sid)
+    journal = log.events.read_bytes()
+    sink = open_sink()
+    attempts = []
+
+    class LostAcknowledgement:
+        def append(self, record):
+            attempts.append(record)
+            stored = sink.append(record)
+            if len(attempts) == 1:
+                raise SinkError("test acknowledgement lost")
+            return stored
+
+    monkeypatch.setattr("aqt_ui.activity.open_sink", LostAcknowledgement)
+    with log.claim() as claimed:
+        assert claimed
+        sessions.recover()
+    assert not attempts
+    sessions.recover()
+    sessions.recover()
+    sessions.recover()
+
+    ends = [row for row in trail_records(trail) if row["type"] == "activity.session" and row["action"] == "ended"]
+    assert len(ends) == 1
+    assert pending["end_proof"] == check_before["state"] == "pending"
+    assert attempts == [attempts[0]] * 2 and attempts[0]["id"] == ends[0]["id"]
+    assert ends[0]["links"] == [{"rel": "session", "ref": start}]
+    assert ends[0]["subject"]["sha256"] == log.read()[1]
+    assert sessions.view(sid)["end_proof"] == "delivered"
+    assert sessions.check(sid)["state"] == "match"
+    assert journal == log.events.read_bytes()
+
+
+def test_spooled_session_end_proof_waits_for_the_trail(trail, tmp_path, monkeypatch):
+    from aqt_evidence import SocketSink
+    from aqt_evidence.sink import SinkUnavailable, spool_for_target
+    from aqt_trail.client import locked_spool, request
+
+    from aqt_ui.activity import COVERAGE, SessionLog, Sessions, new_session
+    from aqt_ui.views.trail import TrailView
+
+    sid, directory = new_session()
+    log = SessionLog(directory)
+    sessions = Sessions(TrailView())
+    session = {"id": sid, "project": "/example", "harness": "pi", "started": "2026-12-01T10:00:00+00:00",
+               "ended": None, "state": "running", "observed": "full", "coverage": dict(COVERAGE), "end_reason": None}
+    # Drain this test queue explicitly to avoid racing the writer's timer.
+    base = tmp_path / "spool.jsonl"
+    spool = spool_for_target(base, trail.meta()["log_id"])
+    sink = SocketSink(trail.socket_path, spool_path=base)
+
+    def offline(_payload):
+        raise SinkUnavailable("test writer offline")
+
+    with log.claim():
+        log.start(session)
+        monkeypatch.setattr(sink, "request", offline)
+        monkeypatch.setattr("aqt_ui.activity.open_sink", lambda: sink)
+        log.finish("ended", "harness_exited", "2026-12-01T10:01:00+00:00", COVERAGE)
+
+    for _ in range(2):
+        sessions.recover()
+        assert sessions.view(sid)["end_proof"] == sessions.check(sid)["state"] == "pending"
+    with locked_spool(spool) as (records, clear):
+        [record] = records
+        assert record["action"] == "ended"
+        assert request(trail.socket_path, {"op": "drain", "records": records, "source": "client spool"})["ok"]
+        clear()
+    assert sessions.view(sid)["end_proof"] == "delivered"
+    check = sessions.check(sid)
+    assert check["state"] == "match" and check["record"] == record["id"]
+    sessions.recover()
+    with locked_spool(spool) as (records, _):
+        assert not records
+
+
+def test_session_end_proof_file_retry_after_append_is_idempotent(env, monkeypatch):
+    from aqt_evidence import JsonlSink, read_jsonl
+
+    from aqt_ui.activity import COVERAGE, SessionLog, Sessions, new_session
+
+    _, directory = new_session()
+    log = SessionLog(directory)
+    session = {"id": directory.name, "project": "/example", "harness": "pi", "started": "2026-12-01T10:00:00+00:00",
+               "ended": None, "state": "running", "observed": "full", "coverage": dict(COVERAGE), "end_reason": None}
+    path = env / "evidence.jsonl"
+    monkeypatch.setenv("AQT_SINK", f"file:{path}")
+    append = JsonlSink.append
+
+    def crash_after_append(sink, record):
+        append(sink, record)
+        raise KeyboardInterrupt
+
+    with log.claim(), monkeypatch.context() as crash:
+        log.start(session)
+        crash.setattr(JsonlSink, "append", crash_after_append)
+        with pytest.raises(KeyboardInterrupt):
+            log.finish("ended", "harness_exited", "2026-12-01T10:01:00+00:00", COVERAGE)
+    records = list(read_jsonl(path))
+    assert [record["action"] for record in records] == ["started", "ended"]
+    Sessions().recover()
+    assert list(read_jsonl(path)) == records
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="observed sessions are recorded on Linux")
 def test_a_lost_observation_leaves_the_queue_once_marked_as_seen(trail, signer, ui_factory):
     from aqt_ui.activity import SessionLog, new_session

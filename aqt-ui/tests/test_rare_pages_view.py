@@ -122,6 +122,252 @@ def render(app_module, path, lang="en", **extra):
 MODULE_ON = {"quality_module": True}
 
 
+@pytest.mark.parametrize(("lang", "counts", "review"), [
+    ("en", "Waiting 0 · Unreadable 2 · Refused 1", "Review saved lines"),
+    ("de", "Wartend 0 · Unlesbar 2 · Abgewiesen 1", "Gesicherte Zeilen prüfen"),
+])
+def test_settings_shows_archived_spool_without_a_send_action(app_module, lang, counts, review):
+    spool = {"spooled": 0, "waiting": 0, "unreadable": 2, "refused": 1, "refused_path": "/tmp/spool.refused.jsonl"}
+    overview = {**OVERVIEW, "status": {**STATUS, "writer": {**STATUS["writer"], "spool": spool}}}
+    page = render(app_module, "/settings", lang, overview=overview)
+    assert counts in page["words"] and review in page["words"]
+    assert "File them now" not in page["words"] and "Jetzt übernehmen" not in page["words"]
+
+
+def test_recording_settings_lists_all_refusal_archives(app_module):
+    paths = ["/tmp/shared/spool.refused.jsonl", "/tmp/egress/spool.refused.jsonl"]
+    spool = {"spooled": 0, "waiting": 0, "unreadable": 1, "refused": 1, "refused_archives": [
+        {"path": paths[0], "refused": 1, "unreadable": 0},
+        {"path": paths[1], "refused": 0, "unreadable": 1},
+    ]}
+    overview = {**OVERVIEW, "status": {**STATUS, "writer": {**STATUS["writer"], "spool": spool}}}
+    page = render(app_module, "/settings", overview=overview)
+    assert "Waiting 0 · Unreadable 1 · Refused 1" in page["words"]
+    assert all(path in page["text"] for path in paths)
+
+
+def test_settings_shows_an_unknown_spool_count(app_module):
+    spool = {"spooled": None, "waiting": None, "unreadable": None, "refused": None, "error": "could not read spool"}
+    overview = {**OVERVIEW, "status": {**STATUS, "writer": {**STATUS["writer"], "spooled": None, "spool": spool}}}
+    page = render(app_module, "/settings", "de", overview=overview)
+    assert "Status des Zwischenspeichers unbekannt" in page["words"]
+    assert "Wartend Unbekannt · Unlesbar Unbekannt · Abgewiesen Unbekannt" in page["words"]
+    assert "Jetzt übernehmen" not in page["words"]
+
+
+@pytest.mark.parametrize(("lang", "count", "note"), [
+    ("en", "Held back 1", "Confirm which trail these records belong to before filing them."),
+    ("de", "Zurückgehalten 1", "Vor der Übernahme prüfen, zu welchem Audit Trail diese Einträge gehören."),
+])
+@pytest.mark.parametrize(("desktop", "command"), [
+    (False, "aqt-trail drain --adopt PATH"),
+    (True, 'aqt trail drain --adopt "PATH"'),
+])
+def test_recording_settings_shows_held_spool_and_recovery(app_module, lang, count, note, desktop, command):
+    path = f"/home/demo/.local/state/aqt/spool/spool.{HASH.removeprefix('sha256:')}.jsonl"
+    spool = {"spooled": 0, "waiting": 0, "unreadable": 0, "refused": 0, "held_back": [{"path": path, "records": 1}]}
+    overview = {**OVERVIEW, "status": {**STATUS, "writer": {**STATUS["writer"], "spool": spool}}}
+    page = render(app_module, "/settings", lang, overview=overview, desktop=desktop, steps=[{"press": "recording"}])
+    assert count in page["words"] and note in page["words"]
+    assert path in page["text"]
+    assert page["copied"] == [command]
+    assert command in page["text"]
+    assert "File them now" not in page["words"] and "Jetzt übernehmen" not in page["words"]
+
+
+def test_setup_resumed_at_the_summary_checks_observation(app_module):
+    responses = {**RESPONSES, "/api/setup/state": {"step": "tray", "resume": True},
+                 "/api/setup/box": {"available": False, "reason_code": "strace_missing", "fix": "admin_prompt"},
+                 "/api/settings/autostart": {"available": False}}
+    page = render(app_module, "/welcome", platform="linux", projects=[PROJECT["root"]], responses=responses)
+    assert "This computer cannot observe yet." in page["words"]
+    assert "Observation" in page["words"] and "Observed" not in page["words"]
+    assert "AQT watches from outside: programs, connections, file changes." not in page["words"]
+    assert "/api/setup/box" in page["requested"]
+
+
+NEW = "/home/demo/code/new"
+BOX = {"linux": {"available": True, "reason_code": "available", "fix": "none"},
+       "macos": {"available": True, "reason_code": "available", "fix": "none"},
+       "windows": {"available": False, "reason_code": "unsupported", "fix": "unsupported"},
+       "no box": {"available": False, "reason_code": "probe_failed", "fix": "unsupported"}}
+NO_STEPS = "AQT's hooks for Claude Code's steps are missing in {project}, so it reports no steps there."
+NO_PAGES = "AQT's page check for Claude Code is missing in {project}, so pages it fetches there are not checked."
+UNCHECKED = "AQT has not checked its hooks for Claude Code in {project}."
+ADD_HOOKS = "You can check and add them under More › Projects."
+RESTART = "Already running Claude Code in this folder? Close it: a new start loads AQT's hooks."
+STILL_REPORTS = "Its hooks still report each step. Such sessions show as “Not observed”."
+HOOKS = {"aqt-trail": [("SessionStart", None), ("UserPromptSubmit", None), ("PreToolUse", "*"), ("PostToolUse", "*"), ("Stop", None),
+                       ("SessionEnd", None)],
+         "aqt-quarantine": [("UserPromptSubmit", None), ("PostToolUse", "WebFetch|WebSearch|mcp__.*")]}
+
+
+def hooks_check(*tools, data=True):
+    """The claude.hooks check of a folder where the hooks of these tools are missing (as aqt project status reports it)."""
+    if not tools:
+        return {"id": "claude.hooks", "result": "ok"}
+    missing = [{"tool": tool, "event": event, "matcher": matcher, "command": f"{tool} hook claude-code"}
+               for tool in tools for event, matcher in HOOKS[tool]]
+    return {"id": "claude.hooks", "result": "fail", **({"data": {"target": ".claude/settings.json", "missing": missing}} if data else {})}
+JOURNAL = ("AQT keeps a journal of each observed session on this computer, with program arguments and, depending on the file, "
+           "its changes. It is not in the log export, and excerpt_chars = 0 limits excerpts in the log only, not this journal.")
+
+
+def first_start(app_module, platform, *, hooks=True, box=None, steps=(), lang="en", check=None):
+    """The first run's start screen right after Connect, with AQT's Claude Code hooks ticked or unticked there (or the
+    claude.hooks check given)."""
+    check = check or (hooks_check() if hooks else hooks_check("aqt-trail", "aqt-quarantine"))
+    connect = {"ok": True, "root": NEW, "errors": {}, "done": ["ui.project", "instructions"] + (["claude.hooks"] if hooks else []),
+               "checks": [check, {"id": "ui.project", "result": "ok"}]}
+    responses = {**RESPONSES, "/api/setup/state": {"step": "project", "done": ["cover", "recorder", "you"], "resume": True},
+                 "/api/projects/connect": connect, "/api/setup/box": BOX[box or platform],
+                 "/api/sessions": {"sessions": [], "id": "s-first-0001"}}
+    return render(app_module, "/welcome", lang, platform=platform, responses=responses, sessions=[], steps=[
+        {"set": "project-path", "value": NEW}, {"click": "Show what AQT adds"}, *([] if hooks else [{"uncheck": "pi-claude.hooks"}]),
+        {"click": "Connect this folder"}, *steps])
+
+
+@pytest.mark.parametrize("platform", ["linux", "macos", "windows"])
+def test_the_first_start_explains_this_platform_and_starts_observed(app_module, platform):
+    """Astra 5: the first start uses the words Sessions uses for this platform: the Linux box (every program, bubblewrap,
+    strace) only on Linux, and Windows starts observed without a box, as Sessions does, not unobserved."""
+    page = first_start(app_module, platform)
+    words, linux = page["words"], platform == "linux"
+    assert "Start Claude Code in new, observed." in words
+    assert ("Records every program, connection and file change of the session. You find them under Sessions." in words) is linux
+    assert ("bubblewrap" in page["text"]) is linux and ("strace" in page["text"]) is linux
+    if platform == "macos":
+        assert ("Opens a terminal with the agent in new. It runs in a closed box; AQT records from outside which connections it "
+                "opens and which files change, and the programs it sees running.") in words
+        assert "What an observed session may use" in words and "the macOS keychain, where Claude Code normally keeps its login" in " ".join(words)
+    if platform == "windows":
+        assert ("Opens a terminal with the agent in new. On Windows it does not run in a closed box; AQT records the programs it "
+                "starts, its connections and the file changes in the watched folders.") in words
+        assert "What AQT watches" in words and "Not contained" in words
+        assert "This computer cannot run the closed box that AQT watches agents in." not in words
+        started = first_start(app_module, platform, steps=[{"click": "Start Claude Code"}])
+        assert started["bodies"][-1] == {"project": NEW, "harness": "claude"}         # observed, as from Sessions
+
+
+def test_the_first_run_shows_whether_claude_codes_hooks_are_in_the_folder(app_module):
+    """Astra 5: hooks unticked at Connect are not shown as reporting, on the start screen or in the summary."""
+    assert RESTART in first_start(app_module, "linux")["words"]
+    for box in ("linux", "no box"):
+        words = first_start(app_module, "linux", hooks=False, box=box)["words"]
+        assert " ".join([NO_STEPS, NO_PAGES, ADD_HOOKS]).format(project="new") in words and RESTART not in words
+        assert STILL_REPORTS not in words
+    responses = {**RESPONSES, "/api/setup/state": {"step": "tray", "resume": True}, "/api/setup/box": BOX["linux"],
+                 "/api/settings/autostart": {"available": False}}
+    summary = render(app_module, "/welcome", platform="linux", projects=[PROJECT["root"]], responses=responses)["words"]
+    assert "Claude Code in shop, however you start it." in summary
+    without = {**PROJECT, "checks": [hooks_check("aqt-trail", "aqt-quarantine") if c["id"] == "claude.hooks" else c
+                                     for c in PROJECT["checks"]]}
+    responses["/api/projects"] = {**RESPONSES["/api/projects"], "projects": [without]}
+    summary = render(app_module, "/welcome", platform="linux", projects=[PROJECT["root"]], responses=responses)["words"]
+    assert "Claude Code in shop, however you start it." not in summary and "Not Claude Code yet." in summary
+    assert not [word for word in summary if word.startswith("AQT checks pages that Claude Code fetches")]
+    assert " ".join([NO_STEPS, NO_PAGES, ADD_HOOKS]).format(project="shop") in " ".join(summary)
+    german = render(app_module, "/welcome", "de", platform="linux", projects=[PROJECT["root"]], responses=responses)["words"]
+    assert "In shop fehlen die Hooks von AQT für die Schritte von Claude Code, daher meldet es dort keine Schritte." in " ".join(german), german
+
+
+def test_the_first_run_names_the_missing_hooks_by_tool_and_an_unknown_state_as_not_checked(app_module):
+    """Nachprüfung 5.3: only the page check missing still reports steps (and says that pages go unchecked there); a hook
+    check that did not run or could not say which hooks are missing is shown as not checked, not as set up."""
+    pages = first_start(app_module, "linux", box="no box", check=hooks_check("aqt-quarantine"))["words"]
+    assert RESTART in " ".join(pages) and STILL_REPORTS in pages
+    assert " ".join([NO_PAGES, ADD_HOOKS]).format(project="new") in " ".join(pages)
+    assert not [word for word in pages if NO_STEPS.format(project="new") in word]
+    unknown = first_start(app_module, "linux", box="no box", check=hooks_check("aqt-trail", data=False))["words"]
+    assert " ".join([UNCHECKED, ADD_HOOKS]).format(project="new") in unknown
+    assert RESTART not in " ".join(unknown) and STILL_REPORTS not in unknown
+
+    responses = {**RESPONSES, "/api/setup/state": {"step": "tray", "resume": True}, "/api/setup/box": BOX["linux"],
+                 "/api/settings/autostart": {"available": False}}
+
+    def summary(*projects, lang="en"):
+        responses["/api/projects"] = {**RESPONSES["/api/projects"], "projects": list(projects)}
+        return " ".join(render(app_module, "/welcome", lang, platform="linux", projects=[p["root"] for p in projects],
+                               responses=responses)["words"])
+
+    def folder(name, check):
+        return {**PROJECT, "root": f"/home/demo/code/{name}",
+                "checks": [check if c["id"] == "claude.hooks" else c for c in PROJECT["checks"]]}
+
+    words = summary(folder("shop", hooks_check("aqt-quarantine")))
+    assert "Claude Code in shop, however you start it." in words
+    assert "AQT checks pages that Claude Code fetches" not in words
+    assert " ".join([NO_PAGES, ADD_HOOKS]).format(project="shop") in words
+    words = summary(folder("shop", hooks_check()), folder("blog", hooks_check("aqt-trail", data=False)),
+                    {**folder("docs", None), "checks": []})
+    assert "Claude Code in shop, however you start it." in words and "AQT checks pages that Claude Code fetches" in words
+    assert " ".join([UNCHECKED, ADD_HOOKS]).format(project="blog, docs") in words
+    words = summary(folder("blog", hooks_check("aqt-trail", data=False)))
+    assert "Claude Code not checked yet." in words and "Claude Code in blog, however you start it." not in words
+    german = summary(folder("blog", hooks_check("aqt-trail", data=False)), lang="de")
+    assert ("AQT hat seine Hooks für Claude Code in blog nicht geprüft. Unter Mehr › Projekte kannst du sie prüfen und "
+            "ergänzen.") in german, german
+
+
+def test_before_the_first_observed_start_the_page_says_what_the_journal_keeps(app_module):
+    """Astra 6: the start screen of the first run, and the start keys until a session was observed, say that each observed
+    session keeps a local journal outside the log export, and what excerpt_chars = 0 does not limit."""
+    assert JOURNAL in first_start(app_module, "linux")["words"]
+    assert JOURNAL in first_start(app_module, "windows")["words"]
+    assert JOURNAL not in first_start(app_module, "linux", box="no box")["words"]          # nothing observed there
+    connected = [PROJECT["root"]]
+    assert JOURNAL in render(app_module, "/sessions", sessions=[], projects=connected)["words"]
+    assert JOURNAL not in render(app_module, "/sessions", projects=connected)["words"]       # a session was observed already
+    german = render(app_module, "/sessions", "de", sessions=[], projects=connected)["words"]
+    assert any(word.startswith("AQT führt zu jeder beobachteten Sitzung ein Journal") for word in german), german
+
+
+def test_observe_every_start_says_what_the_journal_keeps(app_module):
+    """Astra 6, deferred in the first round: Settings › Observe every start, which observes every later start, says what
+    each observed session's journal keeps, in both languages."""
+    responses = {**RESPONSES, "/api/settings/observe-every-start": {"on": False, "folder": "/x", "changed": []}}
+    page = render(app_module, "/settings", platform="linux", responses=responses)
+    assert "Observe every start" in [row["label"] for row in page["settings"]]
+    assert JOURNAL in page["words"]
+    german = render(app_module, "/settings", "de", platform="linux", responses=responses)["words"]
+    assert any(word.startswith("AQT führt zu jeder beobachteten Sitzung ein Journal") for word in german), german
+
+
+def test_trail_session_records_use_a_label_that_fits_unobserved_sessions(app_module):
+    route = "/api/trail/records?offset=0&limit=100"
+    data = RESPONSES[route]
+    session = {**data["rows"][0], "type": "activity.session", "action": "started",
+               "subject": {"kind": "activity.session", "ref": "s-1"}}
+    responses = {**RESPONSES, route: {**data, "types": ["activity.session"], "rows": [session]}}
+    page = render(app_module, "/log/trail", responses=responses)
+    assert "Agent session" in page["words"]
+    assert "Observed session" not in page["words"]
+
+
+def test_the_log_says_what_its_last_check_covered(app_module):
+    """Astra 5: beside "Log intact", how far the chain was checked, the records since, whether people's signatures were
+    checked and how far an external time stamp reaches. An older core without these fields gets the chain only."""
+    check = {"checked_at": TIME, "ok": True, "head_seq": 482, "signatures": 3, "signatures_unchecked": 3,
+             "register": "unreadable", "register_error": "Expecting value: line 1 column 1 (char 0)", "covered_seq": 450}
+    status = {**STATUS, "records": 486, "head_seq": 485, "check": check, "appended_since_check": 3}
+
+    def words(lang="en", **changes):
+        return render(app_module, "/log", lang, overview={**OVERVIEW, "status": {**status, **changes}})["words"]
+
+    assert "Log intact" in words()
+    assert ("Chain checked to #482 · 3 newer not yet verified · signatures of people not checked: signer register "
+            "unreadable · externally time-stamped to #450") in words()
+    assert ("Kette bis #482 geprüft · 3 neuere noch nicht geprüft · Unterschriften von Personen nicht geprüft: Register "
+            "der Unterzeichnenden nicht lesbar · extern zeitgestempelt bis #450") in words("de")
+    missing = {**check, "register": "none", "covered_seq": None}
+    assert ("Chain checked to #482 · signatures of people not checked: no signer register · no verified external time "
+            "stamp") in words(check=missing, appended_since_check=0)
+    some = {**check, "register": "read", "signatures_unchecked": 1}
+    assert "Chain checked to #482 · 1 signature of a person not checked · externally time-stamped to #450" in \
+        words(check=some, appended_since_check=0)
+    assert "Chain checked to #482" in words(check={"checked_at": TIME, "ok": True, "head_seq": 482}, appended_since_check=0)
+
+
 def test_a_link_to_a_held_page_selects_it_whatever_its_state(app_module):
     for path in ("/log/held?item=W2", "/records/held?item=W2"):      # the address of 0.4, and of 0.3's Records
         page = render(app_module, path)
@@ -295,7 +541,7 @@ PADS = {
                           {"ss-reason": "Only trying it out", "ss-pass": PASS}, "/api/projects/change-checks",
                           {"project": PROJECT["root"], "on": False, "passphrase": PASS, "reason": "Only trying it out"}),
     "remove-aqt": ("/projects/0", {}, {"click": "Remove AQT from this folder…"}, "Remove AQT from shop",
-                   ["You confirm", "Removed", "Stays", "Reason", "Passphrase", "What exactly is recorded?"], "Remove AQT",
+                   ["You confirm", "To remove", "Stays", "Reason", "Passphrase", "What exactly is recorded?"], "Remove AQT",
                    {"ss-reason": "The project moved", "ss-pass": PASS}, "/api/projects/remove",
                    {"project": PROJECT["root"], "reason": "The project moved", "passphrase": PASS}),
     "replace-key": ("/settings", {}, {"click": "Replace my key…"}, "Replace my key",
@@ -353,6 +599,33 @@ def test_connect_offers_change_checks_unticked(app_module):
                                                   {"checked": "pi-git.hook"}])
     assert [read["checked"] for read in page["reads"]] == [False, True, False], page["reads"]
     assert "Change checks" in page["words"] and "(plan approval, release signing)" in page["words"]
+
+
+def test_unlisted_project_with_pending_removal_can_be_retried(app_module):
+    decision = {"id": "rec_pending", "actor": {"id": "human:original", "display": "Original Person"},
+                "reason": "Move the project"}
+    responses = {**RESPONSES, "/api/projects": {**RESPONSES["/api/projects"], "projects": [],
+                 "pending_removals": [{"root": PROJECT["root"], "steps": ["record"], "decision": decision}]}}
+    for lang, title, step in [("en", "Removal pending for shop", "Write the removal record"),
+                              ("de", "Entfernen von shop steht noch aus", "Entfernung protokollieren")]:
+        words = render(app_module, "/projects", lang, responses=responses)["words"]
+        assert title in words and step in words
+    page = render(app_module, "/projects", responses=responses, steps=[{"click": "Finish removing AQT…"}])
+    [pad] = page["pads"]
+    assert pad["title"] == "Remove AQT from shop"
+    assert decision["actor"]["display"] in pad["words"] and decision["reason"] in pad["words"]
+    assert "Reason" not in pad["legends"] and pad["focused"].startswith("ss-pass")
+    submitted = render(app_module, "/projects", responses=responses, steps=[{"click": "Finish removing AQT…"},
+                       {"set": "ss-pass", "value": PASS}, {"click": "Finish removal"}])
+    assert submitted["posted"] == ["/api/projects/remove"]
+    assert submitted["bodies"] == [{"project": PROJECT["root"], "decision_id": decision["id"], "passphrase": PASS}]
+
+
+def test_removal_without_cleanup_confirmation_never_disconnects(app_module):
+    responses = {**RESPONSES, "/api/projects/remove": {"ok": True, "record_id": "rec_rm"}}
+    page = render(app_module, "/projects/0", responses=responses, steps=[{"click": "Remove AQT from this folder…"},
+                  {"set": "ss-reason", "value": "Finished"}, {"set": "ss-pass", "value": PASS}, {"click": "Remove AQT"}])
+    assert page["posted"] == ["/api/projects/remove"] and page["location"] == "/projects/0"
 
 
 def test_without_change_checks_a_project_shows_no_changes_and_its_items(app_module):

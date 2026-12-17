@@ -10,10 +10,15 @@ import getpass
 import json
 import os
 import sys
+from contextlib import closing
 from pathlib import Path
 
 from aqt_evidence import (HumanCheckError, SinkError, actor, detect_agent_context, load_public_key, load_signer,
                           new_id, new_record, platform, require_human, state_dir, subject)
+from aqt_evidence.sink import (HELD_SPOOL_NOTE, SpoolWriteError, WriterIdentityError, check_writer_identity,
+                               egress_spool_base, held_spool_paths, held_spool_summary, local_trail_id,
+                               refused_spool_summary, request_for_trail, shared_spool_base, spool_batch, spool_for_target,
+                               target_spool_status, unassigned_spools)
 
 from . import __version__, anchors, importers
 from .alcoa import alcoa_report, export_dry_run, render as render_alcoa
@@ -22,7 +27,7 @@ from .config import load_config, spool_path
 from .export import export_bundle, render_html, render_markdown, row, select, verify_bundle
 from .review import (ReviewRefused, anchored_seq, build_review, check_worksheet, describe_params, is_test_anchor,
                      is_writer_record, load_profile, refusal_record, run_review, save_worksheet)
-from .server import drain_local_spool, run_service
+from .server import run_service
 from .signers import check_enrolment, key_file, load_registry, registry_keys
 from .state import init_state, open_writer, read_records, service_keys
 from .text import printable
@@ -48,7 +53,7 @@ def _lines(items) -> str:
 
 
 def _client(config, timeout: float = 5.0) -> TrailClient:
-    return TrailClient(config.socket_path, timeout=timeout)
+    return TrailClient(config.socket_path, timeout=timeout, meta_path=config.meta_path)
 
 
 def _service_up(config) -> bool:
@@ -56,6 +61,12 @@ def _service_up(config) -> bool:
         return bool(_client(config, 2.0).request({"op": "ping"}).get("ok"))
     except SinkError:
         return False
+
+
+def _checked_head(config) -> dict:
+    response = _client(config).request({"op": "head"})
+    check_writer_identity(local_trail_id(config.meta_path), response)
+    return response
 
 
 def _default_actor(explicit: str | None) -> dict:
@@ -110,12 +121,18 @@ def _test_mode(args, config) -> bool:
 
 def cmd_status(args, config):
     up = _service_up(config)
-    head = _client(config).request({"op": "head"}) if up else None
+    head, conflict = None, None
+    if up:
+        try:
+            head = _checked_head(config)
+        except WriterIdentityError as error:
+            conflict = error
     records = _records(config)
     test_mode = _test_mode(args, config)
     anchors_ = [r for r in records if anchored_seq(r, test_tsa=test_mode) is not None]
-    with locked_spool() as (entries, _clear):
-        pending = len(entries)
+    spool = target_spool_status(meta_path=config.meta_path, socket_path=config.socket_path)
+    if "error" in spool:
+        spool["spool_error"] = spool.pop("error")
     try:
         signers = load_registry()
     except (ValueError, OSError):
@@ -123,8 +140,10 @@ def cmd_status(args, config):
     reviews = [r for r, status, _ in review_statuses(records, signers=signers) if status == "valid"]
     value = {"writer": "running" if up else "not running", "socket": str(config.socket_path),
              "records": len(records), "head_seq": records[-1]["chain"]["seq"] if records else None,
-             "spooled": pending, "last_anchor": anchors_[-1]["time"] if anchors_ else None,
+             **spool, "last_anchor": anchors_[-1]["time"] if anchors_ else None,
              "last_review": reviews[-1]["time"] if reviews else None}
+    if conflict:
+        value.update(writer="conflict", writer_error=str(conflict))
     if not test_mode:
         tests = [r for r in records if r.get("type") == "trail.anchor" and r.get("action") == "rfc3161"
                  and is_writer_record(r) and is_test_anchor(r)]
@@ -132,8 +151,13 @@ def cmd_status(args, config):
             value["last_test_anchor"] = f"{tests[-1]['time']} (TEST ONLY, not counted; --test-tsa counts it)"
     if head:
         value["head"] = head.get("head")
-    _out(args, value, "\n".join(f"{k}: {v}" for k, v in value.items()))
-    return 0
+    text = "\n".join(f"{key}: {item}" for key, item in value.items()
+                     if key not in {"held_back", "held_back_note", "refused_path", "refused_archives"})
+    for summary in (held_spool_summary(spool), refused_spool_summary(spool)):
+        if summary:
+            text += "\n" + summary
+    _out(args, value, text)
+    return 2 if conflict else 0
 
 
 def _read_input(source: str) -> list[dict]:
@@ -176,34 +200,65 @@ def cmd_event(args, config):
 
 
 def cmd_hook(args, config):
-    """Never block the agent: always exit 0; problems go to stderr (and the spool)."""
+    """Report a hook or answer pi's pre-execution policy query."""
+    from .hooks import RELAY_REPORT_FAILED, TRAIL_REPORT_FAILED, hook_records, hook_reply, hook_warning
+
+    harness = getattr(args, "harness", "claude-code")
     try:
-        if platform.IS_WINDOWS and (pipe := os.environ.get("AQT_ACTIVITY_HOOK_PIPE")):
+        pipe = os.environ.get("AQT_ACTIVITY_HOOK_PIPE") if harness == "claude-code" and platform.IS_WINDOWS else None
+        raw = sys.stdin.buffer.read(16 * 1024 * 1024) if pipe else sys.stdin.buffer.read()
+        payload = importers.hook_payload(raw, harness)
+        if pipe:
             from aqt_evidence.pipes import request
-            raw = sys.stdin.buffer.read(16 * 1024 * 1024)
-            line = json.dumps({"input": raw.decode("utf-8")}).encode() + b"\n"
-            if json.loads(request(pipe, line, timeout=5)).get("ok") is not True:
-                print("aqt-trail hook: the session launcher refused the report", file=sys.stderr)
-            return 0
-        raw = sys.stdin.buffer.read()
-        session = importers.claude_hook(raw, excerpt_chars=int(config.section("import")["excerpt_chars"]))
-        records, _ = importers.to_records(session)
-        activity_session = os.environ.get("AQT_UNOBSERVED_SESSION")
-        for record in records:
-            record["id"] = new_id()  # each hook call is one event; no derived id needed
-            if activity_session:
-                record["data"]["activity_session"] = activity_session
-        _, _, refused = _send(config, records, timeout=2.0)
-        for line in refused:
-            print(f"aqt-trail hook: refused {line}", file=sys.stderr)
+            try:
+                line = json.dumps({"input": raw.decode("utf-8")}).encode() + b"\n"
+                reply = json.loads(request(pipe, line, timeout=5))
+                if reply.get("ok") is not True:
+                    raise ValueError("the relay did not accept the report")
+            except (OSError, ValueError, AttributeError):
+                warning = hook_warning(payload, RELAY_REPORT_FAILED, session=os.environ.get("AQT_SESSION_ID"))
+                reply = hook_reply(payload, None, warning)
+            if reply.get("stdout"):
+                print(reply["stdout"])
+            print(reply.get("stderr", ""), end="", file=sys.stderr)
+            return reply.get("exit", 0)
+        if harness == "pi" and (path := args.pi_projects_config):
+            from aqt_ui.config import load_config as ui_config
+
+            cwd = Path(payload["cwd"]).resolve()
+            if not any(cwd.is_relative_to(project.resolve()) for project in ui_config(Path(path)).projects):
+                return 1
+        session = os.environ.get("AQT_UNOBSERVED_SESSION")
+        records, refusal = hook_records(payload, raw, excerpt_chars=int(config.section("import")["excerpt_chars"]),
+                                        activity_session=session)
+        warning = ""
+        if records:
+            try:
+                _, _, refused = _send(config, records, timeout=2.0)
+                if refused:
+                    warning = TRAIL_REPORT_FAILED
+            except SpoolWriteError:
+                warning = "AQT could not write the hook report to the trail or save it in the spool."
+            except Exception:  # noqa: BLE001 - reporting must not undo the decision
+                warning = TRAIL_REPORT_FAILED
+        reply = hook_reply(payload, refusal, hook_warning(payload, warning, session=session))
+        if harness == "pi":
+            print(json.dumps(reply))
+        elif reply["stdout"]:
+            print(reply["stdout"])
+        print(reply["stderr"], end="", file=sys.stderr)
+        return reply["exit"]
     except Exception as error:  # noqa: BLE001 - a hook must not fail the agent
+        if harness in ("codex", "pi"):
+            print("aqt-trail hook: could not record the report", file=sys.stderr)
+            return 1
         print(f"aqt-trail hook: {error}", file=sys.stderr)
     return 0
 
 
 def cmd_import(args, config):
     known = importers.known_source_hashes(_records(config))
-    with locked_spool() as (entries, _clear):
+    with locked_spool(spool_path(config)) as (entries, _clear):
         known |= importers.known_source_hashes(entries)
     reader = importers.READERS[args.kind]
     total_new, total_skipped, results = 0, 0, []
@@ -227,7 +282,7 @@ def cmd_import(args, config):
 
 def _direct(config):
     try:
-        return open_writer(config)
+        return closing(open_writer(config))
     except WriterBusy as error:
         raise CliError(f"{error}, but its socket {config.socket_path} does not answer") from error
 
@@ -237,7 +292,9 @@ def cmd_checkpoint(args, config):
     if args.anchor and not tsa_url:
         raise CliError("no TSA configured: set [anchor] tsa_url or pass --tsa URL (test:<dir> for the TEST TSA)")
     if _service_up(config):
-        response = _client(config, 30.0).request({"op": "checkpoint", "anchor": args.anchor, "tsa_url": tsa_url})
+        response = request_for_trail(_client(config, 30.0).request,
+                                     {"op": "checkpoint", "anchor": args.anchor, "tsa_url": tsa_url},
+                                     local_trail_id(config.meta_path))
         if not response.get("ok"):
             raise CliError(response.get("message", "checkpoint failed"))
         point, anchor = response["checkpoint"], response.get("anchor")
@@ -255,10 +312,13 @@ def cmd_checkpoint(args, config):
 def cmd_head(args, config):
     if _service_up(config):
         if args.export:
-            response = _client(config).request({"op": "checkpoint", "export": True})
+            response = request_for_trail(_client(config).request, {"op": "checkpoint", "export": True},
+                                         local_trail_id(config.meta_path))
+            if not response.get("ok"):
+                raise CliError(response.get("message", "checkpoint failed"))
             print(json.dumps(response["checkpoint"], sort_keys=True))
             return 0
-        response = _client(config).request({"op": "head"})
+        response = _checked_head(config)
         _out(args, response, f"seq {response['seq']} {response['head']}")
         return 0
     with _direct(config) as writer:
@@ -273,27 +333,71 @@ def cmd_head(args, config):
     return 0
 
 
+def _drain_online(config, base: Path) -> dict:
+    log_id = local_trail_id(config.meta_path)
+    if log_id is None:
+        return {"appended": 0, "already_stored": 0, "waiting": 0, "unreadable": 0, "refused": 0}
+    path = spool_for_target(base, log_id)
+    with spool_batch(path) as batch:
+        return batch.send(_client(config, 30.0).request, source=str(path), log_id=log_id)
+
+
+def _adopt_spool(config, selected: str, former_address: str | None) -> dict:
+    path = Path(os.path.abspath(Path(selected).expanduser()))
+    log_id = local_trail_id(config.meta_path)
+    if log_id is None:
+        raise CliError("select an initialized trail before adopting a spool")
+    bases = (shared_spool_base(), egress_spool_base())
+    if former_address is None:
+        candidates = [candidate for base in bases for candidate in
+                      (*held_spool_paths(base, socket_path=config.socket_path), spool_for_target(base, log_id))]
+        mismatch = ("Choose a spool for this trail or endpoint. "
+                    f"For a former socket, give --former-address unix:PATH. Received {path}.")
+    else:
+        if not former_address.startswith("unix:") or former_address == "unix:":
+            raise CliError("--former-address requires a unix:PATH address")
+        candidates = [spool_for_target(base, None, socket_path=former_address[5:]) for base in bases]
+        mismatch = f"The spool {path} does not match the former socket address."
+    if not any(path == Path(os.path.abspath(candidate)) for candidate in candidates):
+        raise CliError(mismatch)
+    with spool_batch(path, nofollow=True) as batch:
+        return batch.send(_client(config, 30.0).request, source=str(path), log_id=log_id)
+
+
 def cmd_drain(args, config):
-    if _service_up(config):
-        with locked_spool() as (entries, clear):
-            if not entries:
-                _out(args, {"appended": 0}, "spool is empty")
-                return 0
-            response = _client(config, 30.0).request({"op": "drain", "records": entries, "source": str(spool_path())})
-            if not response.get("ok"):
-                raise CliError(response.get("message", "drain failed"))
-            clear()
-        _out(args, response, f"appended {response['appended']}, already stored {response['already_stored']}, "
-                             f"refused {response['refused']}")
-        return 0
-    with _direct(config) as writer:
-        result = drain_local_spool(writer)
-    value = {"appended": len(result.appended) if result else 0,
-             "already_stored": len(result.already_stored) if result else 0,
-             "refused": len(result.refused) if result else 0}
-    _out(args, value, f"appended {value['appended']}, already stored {value['already_stored']}, "
-                      f"refused {value['refused']}")
-    return 0
+    base = shared_spool_base()
+    if args.adopt is not None:
+        value = _adopt_spool(config, args.adopt, args.former_address)
+    elif args.former_address is not None:
+        raise CliError("--former-address requires --adopt")
+    elif _service_up(config):
+        value = _drain_online(config, base)
+    else:
+        with _direct(config) as writer:
+            path = spool_for_target(base, writer.log_id)
+            with spool_batch(path) as batch:
+                value = {"appended": 0, "already_stored": 0, **batch.counts()}
+                if batch.lines:
+                    value = batch.acknowledge(writer.drain(batch.records, source=str(path)).reply())
+    text = (f"appended {value['appended']}, already stored {value['already_stored']}, "
+            f"waiting {value['waiting']}, unreadable {value['unreadable']}, refused {value['refused']}")
+    incomplete = args.adopt is not None and (value["refused"] or value["unreadable"])
+    if incomplete:
+        value["ok"] = False
+        text += "\nDelivery incomplete."
+    if value.get("refused_path"):
+        text += f"\nOriginal lines saved in {value['refused_path']}"
+    retained = unassigned_spools(base, socket_path=config.socket_path)
+    if retained:
+        value["unassigned_paths"] = retained
+        text += "".join(f"\nRecords with no trail identity are kept in {path}" for path in retained)
+        text += f"\n{HELD_SPOOL_NOTE}"
+    if value.get("error"):
+        text += f"\n{value['error']}"
+    _out(args, value, text)
+    if value.get("error"):
+        return 2
+    return 1 if incomplete else 0
 
 
 def _signers(args):
@@ -375,6 +479,8 @@ def cmd_report(args, config):
 
 
 def cmd_export(args, config):
+    if not config.trail_path.exists():
+        raise CliError("there is no trail to export yet")
     path = export_bundle(config, args.out, tar=args.tar)
     print(f"exported {path}")
     return 0
@@ -567,8 +673,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--subject", help="KIND:REF")
     p.add_argument("--data", help="JSON object")
     p.add_argument("--actor", help="actor id (default $AQT_ACTOR, else detected)")
-    add("hook", cmd_hook, "record a Claude Code hook event from stdin (always exits 0)").add_argument(
-        "harness", choices=["claude-code"])
+    p = add("hook", cmd_hook, "record a Claude Code, Codex or pi hook event from stdin")
+    p.add_argument("harness", choices=["claude-code", "codex", "pi"])
+    p.add_argument("--pi-projects-config", help=argparse.SUPPRESS)
     p = add("import", cmd_import, "import agent session files")
     p.add_argument("kind", choices=sorted(importers.READERS))
     p.add_argument("paths", nargs="+")
@@ -578,7 +685,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tsa", help="TSA URL (overrides config); test:<dir> for the TEST ONLY authority")
     add("head", cmd_head, "print the head; --export prints a signed head to store elsewhere").add_argument(
         "--export", action="store_true")
-    add("drain", cmd_drain, "append spooled records now (after a trail.gap marker)")
+    p = add("drain", cmd_drain, "append spooled records now (after a trail.gap marker)")
+    p.add_argument("--adopt", metavar="PATH", help="deliver this held-back spool to the confirmed local trail")
+    p.add_argument("--former-address", metavar="unix:PATH", help="match the adopted spool to its former socket")
     p = add("verify", cmd_verify, "verify chain, signatures, checkpoints, anchors and external heads")
     p.add_argument("--trail")
     p.add_argument("--key", action="append", help="service public key PEM (repeatable)")
@@ -642,6 +751,8 @@ def main(argv: list[str] | None = None) -> int:
     except (CliError, FileNotFoundError, FileExistsError, importers.ImportError_, SinkError, WriterBusy, LogBroken,
             ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
+        if args.func is cmd_hook and args.harness == "codex":
+            return 1  # Codex treats exit 2 as a decision to block a tool.
         return 2
 
 

@@ -1,12 +1,14 @@
 """The guided setup routes through the normal core guard, with isolated state."""
 
+import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from aqt_evidence import platform
-
 from aqt_ui import box_setup
+from aqt_ui.config import ui_config_path
 from aqt_ui.core import QueueWatch
 from aqt_ui.guard import Mode
 from conftest import PASSPHRASE, SIGNER, trail_records
@@ -21,6 +23,115 @@ def get(core, path):
 
 def post(core, path, body=None):
     return core.handle("POST", path, {}, body)
+
+
+def assert_connect_refused(path, excluded):
+    core = core_for()
+    preview = core.handle("GET", "/api/projects/preview", {"path": str(path)})
+    connect = post(core, "/api/projects/connect", {"path": str(path), "items": ["ui.project", "claude.hooks"]})
+    assert preview.status == connect.status == 400
+    assert preview.body == connect.body
+    assert preview.body["message"] == (f"This folder overlaps {excluded}, which AQT keeps outside the box. "
+                                       "Choose your project folder, for example the one you open in your editor.")
+    assert preview.body["message_de"] == (f"Der gewählte Ordner überschneidet sich mit {excluded}. "
+                                          "AQT hält diesen Pfad außerhalb der Box. Wähle deinen Projektordner, "
+                                          "zum Beispiel den Ordner, den du im Editor öffnest.")
+    assert not ui_config_path().exists()
+    assert not (path / ".claude" / "settings.json").exists()
+
+
+@pytest.mark.parametrize(("folder", "excluded"), [
+    (".claude/file-history/project", "~/.claude"), (".codex/projects/demo", "~/.codex"),
+    (".pi/agent/sessions/demo", "~/.pi"), (".", "~"), (".local/share/claude/demo", "~/.local/share/claude"),
+    (".ssh/demo", "~/.ssh"),
+])
+def test_connect_refuses_private_home_folders(env, folder, excluded):
+    path = Path.home() / folder
+    path.mkdir(parents=True)
+    assert_connect_refused(path, excluded)
+
+
+@pytest.mark.parametrize("agent", [".claude", ".codex", ".pi"])
+def test_connect_refuses_a_symlink_and_a_parent_of_relocated_agent_data(env, agent):
+    home = Path.home()
+    home.mkdir()
+    agent_data = env / "relocated" / "history"
+    project = agent_data / "demo"
+    project.mkdir(parents=True)
+    alias = env / "link"
+    try:
+        (home / agent).symlink_to(agent_data, target_is_directory=True)
+        alias.symlink_to(home / agent / "demo", target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"Directory symlinks are unavailable: {error}")
+    assert_connect_refused(alias, f"~/{agent}")
+    assert_connect_refused(agent_data.parent, f"~/{agent}")
+
+
+@pytest.mark.parametrize("system", ["macos", "windows"])
+def test_connect_ignores_path_case_and_uses_platform_aqt_folders(env, monkeypatch, system):
+    monkeypatch.setattr(platform, "IS_MACOS", system == "macos")
+    monkeypatch.setattr(platform, "IS_WINDOWS", system == "windows")
+    monkeypatch.setattr(platform, "IS_LINUX", False)
+    monkeypatch.setattr(platform, "user_id", lambda: "test-user")
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.delenv("XDG_STATE_HOME")
+    home = Path.home()
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    mixed_case = home / ".CLAUDE" / "demo"
+    mixed_case.mkdir(parents=True)
+    assert_connect_refused(mixed_case, "~/.claude")
+    for protected in (platform.config_dir(), platform.state_dir()):
+        relative = protected.relative_to(home)
+        path = home / relative.as_posix().swapcase() / "demo"
+        path.mkdir(parents=True)
+        assert_connect_refused(path, "~/" + relative.as_posix())
+
+
+def test_connect_refuses_an_ancestor_of_aqt_state_but_accepts_a_project(env):
+    ancestor = platform.state_dir().parent
+    ancestor.mkdir()
+    assert_connect_refused(ancestor, str(platform.state_dir()))
+    pytest.importorskip("aqt_cli", reason="connecting a project needs the aqt command package")
+    project = Path.home() / ".claude-project"
+    project.mkdir(parents=True)
+    core = core_for()
+    assert core.handle("GET", "/api/projects/preview", {"path": str(project)}).status == 200
+    connected = post(core, "/api/projects/connect", {"path": str(project), "items": ["ui.project"]})
+    assert connected.status == 200 and connected.body["ok"]
+
+
+def test_connect_checks_the_git_root_of_the_selected_folder(env):
+    pytest.importorskip("aqt_cli", reason="finding the Git root needs the aqt command package")
+    home = Path.home()
+    project = home / "demo"
+    project.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(home), "init", "-q"], check=True)
+    assert_connect_refused(project, "~")
+
+
+def test_existing_connection_still_lists_and_observed_start_names_the_overlap(env, monkeypatch):
+    def no_launch(*args, **kwargs):
+        pytest.fail("The overlapping project reached the launcher")
+
+    monkeypatch.setattr("aqt_ui.activity.launch_terminal", no_launch)
+    if platform.IS_WINDOWS:
+        monkeypatch.setattr("aqt_ui.activity_windows.start", no_launch)
+    project = (Path.home() / ".claude" / "file-history" / "demo").resolve()
+    project.mkdir(parents=True)
+    config = ui_config_path()
+    config.parent.mkdir(parents=True)
+    original = f"# existing connection\n[changes]\nprojects = [{json.dumps(str(project), ensure_ascii=False)}]\n"
+    config.write_text(original, encoding="utf-8")
+    core = core_for()
+    start = post(core, "/api/sessions", {"project": str(project), "harness": "claude"})
+    assert start.status == 400 and start.body["reason_code"] == "activity_grants"
+    assert start.body["message_args"] == {"path": "~/.claude"}
+    assert "~/.claude" in start.body["message"] and "~/.claude" in start.body["message_de"]
+    assert config.read_text(encoding="utf-8") == original
+    pytest.importorskip("aqt_cli", reason="the project list needs the aqt command package")
+    assert [row["root"] for row in get(core, "/api/projects")["projects"]] == [str(project)]
 
 
 @pytest.mark.parametrize("option", ["release", "threat"])
@@ -89,6 +200,30 @@ def test_timestamp_setting_keeps_other_settings_and_reaches_the_running_writer(t
     assert post(core, route, {"url": None}).body == get(core, route) == {"url": None}
     assert "tsa_url" not in path.read_text(encoding="utf-8")
     assert post(core, "/api/trail/anchor").body["message"] == "Open Settings to choose a time-stamp service."
+
+
+def test_timestamp_checkpoint_refuses_the_wrong_trail(trail, monkeypatch):
+    from aqt_trail import tsa
+    from aqt_trail.config import load_config
+    from aqt_trail.state import init_state
+
+    local = load_config(state=trail.state.with_name("local"))
+    init_state(local, log_id="trail_local")
+    monkeypatch.setenv("AQT_TRAIL_STATE", str(local.state))
+    core = core_for()
+    assert post(core, "/api/settings/timestamp", {"url": "https://tsa.example.invalid/rfc3161"}).status == 200
+    before = trail.trail_path.read_bytes()
+    calls = []
+
+    def timestamp(*args, **kwargs):
+        calls.append(args)
+        raise ValueError("test TSA unavailable")
+
+    monkeypatch.setattr(tsa, "request_timestamp", timestamp)
+    answer = post(core, "/api/trail/anchor").body
+    assert not calls and not answer["ok"] and answer["reason_code"] == "writer_identity", answer
+    assert "trail_local" in answer["details"] and "trail_ui_test" in answer["details"]
+    assert trail.trail_path.read_bytes() == before and not trail.checkpoints_path.exists()
 
 
 def test_autostart_is_owned_by_the_desktop_and_the_core_checks_the_toggle(env):

@@ -117,6 +117,9 @@ impl Case {
             "gate" => lang.text("Manual check needed", "Manuelle Prüfung nötig"),
             "trail_missing" | "trail_broken" | "trail_changed" | "trail_problems" =>
                 lang.text("The log does not verify", "Das Protokoll lässt sich nicht bestätigen"),
+            // "other": the writer answers but serves another trail (or cannot say which); nothing is paused
+            "writer_down" if self.state == "other" =>
+                lang.text("Recording does not reach this log", "Aufzeichnung erreicht dieses Protokoll nicht"),
             "writer_down" => lang.text("Recording is paused", "Aufzeichnung pausiert"),
             "observation_interrupted" => lang.text("Observation interrupted", "Beobachtung unterbrochen"),
             _ => lang.text("A case needs you", "Ein Fall braucht dich"),
@@ -723,6 +726,14 @@ mod tests {
         assert!(matches!(&alerts[..], [Notice::Case(case)] if case.key == "trail_broken"));
         assert!(alerts[0].critical());
         assert!(matches!(&queue.waiting()[..], [Notice::Summary { count: 3, waiting: true, critical: true }]));
+    }
+
+    #[test]
+    fn a_writer_for_another_log_is_not_called_paused() {
+        let other = item("trail:writer_down", "now", "writer_down", "other");
+        assert_eq!(other.title(Language::English), "Recording does not reach this log");
+        assert_eq!(other.title(Language::German), "Aufzeichnung erreicht dieses Protokoll nicht");
+        assert_eq!(item("trail:writer_down", "now", "writer_down", "paused").title(Language::English), "Recording is paused");
     }
 
     #[test]

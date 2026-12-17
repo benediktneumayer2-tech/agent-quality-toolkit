@@ -9,6 +9,7 @@ import threading
 import time
 
 from aqt_evidence import platform
+from aqt_evidence.sink import WriterIdentityError
 from aqt_trail.writer import WriterBusy
 
 from .views import NotInstalled, setup
@@ -68,6 +69,10 @@ class Recorder:
                 config = checks._trail()
                 applied = self._ensure(checks, ctx, steps, config, install)
                 result = {"ok": True, "applied": applied, "hosted": self.hosted}
+            except WriterIdentityError as error:
+                result = {"ok": False, "applied": False, "error": str(error), "details": {"error": str(error)},
+                          "reason_code": "recorder_identity", "identities": error.identities,
+                          "socket": str(config.socket_path)}
             except (WriterBusy, checks.StepFailed, OSError, ValueError) as error:
                 explanation = str(error) if isinstance(error, WriterBusy) else None
                 result = {"ok": False, "applied": False, "error": explanation, "details": {"error": str(error)},
@@ -88,7 +93,13 @@ class Recorder:
             raise WriterBusy(str(lock))
         managed = _has_service_manager(ctx)
         if install:
-            for step in (("trail.init", "service", "writer") if managed else ("trail.init",)):
+            init = steps["trail.init"]
+            state = checks.run_check(ctx, init)
+            if checks.needs_step(init, state):
+                init.step(ctx)
+            elif state.result == checks.FAIL:
+                raise checks.StepFailed(state.explanation)
+            for step in (("service", "writer") if managed else ()):
                 error = setup._apply(checks, ctx, steps[step])
                 if error:
                     raise checks.StepFailed(error)
@@ -114,7 +125,12 @@ class Recorder:
             self._spawn()
         deadline = time.monotonic() + ctx.writer_wait_s
         while not self._closing.is_set():
-            if checks._writer_head(config, timeout=0.3):
+            try:
+                head = checks._writer_head(config, timeout=0.3)
+            except WriterIdentityError:
+                self._stop_child()
+                raise
+            if head:
                 if self.hosted and not self._watching:
                     self._watching = True
                     threading.Thread(target=self._watch, args=(checks,), daemon=True, name="aqt-recorder").start()
@@ -142,7 +158,7 @@ class Recorder:
                     config = checks._trail()
                     if not checks._writer_head(config, timeout=0.3) and not _lock_held(config.state / "trail.lock"):
                         self._spawn()
-                except (OSError, ValueError):
+                except (OSError, ValueError, WriterIdentityError):
                     pass  # recheck on the next pass, or when the person tries again
 
     def _stop_child(self) -> None:

@@ -11,6 +11,10 @@ from aqt_cli.cli import main, setup
 from conftest import LINUX_SYSTEMD, enrol
 
 
+def test_writer_unit_restarts_after_a_clean_exit():
+    assert "Restart=always" in checks.unit_text().splitlines()
+
+
 class Tools:
     """Runs the real tools, except ``aqt-signoff init``: its passphrase prompt is replaced by the API."""
 
@@ -30,6 +34,21 @@ def _ctx(**kw):
     kw.setdefault("say", lambda text: None)
     kw.setdefault("writer_wait_s", 2.0)
     return Context(**kw)
+
+
+@pytest.mark.parametrize("contents", [b"[writer\n", None, b"[writer]\n\xff"],
+                         ids=["invalid-toml", "unreadable", "invalid-utf8"])
+def test_setup_stops_at_an_unreadable_trail_config(contents, monkeypatch, capsys):
+    path = config_dir() / "trail.toml"
+    path.parent.mkdir(parents=True)
+    if contents is None:
+        path.mkdir()  # A directory in place of the file causes a read error on every platform.
+    else:
+        path.write_bytes(contents)
+    monkeypatch.setattr("aqt_cli.cli.apply_steps", lambda *a: pytest.fail("setup must stop before applying steps"))
+
+    assert main(["setup", "--yes"]) == 1
+    assert f"cannot read {path}" in capsys.readouterr().out
 
 
 @LINUX_SYSTEMD

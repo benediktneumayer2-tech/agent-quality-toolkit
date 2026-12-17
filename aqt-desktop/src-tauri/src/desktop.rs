@@ -125,18 +125,11 @@ fn settings_file(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|dir| dir.join("desktop.json"))
 }
 
-static SETTINGS_IO: Mutex<()> = Mutex::new(());
+static AUTOSTART_IO: Mutex<()> = Mutex::new(());
 
 pub(crate) fn settings(app: &AppHandle) -> Value {
-    let _io = SETTINGS_IO.lock().unwrap();
-    read_settings(app)
-}
-
-fn read_settings(app: &AppHandle) -> Value {
     settings_file(app)
-        .and_then(|file| std::fs::read_to_string(file).ok())
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .filter(Value::is_object)
+        .and_then(|file| preferences::read(&file).ok())
         .unwrap_or_else(|| json!({}))
 }
 
@@ -145,21 +138,110 @@ pub fn close_to_tray(app: &AppHandle) -> bool {
 }
 
 pub(crate) fn save(app: &AppHandle, key: &str, value: Value) -> Result<(), String> {
-    let _io = SETTINGS_IO.lock().unwrap();
+    edit_setting(app, key, |_| Some(value)).map(|_| ())
+}
+
+/// Change one setting while holding the same lock used by all settings writers.
+pub(crate) fn edit_setting(app: &AppHandle, key: &str, change: impl FnOnce(&Value) -> Option<Value>) -> Result<bool, String> {
     let file = settings_file(app).ok_or("no folder for the app's settings")?;
-    let mut all = read_settings(app);
-    all[key] = value;
-    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-    let temporary = file.with_extension("json.tmp");
-    std::fs::write(&temporary, serde_json::to_vec_pretty(&all).unwrap())
-        .and_then(|()| std::fs::rename(temporary, &file))
-        .map_err(|e| format!("{}: {e}", file.display()))
+    preferences::edit(&file, key, change).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+mod preferences {
+    use std::{fs, io::{self, ErrorKind}, path::Path};
+
+    use serde_json::{json, Value};
+
+    pub(super) fn read(file: &Path) -> io::Result<Value> {
+        let text = match fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return match fs::symlink_metadata(file) {
+                    Err(missing) if missing.kind() == ErrorKind::NotFound => Ok(json!({})),
+                    _ => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        let settings: Value = serde_json::from_str(&text)?;
+        if !settings.is_object() {
+            return Err(io::Error::new(ErrorKind::InvalidData, "settings must be a JSON object"));
+        }
+        Ok(settings)
+    }
+
+    pub(super) fn edit(file: &Path, key: &str, change: impl FnOnce(&Value) -> Option<Value>) -> io::Result<bool> {
+        let folder = file.parent().unwrap();
+        fs::create_dir_all(folder)?;
+        // All writers lock the sibling file, whose identity survives replacing desktop.json.
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+            .open(file.with_extension("json.lock"))?;
+        lock.lock()?;
+        let mut all = read(file)?;
+        let Some(value) = change(&all[key]) else { return Ok(false); };
+        all[key] = value;
+        let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
+        serde_json::to_writer_pretty(&mut temporary, &all)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(file).map_err(|e| e.error)?;
+        Ok(true)
+    }
+
+    #[test]
+    fn parallel_machine_additions_keep_both() {
+        use std::{sync::mpsc::channel, thread, time::Duration};
+
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("desktop.json");
+        let existing = json!({"name": "existing", "destination": "me@existing"});
+        let first = json!({"name": "first", "destination": "me@first"});
+        let second = json!({"name": "second", "destination": "me@second"});
+        edit(&file, "machines", |_| Some(json!([existing]))).unwrap();
+        let lock = fs::OpenOptions::new().read(true).write(true).open(file.with_extension("json.lock")).unwrap();
+        lock.lock().unwrap();
+
+        let (started, wait_for_start) = channel();
+        let (observed, wait_for_read) = channel();
+        let path = file.clone();
+        let addition = second.clone();
+        let writer = thread::spawn(move || {
+            started.send(()).unwrap();
+            edit(&path, "machines", |current| {
+                observed.send(()).unwrap();
+                let mut machines = current.as_array().unwrap().clone();
+                machines.push(addition);
+                Some(Value::Array(machines))
+            }).unwrap()
+        });
+        wait_for_start.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The first writer is still holding the lock while the second starts its update.
+        let _ = wait_for_read.recv_timeout(Duration::from_millis(500));
+        fs::write(&file, json!({"machines": [existing, first]}).to_string()).unwrap();
+        drop(lock);
+        assert!(writer.join().unwrap());
+        assert_eq!(read(&file).unwrap()["machines"], json!([existing, first, second]));
+    }
+
+    #[test]
+    fn saving_desktop_settings_preserves_an_unreadable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("desktop.json");
+        for original in [b"{\"machines\":".as_slice(), b"[]", b"\xff"] {
+            fs::write(&file, original).unwrap();
+            assert!(edit(&file, "close_to_tray", |_| Some(json!(false))).is_err());
+            assert_eq!(fs::read(&file).unwrap(), original);
+        }
+        fs::remove_file(&file).unwrap();
+        edit(&file, "machines", |_| Some(json!(["test-machine"]))).unwrap();
+        edit(&file, "close_to_tray", |_| Some(json!(false))).unwrap();
+        assert_eq!(read(&file).unwrap(), json!({"machines": ["test-machine"], "close_to_tray": false}));
+    }
 }
 
 pub(crate) const AUTOSTART_ROUTE: &str = "/api/settings/autostart";
 
 fn apply_autostart(app: &AppHandle, on: bool) -> Result<(), String> {
-    let _io = SETTINGS_IO.lock().unwrap();
+    let _io = AUTOSTART_IO.lock().unwrap();
     let launcher = app.autolaunch();
     if launcher.is_enabled().unwrap_or(!on) == on {
         return Ok(());

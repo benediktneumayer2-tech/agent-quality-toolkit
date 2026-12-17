@@ -393,9 +393,12 @@ class SeatbeltAccess:
     hook_socket: Path
     services: tuple[str, ...] = ()
     terminal: Path | None = None
+    codex_home: Path | None = None
 
 
 _DESKTOP_TOOLS = ("/usr/bin/open", "/usr/bin/osascript", "/bin/launchctl", "/usr/bin/security")
+# Codex must save new folder trust in config.toml. Activity pins changes to that file.
+MACOS_CODEX_READ_ONLY = ("hooks.json", "rules", "skills", "plugins", "AGENTS.md")
 
 
 def _seatbelt_grants(access: SeatbeltAccess, port: int) -> list[str]:
@@ -403,6 +406,11 @@ def _seatbelt_grants(access: SeatbeltAccess, port: int) -> list[str]:
     readable = [real(path) for path in [*access.readable, *access.writable]]
     writable = [real(path) for path in access.writable]
     read_only = [real(path) for path in access.read_only]
+    read_only += [os.path.join(real(path.parent), path.name) for path in access.read_only if path.is_symlink()]
+    codex_home = real(access.codex_home) if access.codex_home is not None else None
+    if codex_home:
+        # Protect these names even when the file or directory has yet to be created.
+        read_only += [os.path.join(codex_home, name) for name in MACOS_CODEX_READ_ONLY]
     hidden = [real(path) for path in access.hidden]
     temp, hook = real(access.temp), real(access.hook_socket)
     links = [os.path.join(real(path.parent), path.name)
@@ -419,6 +427,9 @@ def _seatbelt_grants(access: SeatbeltAccess, port: int) -> list[str]:
     lines += ['(allow file-read* (subpath "/dev/fd"))']
     lines += seatbelt.rule("allow", "file-write*", "subpath", writable)
     lines += seatbelt.rule("deny", "file-write*", "subpath", read_only)
+    if codex_home:
+        lines += [f'(deny file-write* (require-all (subpath {seatbelt.quote(codex_home)})'
+                  ' (regex #"/[^/]*[.]config[.]toml$")))']
     lines += seatbelt.rule("deny", "file-read* file-write* file-map-executable", "subpath", hidden)
     lines += seatbelt.move_guard([*read_only, *hidden, *writable])
     lines += seatbelt.rule("deny", "process-exec", "literal", _DESKTOP_TOOLS)
@@ -428,6 +439,9 @@ def _seatbelt_grants(access: SeatbeltAccess, port: int) -> list[str]:
               f"(allow network-bind (local unix-socket (subpath {seatbelt.quote(temp)})))",
               f"(allow network-outbound (remote unix-socket (subpath {seatbelt.quote(temp)})))",
               f"(allow network-outbound (remote unix-socket (path-literal {seatbelt.quote(hook)})))"]
+    daemon = seatbelt.quote(f"/private/tmp/codex-daemon-{os.getuid()}")
+    lines += [f"(deny file-read* file-write* (literal {daemon}) (subpath {daemon}))",
+              f"(deny network-outbound (remote unix-socket (subpath {daemon})))"]
     return lines
 
 

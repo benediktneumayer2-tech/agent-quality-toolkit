@@ -8,7 +8,7 @@
                                      set this repository up, with change checks optional; never commits
   aqt project change-checks {on,off} [DIR] [--reason TEXT]
                                      switch change checks for a connected folder
-  aqt project remove [DIR] --reason TEXT
+  aqt project remove [DIR] [--reason TEXT]
                                      remove AQT's project integrations and keep the evidence
   aqt settings {quality-module,test-mode} {on,off}
                                      switch a recorded setting
@@ -35,6 +35,8 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
+from pathlib import Path
 
 from . import __version__, project
 from .checks import CHECKS, FAIL, Context, StepSkipped, needs_step, run_check, run_checks, verdict
@@ -114,6 +116,20 @@ def apply_steps(ctx: Context, checks, name: str, title: str) -> int:
 
 
 def setup(ctx: Context) -> int:
+    from aqt_evidence.sink import WriterIdentityError
+    from aqt_trail.config import config_dir
+    from .checks import _trail, _writer_head
+
+    try:
+        config = _trail()
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        ctx.say(f"aqt setup: cannot read {config_dir() / 'trail.toml'}: {error}")
+        return 1
+    try:
+        _writer_head(config)
+    except WriterIdentityError as error:
+        ctx.say(f"aqt setup: {error}")
+        return 1
     return apply_steps(ctx, CHECKS, "aqt setup", "aqt status")
 
 
@@ -133,32 +149,43 @@ def _project_context(args, **kw) -> project.ProjectContext:
 
 
 def cmd_project(args) -> int:
-    from aqt_ui.config import CONFIG_LOCK, load_config
+    from aqt_ui.config import check_project_folder, load_config, settings_lock
+    from aqt_ui.views import ViewProblem
 
     if args.project_command in ("change-checks", "remove"):
         from aqt_ui.views import setup
 
         def mutate():
-            ctx = _project_context(args)
             path = project.ui_config_path()
             if args.project_command == "remove":
-                return setup.project_remove(str(ctx.root), config_path=path, reason=args.reason)
+                try:
+                    root, _git = project.resolve_root(args.dir)
+                except NotADirectoryError:
+                    root = Path(args.dir or ".").expanduser().resolve()
+                return setup.project_remove(str(root), config_path=path, reason=args.reason)
+            ctx = _project_context(args)
             return setup.set_change_checks(str(ctx.root), args.state == "on", config_path=path, reason=args.reason)
 
         return _settings_command(mutate)
     try:
+        if args.project_command == "init":
+            check_project_folder(Path(args.dir or ".").expanduser().absolute())
         ctx = _project_context(args)
         path = project.ui_config_path()
         if args.project_command == "init":
-            with CONFIG_LOCK:
-                config = load_config(path) if path.exists() else None
-                listed = config is not None and any(p.resolve() == ctx.root for p in config.projects)
+            from aqt_ui.views.setup import check_no_pending_removal
+
+            check_project_folder(ctx.root)
+            with settings_lock(path):
+                check_no_pending_removal(path, ctx.root)
+                config = load_config(path, allow_missing=True)
+                listed = any(p.resolve() == ctx.root for p in config.projects)
                 ctx.change_checks = config.change_checks_on(ctx.root) if listed else args.change_checks
                 ctx.yes, ctx.local = args.yes, args.local
                 return project_init(ctx)
         if path.exists():
             ctx.change_checks = load_config(path).change_checks_on(ctx.root)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RuntimeError, ViewProblem) as error:
         print(f"aqt project: {error}", file=sys.stderr)
         return 2
     results = run_checks(ctx, project.PROJECT_CHECKS)
@@ -273,7 +300,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_project)
     p = project_sub.add_parser("remove", help="remove AQT from a connected folder and keep its evidence")
     p.add_argument("dir", nargs="?", help="the folder (default: the current directory)")
-    p.add_argument("--reason", required=True, help="why you are removing the integrations")
+    p.add_argument("--reason", help="required when starting a removal")
     p.set_defaults(func=cmd_project)
     p = sub.add_parser("settings", help="switch a recorded setting")
     p.add_argument("setting", choices=("quality-module", "test-mode"))

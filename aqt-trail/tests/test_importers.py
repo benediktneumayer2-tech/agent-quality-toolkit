@@ -77,9 +77,112 @@ def test_hook_payload(fixtures):
     assert record["subject"] == {"kind": "tool-call", "ref": "toolu_9"}
 
 
+def test_codex_hook_capture_reaches_the_signed_trail(fixtures, server, config, monkeypatch, capsys):
+    import io
+    import sys
+    from types import SimpleNamespace
+
+    from aqt_trail.cli import main
+    from aqt_trail.importers import value_hash
+
+    payloads = (fixtures / "codex-0.174.0-hooks.jsonl").read_bytes().splitlines()
+    for raw in payloads:
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw)))
+        assert main(["hook", "codex"]) == 0
+    assert capsys.readouterr().out == ""
+    records = [r for r in read_records(config.trail_path) if r["type"] == "trail.import"]
+    assert [r["action"] for r in records] == ["session.start", "tool.call", "tool.result", "tool.call", "tool.result"]
+    for raw, record in zip(payloads, records, strict=True):
+        payload = json.loads(raw)
+        assert record["sig"]
+        assert record["actor"]["agent"]["harness"] == "codex"
+        assert record["actor"]["agent"]["model"] == payload["model"]
+        assert record["data"]["source"]["format"] == "codex-hook"
+        assert record["data"]["source"]["session"] == payload["session_id"]
+        if "tool_name" in payload:
+            assert record["data"]["turn_id"] == payload["turn_id"]
+            assert record["data"]["tool"]["name"] == payload["tool_name"]
+            assert record["subject"] == {"kind": "tool-call", "ref": payload["tool_use_id"]}
+        if "tool_response" in payload:
+            assert record["data"]["tool"]["output_sha256"] == value_hash(payload["tool_response"])
+
+
+def test_codex_hook_refuses_named_paths(fixtures, env, monkeypatch):
+    from aqt_trail.hooks import REFUSED, hook_records, hook_reply
+
+    rows = (fixtures / "codex-0.174.0-hooks.jsonl").read_bytes().splitlines()
+    shell = importers.hook_payload(rows[1], "codex")
+    patch = importers.hook_payload(rows[3], "codex")
+    state = env / "writer"
+    monkeypatch.setenv("AQT_TRAIL_STATE", str(state))
+    key = state / "keys" / "service.key"
+    shell["tool_input"] = {"command": f"cat '{key}'"}
+    patch["cwd"] = str(state.parent)
+    patch["tool_input"] = {"command": f"*** Begin Patch\n*** Update File: note.txt\n"
+                                      f"*** Move to: {key.relative_to(state.parent)}\n*** End Patch"}
+    for payload in (shell, patch):
+        [record], refusal = hook_records(payload, json.dumps(payload).encode(), excerpt_chars=160)
+        assert refusal == REFUSED
+        assert record["action"] == "tool.refused" and record["data"]["reason"] == REFUSED
+        assert "input_excerpt" not in record["data"]["tool"]
+    approval = json.loads(hook_reply(patch, refusal)["stdout"])["hookSpecificOutput"]
+    assert approval["hookEventName"] == "PreToolUse" and approval["permissionDecision"] == "deny"
+    assert "named AQT's files" in approval["permissionDecisionReason"]
+
+    outside = env / "writer-example" / "keys" / "service.key"
+    patch["tool_input"] = {"command": f"*** Begin Patch\n*** Add File: {outside}\n+example {key}\n*** End Patch"}
+    [record], refusal = hook_records(patch, json.dumps(patch).encode(), excerpt_chars=0)
+    assert refusal is None and record["action"] == "tool.call"
+
+
 def test_excerpts_can_be_disabled(local_fixture):
     records, _ = importers.to_records(importers.claude_session(local_fixture("claude-session.jsonl"), excerpt_chars=0))
     assert not any("excerpt" in json.dumps(r["data"]) for r in records)
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "codex"])
+@pytest.mark.parametrize("raises", [False, True])
+def test_hook_report_failure_keeps_a_denial_and_warns_once(harness, raises, env, monkeypatch, capsys):
+    import io
+    import sys
+    from types import SimpleNamespace
+
+    from aqt_trail import cli, hooks
+
+    protected = env / "example-protected"
+    monkeypatch.setattr(hooks, "protected_paths", lambda **_: ([], [protected]))
+
+    def fail(_config, records, **kwargs):
+        if raises:
+            raise OSError("test report write failure")
+        return 0, 0, ["test report rejected"]
+
+    monkeypatch.setattr(cli, "_send", fail)
+
+    def hook(sid, name="PreToolUse"):
+        event = {"hook_event_name": name, "session_id": sid, "cwd": str(env), "tool_name": "Bash",
+                 "tool_use_id": "tool-1", "tool_input": {"command": f"echo {protected}"}}
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(event).encode())))
+        status = cli.main(["hook", harness])
+        output = capsys.readouterr()
+        return status, json.loads(output.out or "{}"), output.err
+
+    first, repeated, other = hook("first"), hook("first"), hook("other")
+    for status, response, _ in (first, repeated, other):
+        assert status == 0
+        if harness == "codex":
+            decision = response["hookSpecificOutput"]
+            assert decision["permissionDecision"] == "deny" and "recorded" not in decision["permissionDecisionReason"]
+        else:
+            assert "hookSpecificOutput" not in response
+    assert "trail" in first[1]["systemMessage"] == other[1]["systemMessage"]
+    assert "systemMessage" not in repeated[1]
+    if harness == "claude-code":
+        # Claude displays SessionEnd hook stderr on exit 2 without stopping shutdown.
+        warning = first[1]["systemMessage"]
+        ended = hook("end-only", "SessionEnd")
+        assert ended == (2, {}, warning + "\n")
+        assert hook("end-only", "SessionEnd") == (0, {}, "")
 
 
 def test_reimport_is_idempotent(config, local_fixture):
@@ -150,6 +253,8 @@ SECRETS = [
     ("x-api-key: abcdef123456", "abcdef123456"),
     ("psql postgres://bob:pa55word@db.example/app", "pa55word"),
     ("curl -u bob:pa55word https://x", "pa55word"),
+    ("curl --user=name:DUMMY_CURL_PASSWORD https://example.invalid", "DUMMY_CURL_PASSWORD"),
+    ("tool --password -DUMMY_PASSWORD --verbose", "-DUMMY_PASSWORD"),
     ("-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAABG5vbmU -----END OPENSSH PRIVATE KEY-----",
      "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU"),
     ("-----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEAexamplecutoff", "MIIEowIBAAKCAQEAexamplecutoff"),
@@ -166,6 +271,26 @@ def test_mask_common_secret_forms(text, secret):
     masked = importers.mask(text)
     assert secret not in masked and "[masked" in masked
     assert secret not in (importers.excerpt(text, 160) or "")
+
+
+@pytest.mark.parametrize(("command", "secret"), [
+    pytest.param(r'curl -u "name:fixture \"DUMMY\" phrase" https://example.invalid',
+                 r'fixture \"DUMMY\" phrase', id="curl-short-option"),
+    pytest.param(r'tool --password "fixture \"DUMMY\" phrase" --verbose',
+                 r'fixture \"DUMMY\" phrase', id="password-flag"),
+    pytest.param("""tool --header 'Authorization: "Basic DUMMY"'""", "DUMMY", id="authorization"),
+    pytest.param("""tool --config '{"password": "DUMMY"}'""", "DUMMY", id="json-key"),
+])
+def test_mask_quoted_credentials_in_shell_and_json(command, secret):
+    expected = command.replace(secret, "[masked]")
+    assert importers.mask(command) == expected
+    assert json.loads(importers.mask(json.dumps({"command": command}))) == {"command": expected}
+
+
+def test_mask_argv_masks_a_secret_starting_with_a_dash():
+    assert importers.mask_argv(["tool", "--password", "-DUMMY_PASSWORD", "--verbose"]) == [
+        "tool", "--password", "[masked]", "--verbose",
+    ]
 
 
 @pytest.mark.parametrize("text", ["git commit -m 'fix the password check'", "max_tokens=4096 tokens_before=12",

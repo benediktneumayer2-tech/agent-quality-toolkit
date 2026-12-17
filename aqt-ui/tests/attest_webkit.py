@@ -25,7 +25,7 @@ FAKE = r"""
     finish: "rec_finish", release: { state: "unreleased" }, open_tasks: [] });
   const gate = { id: "gate:0:s01", key: "gate", lane: "now", state: "manual", severity: "high", view: "changes", since: now(),
     title: "Gate MANUAL_VERIFY_REQUIRED for s01", detail: "", args: { plan: "s01", decision: "MANUAL_VERIFY_REQUIRED" } };
-  const session = { mode: { decisions: true }, version: "0.4.0", installed: { aqt_signoff: true, aqt_change: true }, install: {}, projects: ["/home/you/shop"] };
+  const session = { mode: { decisions: true }, version: "0.5.0", installed: { aqt_signoff: true, aqt_change: true }, install: {}, projects: ["/home/you/shop"] };
   const ok = (body) => ({ status: 200, content_type: "application/json", body });
   function answer(method, url, body) {
     const path = url.split("?")[0];

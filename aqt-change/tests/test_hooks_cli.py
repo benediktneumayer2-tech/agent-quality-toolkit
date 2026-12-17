@@ -109,7 +109,7 @@ def test_cli_end_to_end(project, capsys, monkeypatch, tmp_path):
                            "--gate", str(gate_file))
     assert code == 0 and json.loads(gate_file.read_text())["decision"] == "GO"
     html = report_file.read_text()
-    assert "<table>" in html and "not a validated system" in html
+    assert "<table>" in html and "validating your own system for its intended use" in html
     code, out, _ = run_cli(capsys, "report", P)
     assert "## Verification" in out and "| V01 |" in out
     assert run_cli(capsys, "gate", P)[0] == 0

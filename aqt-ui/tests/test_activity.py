@@ -1,6 +1,7 @@
 """Normalization and the Activity API without a terminal or a provider account."""
 
 import asyncio
+import errno
 import json
 import socket
 import sys
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from aqt_ui import activity
 from aqt_ui.activity import SessionLog, folder
 from aqt_ui.activity_events import DIFF_BYTES, FileRoot, Programs, file_changes, interim_baseline, manifest
 from aqt_ui.config import UiConfig
@@ -198,6 +200,7 @@ def test_harness_cache_temp_and_secret_contents_never_enter_the_journal(tmp_path
         config: '{"emailAddress":"example@example.invalid","accountUuid":"ACCOUNT_MARKER"}',
         claude / ".credentials.json": '{"accessToken":"CLAUDE_TOKEN_MARKER"}',
         codex / "auth.json": '{"tokens":"CODEX_TOKEN_MARKER"}',
+        codex / "config.toml": 'notify = ["CODEX_CONFIG_MARKER"]\n',
         cache / "download.txt": "CACHE_MARKER",
         temp / "temp.txt": "TEMP_MARKER",
         project / ".env.local": "ENV_MARKER",
@@ -236,6 +239,7 @@ def test_harness_cache_temp_and_secret_contents_never_enter_the_journal(tmp_path
     assert pinned["project"]["diff"] == "project hook"
     assert "diff" not in pinned["harness"] and pinned["harness"]["content_stored"] is False
     assert "content_stored" not in pinned["project"]
+    assert next(row for row in rows if row["path"] == "config.toml")["runs_later"]
     for path, content in samples.items():
         row = next(row for row in rows if Path(row["path"]).name == path.name)
         assert row["size"] == len(content.encode())
@@ -268,6 +272,41 @@ def test_activity_paging_and_filter(env):
     assert core.handle("GET", base + "/events", {"source": "unknown"}).status == 400
     assert core.handle("GET", "/api/sessions", {}).body["sessions"][0]["id"] == sid
     assert core.handle("GET", base, {}).body["id"] == sid
+
+
+def test_activity_events_during_windows_header_replace(env, monkeypatch):
+    """On Windows, os.replace briefly holds the new session.json with delete access, so a read then raises
+    PermissionError. The Sessions view waits for it, and a lasting denial still fails after a bounded wait."""
+    directory = folder() / "test-session"
+    directory.mkdir(parents=True)
+    log = SessionLog(directory)
+    with log.claim():
+        log.emit("program", argv=["fixture"], exit=None)
+        log.save({"observed": "partial"})
+    core = Core(UiConfig(), Mode(False))
+    monkeypatch.setattr(activity, "folder", lambda: directory.parent)
+    monkeypatch.setattr(activity.platform, "IS_WINDOWS", True)
+    read_bytes = Path.read_bytes
+    denials = {"left": 3, "seen": 0}
+
+    def read_header(path):
+        if path == log.header and denials["left"]:
+            denials["left"] -= 1
+            denials["seen"] += 1
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_header)
+    route = "/api/sessions/test-session/events"
+    page = core.handle("GET", route, {"limit": "1000"})
+    assert page.status == 200 and denials["seen"] == 3, page.body
+    assert [row["argv"] for row in page.body["events"]] == [["fixture"]]
+    denials.update(left=10**6, seen=0)
+    assert core.handle("GET", route, {}).status == 500
+    assert denials["seen"] == 51
+    monkeypatch.setattr(activity.platform, "IS_WINDOWS", False)
+    denials.update(seen=0)
+    assert core.handle("GET", route, {}).status == 500 and denials["seen"] == 1
 
 
 @pytest.mark.parametrize("mode,peer", [(Mode(False, explicit=True), ["desktop", "systemd"]),
@@ -320,6 +359,208 @@ def test_activity_relay_refuses_decisions_and_sessions_and_labels_hooks(trail, e
     assert hooks[0]["action"] == "tool.call"
     assert hooks[0]["data"]["source"]["session"] == sid
     assert hooks[0]["data"]["reported_from"] == {"kind": "inside_session", "session": sid}
+
+
+def test_codex_relay_links_the_capture_and_records_refusals(trail, env, monkeypatch):
+    from aqt_ui.activity_hooks import serve_hooks
+    from aqt_ui.activity_reports import ToolReports
+    from conftest import trail_records
+
+    fixture = Path(__file__).parents[2] / "aqt-trail/tests/fixtures/codex-0.174.0-hooks.jsonl"
+    payloads = [json.loads(line) for line in fixture.read_bytes().splitlines()]
+    cwd = str(env.resolve())
+    for payload in payloads:
+        payload["cwd"] = cwd  # The observed root is a native absolute path, including the drive on Windows.
+    directory = env / "codex-relay"
+    directory.mkdir()
+    log = SessionLog(directory)
+    reports = ToolReports(log)
+    time = "2026-01-01T01:01:01.000+00:00"
+    monkeypatch.setattr("aqt_ui.activity_events.stamp", lambda: time)
+    argv = ["trail", "hook", "codex"]
+    key = trail.state / "keys" / "service.key"
+
+    async def exercise():
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            async with await serve_hooks(listener, directory, on_hook=reports.hook):
+                async def send(payload):
+                    reader, writer = await asyncio.open_connection(*listener.getsockname())
+                    writer.write(json.dumps({"argv": argv, "input": json.dumps(payload)}).encode() + b"\n")
+                    result = json.loads(await reader.readline())
+                    writer.close()
+                    await writer.wait_closed()
+                    return result
+
+                for payload in payloads:
+                    assert await send(payload) == {"exit": 0, "stdout": "", "stderr": ""}
+                blocked = {**payloads[1], "tool_use_id": "refused", "tool_input": {"command": f"cat '{key}'"}}
+                answer = await send(blocked)
+                assert answer["exit"] == 0
+                assert json.loads(answer["stdout"])["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    with log.claim():
+        asyncio.run(exercise())
+        bash = payloads[1]["tool_input"]["command"]
+        shell = log.emit("program", t=time, pid=10, ppid=7, argv=["bash", "-c", bash], exe="/bin/bash")
+        printf = log.emit("program", t=time, pid=10, ppid=7, argv=bash.split(), exe="/usr/bin/printf")
+        file = log.emit("file", t=time, root=cwd, path="note.txt")
+        reports.link()
+    rows, _ = log.read()
+    assert rows[shell]["tool_call"] == rows[printf]["tool_call"] == payloads[1]["tool_use_id"]
+    assert rows[file]["tool_call"] == payloads[3]["tool_use_id"]
+    assert [r["result"] for r in rows.values() if r["source"] == "tool"] == ["ok", "ok", "refused"]
+    hooks = [r for r in trail_records(trail) if r["type"] == "trail.import"]
+    assert len(hooks) == 6 and hooks[-1]["action"] == "tool.refused" and hooks[-1]["sig"]
+    assert hooks[-1]["data"]["reported_from"] == {"kind": "inside_session", "session": directory.name}
+    assert hooks[-1]["data"]["source"]["session"] == payloads[1]["session_id"]
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "codex", "pi"])
+def test_relay_reports_trail_failure_without_losing_the_policy_or_journal(harness, env, monkeypatch):
+    from aqt_trail import hooks
+
+    from aqt_ui.activity_hooks import serve_hooks
+    from aqt_ui.activity_reports import ToolReports
+
+    def unavailable():
+        raise OSError("test trail write failure")
+
+    protected = env / "protected"
+    monkeypatch.setattr("aqt_ui.activity_hooks.open_sink", unavailable)
+    monkeypatch.setattr(hooks, "protected_paths", lambda **_: ([(protected, True)], [protected]))
+    log = SessionLog(env)
+    reports = ToolReports(log)
+    event = {"session_id": "relay-review", "cwd": str(env), "tool_name": "bash" if harness == "pi" else "Bash",
+             "tool_input": {"command": f"echo {protected}"}}
+
+    async def exercise():
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            async with await serve_hooks(listener, env, on_hook=reports.hook):
+                async def send(name, call):
+                    reader, writer = await asyncio.open_connection(*listener.getsockname())
+                    request = {"argv": ["trail", "hook", harness],
+                               "input": json.dumps({**event, "hook_event_name": name, "tool_use_id": call})}
+                    writer.write(json.dumps(request).encode() + b"\n")
+                    response = json.loads(await reader.readline())
+                    writer.close()
+                    await writer.wait_closed()
+                    return response
+
+                first = await send("PreToolUse", "first")
+                second = await send("PreToolUse", "second")
+                assert first["exit"] == second["exit"] == 0
+                if harness == "pi":
+                    assert "trail" in first["warning"]
+                    policy = await send("ToolPolicy", "first")
+                    assert policy["exit"] == 0 and policy["stdout"] == "refuse" and not policy.get("warning")
+                else:
+                    initial, repeated = (json.loads(item["stdout"] or "{}") for item in (first, second))
+                    assert "trail" in initial["systemMessage"]
+                    assert "systemMessage" not in repeated
+                    if harness == "codex":
+                        for item in (initial, repeated):
+                            assert item["hookSpecificOutput"]["permissionDecision"] == "deny"
+                    else:
+                        assert "hookSpecificOutput" not in initial
+
+    with log.claim():
+        asyncio.run(exercise())
+    rows, _ = log.read()
+    assert [(row["call_id"], row["result"]) for row in rows.values()] == [
+        (call, "refused" if harness == "codex" else None) for call in ("first", "second")
+    ]
+
+
+@pytest.mark.parametrize(("argv", "expected"), [
+    (["tool", "--password", "fixture phrase with spaces", "keep this"],
+     ["tool", "--password", "[hidden]", "keep this"]),
+    (["tool", "--api-key=fixture-value", "--token", "--verbose"],
+     ["tool", "--api-key=[hidden]", "--token", "--verbose"]),
+    (["curl", "-u", "example:fixture-value", "https://example.invalid"],
+     ["curl", "-u", "example:[hidden]", "https://example.invalid"]),
+    (["env", "DB_PASSWORD=FIRST SECOND", "LABEL=keep this", "tool"],
+     ["env", "DB_PASSWORD=[hidden]", "LABEL=keep this", "tool"]),
+    (["curl", "--user=name:DUMMY_VALUE", "https://example.invalid"],
+     ["curl", "--user=name:[hidden]", "https://example.invalid"]),
+    (["sh", "-c", 'tool --password "fixture phrase with spaces" --verbose'],
+     ["sh", "-c", 'tool --password "[hidden]" --verbose']),
+])
+def test_journal_masks_secret_arguments_before_writing(tmp_path, argv, expected):
+    log = SessionLog(tmp_path)
+    with log.claim():
+        seq = log.emit("program", argv=argv)
+        log.update(seq, argv=argv)
+    original, update = [json.loads(line) for line in log.events.read_bytes().splitlines()]
+    assert original["argv"] == update["fields"]["argv"] == expected
+
+
+@pytest.mark.parametrize(("credential", "secret"), [
+    pytest.param("name:DUMMY_CURL_PASSWORD", "DUMMY_CURL_PASSWORD", id="unquoted"),
+    pytest.param("'name:DUMMY_QUOTED'", "DUMMY_QUOTED", id="single-quoted"),
+    pytest.param('"name:DUMMY_TWO"', "DUMMY_TWO", id="double-quoted"),
+])
+def test_bash_credentials_are_masked_in_the_journal_and_exported_pi_hook(
+    trail, tmp_path, monkeypatch, credential, secret,
+):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from aqt_trail.cli import main
+    from aqt_trail.export import export_bundle, verify_bundle
+    from aqt_trail.state import read_records
+    from aqt_ui.activity_reports import ToolReports
+
+    command = f"curl --user={credential} https://example.invalid"
+    payload = {"harness": "pi", "hook_event_name": "PreToolUse", "session_id": "pi-test",
+               "tool_use_id": "bash-test", "tool_name": "bash", "cwd": str(tmp_path),
+               "tool_input": {"command": command}}
+    log = SessionLog(tmp_path)
+    with log.claim():
+        log.emit("program", argv=["bash", "-c", command])
+        ToolReports(log).hook(payload)
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=BytesIO(json.dumps(payload).encode())))
+    assert main(["hook", "pi"]) == 0
+    bundle = export_bundle(trail, tmp_path / "bundle")
+    report = verify_bundle(bundle, pin_key=trail.state / "keys" / "service.key.pub")
+    assert report.ok, report.problems
+    call, = (row for row in read_records(bundle / "trail.jsonl") if row["action"] == "tool.call")
+    assert call["sig"] and call["data"]["source"]["format"] == "pi-hook"
+
+    rows, _ = log.read()
+    program, step = rows.values()
+    excerpt = call["data"]["tool"]["input_excerpt"]
+    contents = {"journal": log.events.read_bytes(), "program line": program["argv"][-1].encode(),
+                "step summary": step["summary"].encode(), "pi input_excerpt": excerpt.encode()}
+    contents.update({path.relative_to(bundle).as_posix(): path.read_bytes()
+                     for path in bundle.rglob("*") if path.is_file()})
+    secret_bytes = secret.encode()
+    assert [name for name, data in contents.items() if secret_bytes in data] == []
+    assert json.loads(excerpt)["command"] == command.replace(secret, "[masked]")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Codex's observed launcher is Linux-only")
+def test_codex_box_flags_keep_the_persons_web_search_setting(tmp_path):
+    import tomllib
+
+    pytest.importorskip("aqt_egress")
+    from aqt_ui.activity_box import _codex_start_args
+    from aqt_ui.activity_events import _aqt_hook
+
+    default = _codex_start_args(tmp_path, with_hooks=True)
+    assert default[:4] == ["--no-daemon", "-s", "danger-full-access", "--dangerously-bypass-hook-trust"]
+    assert not _aqt_hook("/usr/bin/codex", ["codex", *default])
+    assert default[4:6] == ["-c", 'web_search="cached"']
+    hooks = {}
+    for override in default[7::2]:
+        hooks.update(tomllib.loads(override)["hooks"])
+    assert list(hooks) == ["SessionStart", "PreToolUse", "PostToolUse"]
+    assert all(group[0]["hooks"] == [{"type": "command", "command": "/run/aqt-activity/bin/aqt trail hook codex --activity"}]
+               for group in hooks.values())
+    (tmp_path / "config.toml").write_text('web_search = "disabled"\n', encoding="utf-8")
+    assert 'web_search="cached"' not in _codex_start_args(tmp_path, with_hooks=True)
 
 
 def test_project_grants_are_per_project_and_refuse_private_locations(env, monkeypatch):
@@ -380,6 +621,118 @@ def test_tool_account_links_bash_and_edit_and_marks_missing_program(tmp_path, mo
     assert rows[1]["result"] == rows[2]["result"] == "ok"
     assert rows[3]["result"] == "error" and rows[3]["unmatched"]
     assert "DO_NOT_COPY_THIS" not in log.events.read_text()
+
+
+def test_a_file_change_is_not_tied_to_a_failed_edit_or_to_one_of_several(tmp_path):
+    """Astra 5: an Edit that failed at 10:00:01 does not take a change seen at 10:05 on its path, and with two edits
+    of one file AQT cannot tell which made the change. Such a change stays apart with the steps that could have caused
+    it; none of them is flagged as missing its change. A failed edit expects no change. One plain edit still heads it."""
+    from aqt_ui.activity_reports import ToolReports
+
+    log = SessionLog(tmp_path)
+    reports = ToolReports(log)
+
+    def step(call, path, start, end, *, failed=False):
+        base = {"tool_use_id": call, "tool_name": "Edit", "cwd": "/project"}
+        reports.hook({**base, "hook_event_name": "PreToolUse", "tool_input": {"file_path": path}},
+                     received_at=f"2026-01-01T{start}.000+00:00")
+        reports.hook({**base, "hook_event_name": "PostToolUseFailure" if failed else "PostToolUse", "tool_input": {}},
+                     received_at=f"2026-01-01T{end}.000+00:00")
+
+    with log.claim():
+        step("failed", "notes.txt", "10:00:00", "10:00:01", failed=True)
+        later = log.emit("file", root="/project", path="notes.txt", t="2026-01-01T10:05:00.000+00:00")
+        step("nothing", "other.txt", "10:05:30", "10:05:31", failed=True)
+        step("first", "app.py", "10:06:00", "10:06:01")
+        step("second", "app.py", "10:07:00", "10:07:01")
+        both = log.emit("file", root="/project", path="app.py", t="2026-01-01T10:07:05.000+00:00")
+        step("alone", "README.md", "10:08:00", "10:08:01")
+        alone = log.emit("file", root="/project", path="README.md", t="2026-01-01T10:08:05.000+00:00")
+        reports.link()
+    rows, _ = log.read()
+    assert rows[later].get("tool_call") is None and rows[later]["maybe_tool_calls"] == ["failed"]
+    assert rows[both].get("tool_call") is None and rows[both]["maybe_tool_calls"] == ["first", "second"]
+    assert rows[alone]["tool_call"] == "alone" and not rows[alone].get("maybe_tool_calls")
+    calls = {row["call_id"]: row for row in rows.values() if row["source"] == "tool"}
+    assert not [call for call, row in calls.items() if row.get("unmatched")]
+
+
+def test_a_masked_command_finds_its_shell_and_lookalikes_stay_open(tmp_path):
+    """Nachprüfung 5.1: the journal keeps a command line with its secret masked, the agent reports it unmasked. Both
+    are compared masked, so the step still heads its shell (also inside Claude Code's eval wrapper). Two steps whose
+    commands look the same once masked and that both ran when a shell started leave that shell, its programs and
+    connections open; at other times each step heads its own. No step is flagged, and nothing raw reaches the
+    journal."""
+    from aqt_ui.activity_reports import ToolReports
+
+    log = SessionLog(tmp_path)
+    reports = ToolReports(log)
+
+    def at(clock):
+        return f"2026-01-01T{clock}.000+00:00"
+
+    def step(call, command, start, end):
+        base = {"tool_use_id": call, "tool_name": "Bash", "cwd": "/project"}
+        reports.hook({**base, "hook_event_name": "PreToolUse", "tool_input": {"command": command}}, received_at=at(start))
+        reports.hook({**base, "hook_event_name": "PostToolUse", "tool_input": {}}, received_at=at(end))
+
+    def shell(command, clock, pid):
+        return log.emit("program", pid=pid, ppid=7, argv=["bash", "-c", command], exe="/bin/bash", t=at(clock))
+
+    curl = "curl -u ci:{} https://example.invalid/status"
+    with log.claim():
+        step("alone", "mysql --password DUMMY_VALUE_ONE --execute status", "10:00:00", "10:00:05")
+        alone = shell("source /tmp/snapshot.sh && eval 'mysql --password DUMMY_VALUE_ONE --execute status' "
+                      "< /dev/null", "10:00:01", 10)
+        step("first", curl.format("DUMMY_VALUE_TWO"), "10:01:00", "10:01:09")
+        step("second", curl.format("DUMMY_VALUE_THREE"), "10:01:01", "10:01:09")
+        one = shell(curl.format("DUMMY_VALUE_TWO"), "10:01:02", 20)
+        two = shell(curl.format("DUMMY_VALUE_THREE"), "10:01:03", 21)
+        child = log.emit("program", pid=30, ppid=20, argv=["curl", "-u", "ci:DUMMY_VALUE_TWO"], exe="/usr/bin/curl",
+                         t=at("10:01:04"))
+        connection = log.emit("connection", pid=30, host="example.invalid", t=at("10:01:05"))
+        step("later", curl.format("DUMMY_VALUE_FOUR"), "10:02:00", "10:02:05")
+        later = shell(curl.format("DUMMY_VALUE_FOUR"), "10:02:01", 40)
+        reports.link()
+    rows, _ = log.read()
+    assert rows[alone]["tool_call"] == "alone" and not rows[alone].get("maybe_tool_calls")
+    for seq in (one, two, child, connection):
+        assert rows[seq].get("tool_call") is None and rows[seq]["maybe_tool_calls"] == ["first", "second"], rows[seq]
+    assert rows[later]["tool_call"] == "later" and not rows[later].get("maybe_tool_calls")
+    assert not [row["call_id"] for row in rows.values() if row["source"] == "tool" and row.get("unmatched")]
+    assert "DUMMY_VALUE" not in log.events.read_text()
+
+
+def test_a_later_change_under_one_edit_is_presumed(tmp_path):
+    """Nachprüfung 5.2: a file change AQT noticed with the snapshots right after a single successful edit stays under
+    it. One it noticed only minutes later stays there too (a snapshot can come late), but marked as presumed."""
+    from aqt_ui.activity_reports import ToolReports
+
+    log = SessionLog(tmp_path)
+    reports = ToolReports(log)
+
+    def step(call, path, start, end):
+        base = {"tool_use_id": call, "tool_name": "Edit", "cwd": "/project"}
+        reports.hook({**base, "hook_event_name": "PreToolUse", "tool_input": {"file_path": path}},
+                     received_at=f"2026-01-01T{start}.000+00:00")
+        reports.hook({**base, "hook_event_name": "PostToolUse", "tool_input": {}},
+                     received_at=f"2026-01-01T{end}.000+00:00")
+
+    with log.claim():
+        step("soon", "app.py", "10:00:00", "10:00:01")
+        soon = log.emit("file", root="/project", path="app.py", t="2026-01-01T10:00:06.000+00:00")
+        step("late", "notes.txt", "10:00:00", "10:00:01")
+        late = log.emit("file", root="/project", path="notes.txt", t="2026-01-01T10:05:00.000+00:00")
+        reports.link()
+        rows, _ = log.read()
+        assert rows[soon]["tool_call"] == "soon" and not rows[soon].get("tool_call_presumed")
+        assert rows[late]["tool_call"] == "late" and rows[late]["tool_call_presumed"] is True
+        # the same row noticed again later (the file changed once more) becomes presumed too
+        log.update(soon, t="2026-01-01T10:04:00.000+00:00")
+        reports.link()
+    rows, _ = log.read()
+    assert rows[soon]["tool_call"] == "soon" and rows[soon]["tool_call_presumed"] is True
+    assert not [row["call_id"] for row in rows.values() if row["source"] == "tool" and row.get("unmatched")]
 
 
 def test_read_tool_row_records_path_and_completion(tmp_path):

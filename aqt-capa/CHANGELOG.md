@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 — 2026-12-17
+
+- Concurrent commands allocate distinct case IDs. The index reports conflicting evidence for a case.
+- A rebuild keeps the existing index if a configured evidence source is missing or indexed evidence would disappear, including when you pass explicit sources. The missing case, action or record is reported and the command exits with status 2. A fresh `--db` lets you build a deliberately narrower index. Auto-discovery can still create a first index.
+- When a case's opening record is held back, an automatic rebuild keeps the index and shows the spool path if it finds it. For a former socket it shows only the case number. Use `aqt-trail status --json` to find the held path.
+
 ## 0.4.0 — 2026-12-04
 
 - `[approval].allow_self_approval` defaults to `true`. One person can approve their own corrective action.

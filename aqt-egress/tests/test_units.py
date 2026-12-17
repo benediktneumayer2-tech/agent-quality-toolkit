@@ -301,15 +301,140 @@ def test_x2_04_the_private_spool_is_not_followed_through_a_symlink(tmp_path):
     assert not target.exists()
 
 
-def test_x2_04_records_wait_in_the_private_spool_while_the_writer_is_down(env, tmp_path):
+def test_x2_04_records_wait_in_the_private_spool_while_the_writer_is_down(env, tmp_path, monkeypatch):
     from aqt_evidence import SocketSink, actor, new_record
     from aqt_egress.records import EgressSink, RecordWriter, spool_path
-    writer = RecordWriter(EgressSink(SocketSink(str(tmp_path / "no-writer.sock"))))
+    address = tmp_path / "no-writer.sock"
+    monkeypatch.setenv("AQT_SINK", f"unix:{address}")
+    writer = RecordWriter(EgressSink(SocketSink(address)))
     writer.append_now(new_record("egress.session", actor("service", "service:aqt-egress"), "started",
                                  data={"session": "egs_x"}))
     writer.close()
     assert writer.routes["spooled"] == 1 and spool_path().exists()
     assert os.name == "nt" or oct(spool_path().stat().st_mode)[-3:] == "600"            # Windows: no POSIX modes
+
+
+def test_private_spool_preserves_a_writer_refusal(env, monkeypatch, tmp_path):
+    import base64
+    import json
+
+    from aqt_evidence import SocketSink, state_dir
+    from aqt_egress.records import EgressSink, drain_spool, spool_path
+
+    address = tmp_path / "unused.sock"
+    monkeypatch.setenv("AQT_SINK", f"unix:{address}")
+    meta = state_dir() / "trail" / "trail.json"
+    meta.parent.mkdir(parents=True)
+    meta.write_text('{"log_id":"trail_local"}', encoding="utf-8")
+    path = spool_path()
+    path.parent.mkdir(parents=True)
+    original = b'{"id":"rec_old","chain":{}}\r\n'
+    path.write_bytes(original)
+    sink = EgressSink(SocketSink(address))
+    def request(payload):
+        if payload["op"] == "head":
+            return {"ok": True, "log_id": "trail_local"}
+        return {"ok": True, "appended": 0, "already_stored": 0, "refused": 1,
+                "refusal_details": [{"index": 0, "code": "invalid_record", "message": "writer-owned field"}]}
+
+    monkeypatch.setattr(sink.socket, "request", request)
+
+    result = drain_spool(sink)
+    assert result["drained"] == 0 and result["refused"] == 1 and result["waiting"] == 0
+    saved = json.loads(path.with_suffix(".refused.jsonl").read_bytes())
+    assert saved["line"] == 1 and base64.b64decode(saved["raw_base64"]) == original
+    assert saved["reason"] == "writer-owned field" and not path.read_bytes()
+
+
+@pytest.mark.parametrize("code", ["internal", "unavailable"])
+def test_writer_error_reply_uses_the_private_spool(env, tmp_path, monkeypatch, code):
+    from aqt_evidence import SocketSink, actor, new_record, read_jsonl, spool_file
+    from aqt_egress.records import EgressSink, spool_path
+
+    address = tmp_path / "writer.sock"
+    monkeypatch.setenv("AQT_SINK", f"unix:{address}")
+    sink = EgressSink(SocketSink(address))
+    monkeypatch.setattr(sink.socket, "request", lambda payload: {"ok": False, "code": code, "message": "test write error"})
+    record = new_record("trail.event", actor("service", "service:aqt-egress"), "test")
+    assert sink.append(record) == "spooled"
+    assert list(read_jsonl(spool_path())) == [record] and not spool_file().exists()
+
+
+def test_private_drain_keeps_batch_for_another_trail(env, tmp_path, monkeypatch):
+    from aqt_evidence import SocketSink, actor, new_record, state_dir
+    from aqt_egress.records import EgressSink, drain_spool, spool_append, spool_path
+
+    meta = state_dir() / "trail" / "trail.json"
+    meta.parent.mkdir(parents=True)
+    meta.write_text('{"log_id":"trail_local"}', encoding="utf-8")
+    spool_append(new_record("trail.event", actor("service", "service:aqt-egress"), "test"))
+    original = spool_path().read_bytes()
+    sink = EgressSink(SocketSink(tmp_path / "writer.sock"))
+
+    def request(payload):
+        assert payload["op"] == "head"
+        return {"ok": True, "log_id": "trail_other"}
+
+    monkeypatch.setattr(sink.socket, "request", request)
+    outcome = drain_spool(sink)
+    assert outcome["waiting"] == 1 and outcome["drained"] == 0
+    assert "trail_local" in outcome["error"] and "trail_other" in outcome["error"]
+    assert spool_path().read_bytes() == original
+
+
+@pytest.mark.parametrize("write_error", [False, True])
+def test_egress_keeps_records_for_their_selected_trail(env, tmp_path, monkeypatch, write_error):
+    from aqt_evidence import SocketSink, actor, canonical_json, new_record
+    from aqt_egress.records import EgressSink, drain_spool
+    from aqt_egress.settings import egress_state
+    from aqt_trail.config import load_config
+    from aqt_trail.state import init_state
+
+    config = load_config()
+    init_state(config, log_id="trail_a")
+    local = load_config(state=config.state.with_name("local"))
+    init_state(local, log_id="trail_b")
+    record = new_record("trail.event", actor("service", "service:aqt-egress"), "test")
+    logs = {"trail_a": [], "trail_b": []}
+    writer_id = "trail_a"
+
+    def request(payload):
+        op = payload["op"]
+        if op == "head":
+            return {"ok": True, "log_id": writer_id}
+        if op == "append":
+            if write_error:
+                return {"ok": False, "code": "internal", "message": "test write failure"}
+            logs[writer_id].append(payload["record"])
+            return {"ok": True, "record": payload["record"]}
+        assert op == "drain"
+        logs[writer_id].extend(payload["records"])
+        return {"ok": True, "appended": len(payload["records"]), "already_stored": 0, "refused": 0}
+
+    def sink():
+        value = EgressSink(SocketSink(tmp_path / "writer.sock"))
+        monkeypatch.setattr(value.socket, "request", request)
+        return value
+
+    with monkeypatch.context() as patch:
+        patch.setenv("AQT_TRAIL_STATE", str(local.state))
+        route = sink().append(record)
+    legacy = egress_state() / "spool.jsonl"
+    legacy.parent.mkdir(exist_ok=True, parents=True)
+    with legacy.open("ab") as handle:
+        handle.write(canonical_json(new_record("trail.event", record["actor"], "unknown-target")) + b"\n")
+    original = legacy.read_bytes()
+    drain_spool(sink())
+    assert logs["trail_a"] == []
+    assert route == "spooled"
+    assert legacy.read_bytes() == original
+
+    writer_id = "trail_b"
+    monkeypatch.setenv("AQT_TRAIL_STATE", str(local.state))
+    assert drain_spool(sink())["drained"] == 1
+    assert drain_spool(sink())["drained"] == 0
+    assert logs["trail_b"] == [record]
+    assert legacy.read_bytes() == original
 
 
 def test_x2_05_lost_records_are_counted(tmp_path):

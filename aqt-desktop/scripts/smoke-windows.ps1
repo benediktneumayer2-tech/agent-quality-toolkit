@@ -67,8 +67,9 @@ $hookPath = $hook.Replace('\', '/')
 foreach ($command in 'aqt trail hook claude-code', 'aqt change hook claude-code') {
     Invoke-Checked "Git Bash: $command" { & $bash -c "$command < '$hookPath'" }
 }
-$spool = Join-Path $env:XDG_STATE_HOME 'aqt\spool\spool.jsonl'
-$line = [IO.File]::ReadAllText($spool, [Text.Encoding]::UTF8)
+$spool = @(Get-ChildItem -LiteralPath (Join-Path $env:XDG_STATE_HOME 'aqt\spool') -Filter 'spool.*.jsonl' -File)
+if ($spool.Count -ne 1) { throw "expected one trail spool file, found $($spool.Count)" }
+$line = [IO.File]::ReadAllText($spool[0].FullName, [Text.Encoding]::UTF8)
 if ($line -notmatch 'Prüfung äöü') { throw "the trail hook did not spool the prompt as UTF-8: $line" }
 Write-Host 'Git Bash hooks: ok (the trail hook spooled its record with the UTF-8 prompt)'
 
@@ -78,12 +79,22 @@ for ($run = 1; $run -le $Runs; $run++) {
     $out = Join-Path $work "smoke-$run.out"
     $err = Join-Path $work "smoke-$run.err"
     $smoke = Start-Process -FilePath $app -ArgumentList '--smoke' -RedirectStandardOutput $out -RedirectStandardError $err -Wait -PassThru
-    Get-Content $out | Where-Object { $_ -like '{"*' }
+    $lines = @(Get-Content $out | Where-Object { $_ -like '{*' })
+    $lines
     if ($smoke.ExitCode -ne 0) { Get-Content $err -Tail 20; throw "smoke run $run failed (exit $($smoke.ExitCode))" }
+    if ($lines.Count -ne 1) { throw "expected one desktop smoke result for run $run" }
+    $result = $lines[0] | ConvertFrom-Json
+    $invalidTimings = @($result.core_ready_ms, $result.first_response_ms, $result.page_ms | Where-Object {
+        ($_ -isnot [int] -and $_ -isnot [long]) -or $_ -lt 0
+    })
+    if ('ok' -cne $result.smoke -or $null -ne $result.error -or $invalidTimings.Count -ne 0) {
+        throw "desktop smoke result does not report success for run $run"
+    }
 }
 
 # 5. uninstall; NSIS uninstallers continue from a copy in TEMP, so wait for the result
-Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait | Out-Null
+$uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+if ($uninstall.ExitCode -ne 0) { throw "uninstaller exit code $($uninstall.ExitCode)" }
 $deadline = (Get-Date).AddSeconds(120)
 while (((Get-UninstallEntry) -or (Test-OnUserPath $runtime) -or (Test-Path (Join-Path $runtime 'aqt.exe'))) -and
        (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }

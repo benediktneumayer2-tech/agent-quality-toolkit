@@ -9,9 +9,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from aqt_evidence import (MEANINGS, HumanCheckError, JsonlSink, SinkError, Text, actor, bytes_hash, content_hash,
+from aqt_evidence import (MEANINGS, HumanCheckError, JsonlSink, SecretTextError, SinkError, Text, actor, bytes_hash, content_hash,
                           evidence_sources, iter_evidence, new_record, open_sink, read_jsonl, record_content_hash,
-                          require_human, sign_record, subject as make_subject)
+                          reject_secret_text, require_human, sign_record, subject as make_subject)
 from aqt_evidence import detect_agent_context, generate_key, load_public_key
 from aqt_evidence.crypto import key_file_format
 
@@ -504,9 +504,15 @@ class Signoff:
         statement = build_statement(record_type=type, signer=signer, key=key.key_id, meaning=meaning,
                                     reason=reason, subject=subject, signed_at=self.now(), tz=self.settings.tz,
                                     **statement_extra)
-        payload = {**(data or {}), "signature": sign(statement, key)}
-        return self.record(type, self.signer_actor(signer), action, subject=subject, reason=reason,
-                           meaning=meaning if envelope_meaning else None, links=links, data=payload)
+        payload = dict(data or {})
+        payload.pop("signature", None)
+        record = self.record(type, self.signer_actor(signer), action, subject=subject, reason=reason,
+                             meaning=meaning if envelope_meaning else None, links=links, data=payload)
+        try:
+            record["data"]["signature"] = sign(statement, key)
+        except SecretTextError as error:
+            raise UsageError(error.args[0]) from error
+        return record
 
     # ---- identities ---------------------------------------------------------------------------
     def _require_imported(self) -> None:
@@ -847,6 +853,12 @@ class Signoff:
         if not subject.get("sha256"):
             raise UsageError(Text("signoff.error.subject_hash", "the subject needs a sha256"))
         signer = self.signer_entry(signer_id)
+        # Unlocking may add a key enrolment. Check the signature inputs before it can write anything.
+        try:
+            reject_secret_text((reason, subject.get("kind"), subject.get("ref"), signer.id, signer.name, signer.role,
+                                self.settings.tz))
+        except SecretTextError as error:
+            raise UsageError(error.args[0]) from error
         who = self.signer_actor(signer)
         self.require_human("sign", who)
         policy = self.settings.policy(meaning)

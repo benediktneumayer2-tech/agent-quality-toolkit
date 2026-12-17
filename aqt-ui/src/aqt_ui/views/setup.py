@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import unicodedata
@@ -24,15 +23,18 @@ from pathlib import Path
 from threading import Lock
 from typing import Callable
 
-from aqt_evidence import Text, state_dir
+from aqt_evidence import SinkError, Text, hide_secrets, state_dir
 
-from ..config import CONFIG_LOCK, UiConfig, load_config, remove_project, replace_text, set_project_checks
+from ..config import (UiConfig, check_project_folder, check_project_target, load_config, read_text_if_exists,
+                      remove_project, replace_text, set_project_checks, settings_lock)
 from . import Stale, UsageProblem, coded_fields, message, require
+from .codex_reporting import reporting
+from .trail import TrailIndex
 
 # The machine steps the page may apply (aqt setup's steps without the personal one, enrolling a signer).
 MACHINE_STEPS = ("command", "trail.init", "service", "writer", "spool", "signoff.config", "trail.config")
 # The project items the preview lists and Connect may apply, in the order aqt project init applies them.
-PROJECT_ITEMS = ("claude.hooks", "claude.deny", "instructions", "change.settings", "ui.project", "git.hook")
+PROJECT_ITEMS = ("claude.hooks", "claude.deny", "codex.hooks", "pi.extension", "instructions", "change.settings", "ui.project", "git.hook")
 GERMAN = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"}
 WIZARD_STEPS = ("cover", "recorder", "you", "project", "try", "tray")
 WIZARD_LOCK = Lock()
@@ -142,8 +144,14 @@ def wizard_complete(step, practice_progress: Callable[[], tuple[str | None, bool
         if step != current["step"] or not (step in ("cover", "recorder", "project", "tray") or may_skip_practice):
             raise Stale(Text("ui.setup.continue_current", "Return to setup and finish the current step."))
         if step == "recorder":
+            from aqt_evidence.sink import WriterIdentityError
+
             checks, _ = _cli()
-            if not checks._writer_head(checks._trail(), timeout=0.3):
+            try:
+                head = checks._writer_head(checks._trail(), timeout=0.3)
+            except WriterIdentityError as error:
+                raise Stale(str(error)) from error
+            if not head:
                 raise Stale(Text("ui.setup.start_recorder", "Choose Continue to set up the recorder first."))
         replace_text(_wizard_path(), json.dumps([*current["done"], step]) + "\n")
         return wizard_state(practice_progress, connected=connected)
@@ -155,7 +163,7 @@ def command_info() -> dict:
     launcher = checks.bundled_hook_launcher()
     own = os.path.abspath(sys.argv[0]) if sys.argv and os.path.basename(sys.argv[0]).split(".")[0] in (
         "aqt", "aqt-toolkit") else None
-    return {"on_path": shutil.which("aqt"), "this": str(launcher) if launcher else own}
+    return {"on_path": checks.which("aqt"), "this": str(launcher) if launcher else own}
 
 
 def status() -> dict:
@@ -194,9 +202,12 @@ def apply(check_id: str) -> dict:
             "said": said, "applied": applied and error is None}
 
 
-def _apply(checks, ctx, check, step: Callable | None = None) -> str | None:
+def _apply(checks, ctx, check, step: Callable | None = None, *, selected: bool = False) -> str | None:
     """Run the check's step when it needs one; the error in words, or None."""
-    if not checks.needs_step(check, checks.run_check(ctx, check)):
+    result = checks.run_check(ctx, check)
+    if not checks.needs_step(check, result):
+        if selected and result.result == checks.FAIL:
+            return str(result.explanation)
         return None
     try:
         (step or check.step)(ctx)
@@ -266,16 +277,23 @@ def enrol(*, name: str, role: str, signer: str, passphrase: str, human_check: Ca
 
 
 # -- projects ----------------------------------------------------------------------------------------------
-def _project_ctx(path: str, say=_quiet, *, config_path: Path | None = None):
-    _checks, project = _cli()
+def _project_ctx(path: str, say=_quiet, *, config_path: Path | None = None, connecting: bool = False):
     if not str(path or "").strip():
         raise UsageProblem("choose a folder")
     candidate = Path(str(path)).expanduser()
     if not candidate.is_absolute():
         raise UsageProblem("give the folder as a full path, for example ~/code/my-project")
     try:
+        if connecting:  # a refused folder is named even where the aqt command is not installed yet
+            check_project_folder(candidate)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise UsageProblem(str(error)) from error
+    _checks, project = _cli()
+    try:
         root, git = project.resolve_root(candidate)
-    except (OSError, ValueError) as error:
+        if connecting and root != candidate:
+            check_project_folder(root)
+    except (OSError, ValueError, RuntimeError) as error:
         raise UsageProblem(str(error)) from error
     return project.ProjectContext(root=root, git=git, say=say, yes=True, ui_config=config_path)
 
@@ -287,12 +305,15 @@ def _shown(project, ctx, path: Path) -> str:
 def _preview_text(project, ctx, check_id: str, result) -> tuple[str | None, str]:
     """(the file it writes, what goes into it) for one project item."""
     data = result.data or {}
-    if check_id == "claude.hooks":
+    if check_id in ("claude.hooks", "codex.hooks"):
         lines = [f"{hook['event']}{' ' + hook['matcher'] if hook.get('matcher') not in (None, '', '*') else ''}: "
                  f"{hook['command']}" for hook in data.get("missing", [])]
-        return _shown(project, ctx, project.settings_target(ctx)), "\n".join(lines)
+        path = project.settings_target(ctx) if check_id == "claude.hooks" else ctx.root / project.CODEX_HOOKS
+        return _shown(project, ctx, path), "\n".join(lines)
     if check_id == "claude.deny":
         return _shown(project, ctx, project.settings_target(ctx)), "\n".join(data.get("missing", []))
+    if check_id == "pi.extension" and result.result != "skip":
+        return _shown(project, ctx, project.pi_extension_path(ctx)), ""
     if check_id == "instructions":
         files = [name for name, state in (data.get("files") or {}).items() if state != "current"]
         return " + ".join(files) or "CLAUDE.md", project.instructions_block(change_checks=ctx.change_checks)
@@ -312,6 +333,10 @@ def _preview_text(project, ctx, check_id: str, result) -> tuple[str | None, str]
 def _exists(project, ctx, check_id: str) -> bool:
     if check_id in ("claude.hooks", "claude.deny"):
         return project.settings_target(ctx).exists()
+    if check_id == "codex.hooks":
+        return (ctx.root / project.CODEX_HOOKS).exists()
+    if check_id == "pi.extension":
+        return project.pi_extension_path(ctx).exists()
     if check_id == "instructions":
         return any(path.exists() for path in project.instruction_files(ctx))
     if check_id == "ui.project":
@@ -366,11 +391,12 @@ def project_git_init(path, connected) -> dict:
             if os.path.lexists(root / ".git"):
                 detail = repo.stderr.strip()
             else:
+                check_project_target(root, root / ".git", ".git")
                 created = subprocess.run([*args, "init"], env=git_env, capture_output=True, text=True, timeout=20)
                 if created.returncode == 0:
                     return {"ok": True}
                 detail = created.stderr.strip()
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             detail = str(error)
         explanation = Text("ui.project.git_init_failed", "AQT could not create the repository. Open Details.")
         return {"ok": False, "message": explanation, **coded_fields("message", explanation), "details": detail}
@@ -381,13 +407,13 @@ def _listed(config: UiConfig, root: Path) -> bool:
 
 
 def _project_config(path: Path) -> UiConfig:
-    return load_config(path) if path.exists() else UiConfig()
+    return load_config(path, allow_missing=True)
 
 
 def project_preview(path: str, config_path: Path) -> dict:
     """What ``aqt project init DIR`` would write, item by item, without writing anything."""
+    ctx = _project_ctx(path, config_path=config_path, connecting=True)
     checks, project = _cli()
-    ctx = _project_ctx(path, config_path=config_path)
     config = _project_config(config_path)
     ctx.change_checks = _listed(config, ctx.root) and config.change_checks_on(ctx.root)
     rows = _project_rows(checks, project, ctx, preview=True)
@@ -400,12 +426,13 @@ def project_preview(path: str, config_path: Path) -> dict:
 def project_connect(path: str, items, *, change_checks: bool, config_path: Path) -> dict:
     """Apply the chosen items of ``aqt project init`` in its order (each changed file is backed up first, nothing
     is committed), then check the project again."""
-    checks, project = _cli()
     chosen = {str(item) for item in items or []} & set(PROJECT_ITEMS)
     if not chosen:
         raise UsageProblem("choose at least one item")
     said: list[str] = []
-    ctx = _project_ctx(path, say=said.append, config_path=config_path)
+    ctx = _project_ctx(path, say=said.append, config_path=config_path, connecting=True)
+    check_no_pending_removal(config_path, ctx.root)
+    checks, project = _cli()
     config = _project_config(config_path)
     connected = _listed(config, ctx.root)
     already_on = connected and config.change_checks_on(ctx.root)
@@ -430,7 +457,7 @@ def project_connect(path: str, items, *, change_checks: bool, config_path: Path)
         step = None
         if check.id == "claude.hooks":       # the hooks, with the deny rules only when those are chosen too
             step = lambda c: project._merge_settings(c, hooks=True, deny="claude.deny" in chosen)  # noqa: E731
-        error = _apply(checks, ctx, check, step)
+        error = _apply(checks, ctx, check, step, selected=True)
         if error:
             errors[check.id] = error
     if connected and not already_on and ctx.change_checks and not errors:
@@ -443,10 +470,11 @@ def project_connect(path: str, items, *, change_checks: bool, config_path: Path)
             "backup_dir": project.show(ctx, project.backup_dir(ctx.root))}
 
 
-def projects(config: UiConfig) -> dict:
+def projects(config: UiConfig, trail: TrailIndex) -> dict:
     """``aqt project status`` of every project listed in ui.toml."""
     checks, project = _cli()
     out = []
+    codex_installs = {}
     for index, path in enumerate(config.projects):
         on = config.change_checks_on(path)
         entry = {"index": index, "root": str(path), "change_checks": on}
@@ -460,16 +488,29 @@ def projects(config: UiConfig) -> dict:
             continue
         ctx.change_checks = on
         rows = [_project_row(checks, check, checks.run_check(ctx, check)) for check in project.PROJECT_CHECKS]
+        for row in rows:
+            if row["id"] == "codex.hooks" and row["result"] == checks.OK:
+                codex_installs[ctx.root] = row["data"]["installed_at"]
         out.append({**entry, "root": str(ctx.root), "git": ctx.git, "checks": rows,
                     "verdict": checks.verdict([checks.Result(row["result"], "") for row in rows])})
-    return {"projects": out, "config": str(config.path or project.ui_config_path()), "can_disconnect": True}
+    statuses = reporting(codex_installs, trail)
+    for entry in out:
+        entry["codex_reporting"] = statuses.get(Path(entry["root"]), {"state": "not_recorded"})
+    path = config.path or project.ui_config_path()
+    pending = [{"root": root, "steps": list(REMOVAL_STEPS[REMOVAL_STEPS.index(entry["step"]):]),
+                "decision": {key: entry["record"][key] for key in ("id", "actor", "reason")}}
+               for root, entry in _pending_removals(path).items()]
+    return {"projects": out, "config": str(path), "can_disconnect": True, "pending_removals": pending}
 
 
-def _connected_context(path, config_path: Path):
+def _connected_context(path, config_path: Path, *, pending=()):
     config = _project_config(config_path)
     try:
         root = Path(path).expanduser().resolve() if isinstance(path, str) and path else None
-        ctx = _project_ctx(path, config_path=config_path) if root and _listed(config, root) else None
+        if root and (_listed(config, root) or str(root) in pending):
+            ctx = _project_ctx(path, config_path=config_path, connecting=True)
+        else:
+            ctx = None
     except (OSError, ValueError, RuntimeError, UsageProblem):
         ctx = None
     if ctx is None or ctx.root != root:
@@ -487,8 +528,9 @@ def set_change_checks(path, on: bool, *, config_path: Path, reason=None, passphr
     import tomlkit
     from .settings import authenticate, desk_actor, record_change
     _, project = _cli()
-    with CONFIG_LOCK:
+    with settings_lock(config_path):
         config, ctx = _connected_context(path, config_path)
+        check_no_pending_removal(config_path, ctx.root)
         before = config.change_checks_on(ctx.root)
         if not on:
             reason = _reason(reason)
@@ -517,23 +559,122 @@ def set_change_checks(path, on: bool, *, config_path: Path, reason=None, passphr
         return {"ok": True, "on": on, **stored}
 
 
-def project_remove(path, *, config_path: Path, reason, passphrase: str | None = None) -> dict:
-    from .settings import authenticate, record_change
+REMOVAL_STEPS = ("cleanup", "unregister", "record")
+
+
+def _removal_file(config_path: Path) -> Path:
+    path = config_path.resolve()
+    return path.with_name(path.name + ".removals.json")
+
+
+def _pending_removals(config_path: Path) -> dict:
+    text = read_text_if_exists(_removal_file(config_path))
+    return {} if text is None else json.loads(text)
+
+
+def check_no_pending_removal(config_path: Path, root: Path) -> None:
+    if str(root) in _pending_removals(config_path):
+        raise Stale(Text("ui.project.removal_pending", "Finish removing AQT from this folder first."))
+
+
+def _absent_folder_awaiting_record(path, removals: dict) -> Path | None:
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        candidate = Path(path).expanduser()
+        if not candidate.is_absolute():
+            return None
+        root = candidate.resolve()
+        if removals.get(str(root), {}).get("step") != "record":
+            return None
+        try:
+            root.stat()
+        except FileNotFoundError:
+            return root
+    except (OSError, ValueError, RuntimeError):
+        pass  # Let the normal project check handle any problem inspecting the folder.
+    return None
+
+
+def project_remove(path, *, config_path: Path, reason=None, passphrase: str | None = None,
+                   decision_id: str | None = None) -> dict:
+    from .settings import authenticate, change_record, store_change
     _, project = _cli()
-    with CONFIG_LOCK:
-        config, ctx = _connected_context(path, config_path)
-        reason = _reason(reason)
-        auth = authenticate("remove AQT from this folder", passphrase)
+    with settings_lock(config_path):
+        removals = _pending_removals(config_path)
+        absent = _absent_folder_awaiting_record(path, removals)
+        if absent is None:
+            config, ctx = _connected_context(path, config_path, pending=removals)
+            root = str(ctx.root)
+        else:
+            ctx = None
+            root = str(absent)
+
+        operation = removals.get(root)
+        original = operation["record"] if operation is not None else None
+        stale = Text("ui.project.removal_decision_changed", "Open Projects again to see the original removal decision.")
+        if decision_id is not None and (original is None or original["id"] != decision_id):
+            raise Stale(stale)
+        purpose = "remove AQT from this folder"
+        if original is None:
+            reason = _reason(reason)
+        else:
+            if reason is not None and hide_secrets(_reason(reason)) != original["reason"]:
+                raise Stale(stale)
+            if passphrase is None:
+                actor = original["actor"]
+                person = json.dumps(actor.get("display") or actor["id"])
+                why = json.dumps(original["reason"])
+                purpose = f"finish the removal confirmed by {person} with reason {why}"
+        auth = authenticate(purpose, passphrase)
         if not auth["ok"]:
             return auth
+        if original is not None and reason is not None and auth["actor"]["id"] != original["actor"]["id"]:
+            raise Stale(stale)
+
+        journal = _removal_file(config_path)
+        retry = original is not None
+        if not retry:
+            record = change_record("ui.project.removed", "remove", auth["actor"], ctx.root, reason=reason,
+                                   before={"listed": True, "change_checks": config.change_checks_on(ctx.root)},
+                                   after={"listed": False}, data={"files": []}, project=True)
+            removals[root] = {"step": "cleanup", "record": record}
+            replace_text(journal, json.dumps(removals, indent=2) + "\n")
+        operation = removals[root]
+
+        def mark(step):
+            operation["step"] = step
+            replace_text(journal, json.dumps(removals, indent=2) + "\n")
+
         try:
-            edits = project.uninstall_project_edits(ctx)
-            project.apply_project_edits(ctx, edits)
-            unlisted = bool(remove_project(config_path, ctx.root))
-        except (OSError, ValueError, project.SettingsError) as error:
-            raise UsageProblem(str(error)) from error
-        stored = record_change("ui.project.removed", "remove", auth["actor"], ctx.root, reason=reason,
-                               before={"listed": True, "change_checks": config.change_checks_on(ctx.root)},
-                               after={"listed": False}, data={"files": [project.show(ctx, file) for file, _ in edits]},
-                               project=True)
-        return {"ok": True, "root": str(ctx.root), "unlisted": unlisted, **stored}
+            # Recompute edits from the current files, even if a previous attempt reached the log step.
+            if ctx is not None:
+                with project.pi_uninstall_edits(ctx) as (pi_edits, pi_global):
+                    edits = project.uninstall_project_edits(ctx)
+                    if edits or pi_edits:
+                        record = operation["record"]
+                        names = hide_secrets([project.show(ctx, file) for file, _ in edits + pi_edits])
+                        files = list(dict.fromkeys([*record["data"]["files"], *names]))
+                        if files != record["data"]["files"]:
+                            operation["record"] = change_record("ui.project.removed", "remove", record["actor"],
+                                                                ctx.root, reason=record["reason"], before=record["before"],
+                                                                after=record["after"], data={"files": files}, project=True)
+                        mark("cleanup")
+                    project.apply_project_edits(ctx, edits)
+                    project.apply_project_edits(ctx, pi_edits, registration=pi_global)
+                    project._codex_install_marker(ctx).unlink(missing_ok=True)
+                    if operation["step"] != "record" or _listed(config, ctx.root):
+                        mark("unregister")
+                    remove_project(config_path, ctx.root)
+                    if operation["step"] != "record":
+                        mark("record")
+            stored = store_change(operation["record"], retry=retry)
+            del removals[root]
+            replace_text(journal, json.dumps(removals, indent=2) + "\n")
+        except project.SettingsError as error:
+            raise UsageProblem(Text("ui.project.removal_repair", "Removal is pending. Fix the reported file and try again. {error}",
+                                    error=str(error))) from error
+        except (OSError, ValueError, SinkError) as error:
+            raise UsageProblem(Text("ui.project.removal_incomplete", "Removal is pending. {error}",
+                                    error=str(error))) from error
+        return {"ok": True, "root": root, "unlisted": True, **stored}

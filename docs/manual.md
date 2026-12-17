@@ -1,10 +1,10 @@
 # Agent Quality Toolkit: user manual
 
-Version 0.4.0 (preview), December 2026.
+Version 0.5.0 (preview), December 2026.
 
 This manual shows you how to install the Agent Quality Toolkit (AQT), set it up on one developer machine, and use its tools in the right order. It is written for developers and QA people. The desktop app needs no command line; the manual still shows the commands, because the app and the commands do the same and write to the same audit trail. You do not need to know anything about large language models, GMP/GDP or cryptography. Every term is explained when it first appears, and the [glossary](#7-glossary) at the end repeats the short definitions.
 
-> AQT draws on GMP record-keeping and makes no compliance claim. The formal quality process is optional and starts off.
+> AQT draws on GMP record-keeping. You are responsible for your own procedures, training and validation. The formal quality process is optional and starts off.
 
 How the tools work inside (record format, chaining, verification, module structure) is described in the [technical documentation](technical-documentation.md). Each package also has its own `README.md` and `docs/` folder with complete reference tables. This manual links to them where that helps.
 
@@ -61,7 +61,7 @@ The desktop app holds the whole toolkit as one program: the pages of aqt-ui (4.9
 | macOS 12 or later | `aqt-desktop_<version>_arm64.dmg` (Apple silicon), `aqt-desktop_<version>_x86_64.dmg` (Intel) | Drag *Agent Quality Toolkit* into *Applications* and open it. macOS refuses the first start: click *Done*, then *System Settings → Privacy & Security*, *Open Anyway* next to the message about the app, and confirm with your password or Touch ID. On macOS 14 and earlier: Control-click the app, *Open*, then *Open* again. Settings → *This app*: *Install 'aqt' command* links `aqt` and `aqt-toolkit` in `/usr/local/bin`, after macOS asks for an administrator's password. |
 | Windows 10 or 11 (x64) | `aqt-desktop_<version>_x64-setup.exe` | SmartScreen warns about an unknown publisher: click *More info*, then *Run anyway*. It installs for your user, without administrator rights, and puts `aqt` and `aqt-toolkit` on your `PATH`. |
 
-**First start.** Open AQT yourself from your applications menu. The app starts the recorder, asks for your name and signing passphrase, and helps you connect a folder. To start an observed session on any platform, use **Sessions** after setup. On Linux, observation needs `bubblewrap` and `strace`. On Ubuntu 24.04 and later, AQT asks for administrator approval once to set up its bubblewrap helper. Follow the [quick start](../README.md#quick-start).
+**First start.** Open AQT yourself from your applications menu. The app starts the recorder, asks for your name and signing passphrase, and helps you connect a folder. Use **Sessions** after setup to start an observed session, including on Windows if setup says observation is unavailable. On Linux, observation needs `bubblewrap` and `strace`. On Ubuntu 24.04 and later, AQT asks for administrator approval once to set up its bubblewrap helper. Follow the [quick start](../README.md#quick-start).
 
 **Every day.** The app opens on **Overview**, with decisions under **Needs you now**. **Sessions** opens live and past observations, **Log** opens the trail and decisions, and **More** opens Projects, Settings and Help. The tray or menu bar counts cases that need attention and opens new ones from their notifications. **More → Settings → Optional parts → Quality process** enables deviations, corrective actions, qualification and periodic signed log reviews.
 
@@ -71,7 +71,7 @@ The desktop app holds the whole toolkit as one program: the pages of aqt-ui (4.9
 
 **Without the app.** `aqt ui` (4.9) serves the same pages as a local web page in your browser, for a machine where the app does not run.
 
-**A new version** installs the same way as the first: the `.deb` with `apt install`, the AppImage by replacing the file, the `.dmg` by dragging the app into *Applications* again, the Windows installer by running it. Your settings, keys and records stay where they are. Then restart the trail writer as in 1.7. Once updates are switched on for the releases, the app can do this itself: *Settings* shows a dot when a new version is out, and after you agree there, the app downloads it, checks its signature and installs it when it next starts.
+**A new version** installs the same way as the first. Install the `.deb` with `apt install`, replace the AppImage, drag the app from the `.dmg` into *Applications* again, or run the Windows installer. Install while your agents are idle because calls made during the update are not recorded. On Windows, the installer stops the recorder and asks you to close any AQT session that is still running. On Linux and macOS, sign out and back in after installing, or restart the recorder as in [1.7](#17-update). A build with an update key checks GitHub about a minute after startup and then daily. *Settings* shows a dot when it finds a new version. After you agree, the app downloads the update, checks its signature and installs it when it next starts.
 
 ### 1.1 Prerequisites for a clone
 
@@ -101,10 +101,10 @@ On Debian or Ubuntu, the optional tools come with `sudo apt install bubblewrap t
 
 ### 1.2 Get the code
 
-PyPI packages are planned; until then, install from a clone of the release. Each release is a tag of the repository, `v` followed by the version. Clone this one, 0.4.0:
+PyPI packages are planned; until then, install from a clone of the release. Each release is a tag of the repository, `v` followed by the version. Clone this one, 0.5.0:
 
 ```bash
-git clone --branch v0.4.0 https://github.com/benediktneumayer2-tech/agent-quality-toolkit.git ~/agent-quality-toolkit
+git clone --branch v0.5.0 https://github.com/benediktneumayer2-tech/agent-quality-toolkit.git ~/agent-quality-toolkit
 cd ~/agent-quality-toolkit
 ```
 
@@ -197,7 +197,7 @@ A new release is a new tag. Switch the clone to it, then run the install command
 ```bash
 cd ~/agent-quality-toolkit
 git fetch --tags
-git checkout v0.4.0                # the version you want, for example; git tag lists them
+git checkout v0.5.0                # the version you want, for example; git tag lists them
 uv pip install --python .venv/bin/python -e "aqt-spec[schema]" -e aqt-trail -e aqt-signoff \
     -e aqt-change -e aqt-sensei -e aqt-quarantine -e aqt-validate -e aqt-capa -e aqt-ui -e aqt-cli
 ```
@@ -234,13 +234,13 @@ The format is an open specification: `aqt-spec/spec/evidence-records-0.1.md`.
 
 ### 2.2 The audit trail
 
-An **audit trail** is the complete, time-ordered list of these records. aqt-trail makes it tamper-evident:
+An **audit trail** lists the records accepted by the writer in time order. aqt-trail makes it tamper-evident:
 
 - **One writer.** A small service, `aqt-trail serve`, receives the records of all tools through a Unix socket (a local, file-like connection). Only the writer writes the log. The other tools find it by themselves, or through the environment variable `AQT_SINK` (3.3).
 - **Observed, not only claimed.** The writer asks the Linux kernel which process sent each record and stores the process chain, for example `aqt-quarantine ← bash ← claude`. A record that *claims* to come from `human:alice` but was sent from inside an agent is kept and flagged, and so is one whose process chain the writer could not follow to the end. This is a heuristic: a program that detaches from the agent can still look like a person's.
 - **Chained and signed.** Each record contains the hash of the previous record and is signed by the writer. Editing, deleting or reordering a record breaks verification from that record on.
-- **Checkpoints and anchors.** A signed copy of the latest hash (the **head**) stored somewhere else, and time stamps from an outside time-stamp authority (RFC 3161), also reveal a log that was cut short or rewritten completely.
-- **Nothing silently lost.** When the writer is not running, the tools write to a **spool** file. When the writer starts again, it appends a `trail.gap` marker and then the spooled records, marked as "not observed".
+- **Checkpoints and anchors.** A signed copy of the latest hash (the **head**) stored somewhere else, or a time stamp from a trusted RFC 3161 time-stamp authority, lets you check for a rewrite or truncation that affects the history up to that head.
+- **Queued records.** If the writer is unavailable, tools can save records to a **spool** file. When the matching writer accepts them, it adds a `trail.gap` marker and marks the records as "not observed". AQT holds back queues whose trail is unknown or differs from the one selected. See [Recover held-back records](#recover-held-back-records).
 
 ### 2.3 Roles: agent, human, service
 
@@ -276,7 +276,7 @@ The tools follow the XDG convention: settings in `$XDG_CONFIG_HOME` (default `~/
 | `~/.config/aqt/*.toml` | One configuration file per tool: `trail.toml`, `signoff.toml`, `quarantine.toml`, `change.toml`, `capa.toml`, `validate.toml`, `sensei.toml`, `ui.toml`, `egress.toml` | Yes (no edits) |
 | `~/.config/aqt/sensei/owner.token` | aqt-sensei owner token | Yes |
 | `~/.local/state/aqt/trail/` | `trail.jsonl` (the log), `checkpoints.jsonl`, `keys/service.key` (the writer's key, unencrypted), `reviews/` | Yes (service key) |
-| `~/.local/state/aqt/spool/spool.jsonl` | Records waiting for the writer | — |
+| `~/.local/state/aqt/spool/` | Records waiting for the writer, usually in `spool.<hash>.jsonl`. `aqt trail status --json` lists held paths. | — |
 | `~/.local/state/aqt/evidence.jsonl` | The log when no trail writer is used | — |
 | `~/.local/state/aqt/quarantine/` | Journal and case files with the withheld content | Yes (no reading) |
 | `~/.local/state/aqt/signoff/`, `capa/`, `validate/`, `sensei/` | Working indexes, validation runs, advisor homes | — |
@@ -496,7 +496,7 @@ The same checks by hand:
 |---|---|
 | `~/.config/aqt/` (registry, encrypted keys, configuration) | Without the registry nobody can verify your signatures; without your key you cannot sign with it again |
 | `~/.local/state/aqt/trail/` (log, checkpoints, service key) | The audit trail itself |
-| Export bundles (`aqt-trail export`, see 4.7) | Complete copies of the trail; they verify against the service key, time-stamp CA and registry you keep, not against the copies inside |
+| Export bundles (`aqt-trail export`, see 4.7) | A snapshot of the trail. Keep the service key, time-stamp CA and signer registry separately for verification. |
 | Exported heads (`aqt-trail head --export`) | Kept **on another device**, they show later that the log was not cut short or rewritten |
 | A copy of `~/.local/state/aqt/trail/keys/service.key.pub` | To pin the writer's key when you verify (`--pin-key`) |
 
@@ -533,7 +533,17 @@ sudo sh aqt-trail/scripts/setup-system-user.sh /opt/aqt/bin/aqt-trail
 
 It installs `aqt-trail/examples/aqt-trail-system.service` as the system unit `aqt-trail.service`, which runs with the group `aqt-trail-clients`: you (a member after logging in again) can reach the socket and read the log; only `aqt-trail` can read the service key.
 
-If you set up the user service in 3.2, stop it (`systemctl --user disable --now aqt-trail`). Afterwards set `AQT_SINK=unix:/run/aqt-trail/trail.sock` in `~/.profile` instead of 3.3, and point the reading tools at the log with `AQT_EVIDENCE=/var/lib/aqt-trail/trail.jsonl`. Keep the file name `trail.jsonl` at the end of that path, and do not point at a copy: the tools recognise the trail log by this name. They read it before any other file, and aqt-change checks receipts and reviews against it (4.2); if it cannot find the log, aqt-change answers MANUAL_VERIFY_REQUIRED, because it cannot confirm them. An agent controls its own environment and could unset these variables, so in each repository also commit `require_trail = true` and the writer's key ID (`trail_keys`) in `.aqt/change.toml` (4.2): then a missing log means NO-GO, and only a log signed by that writer confirms anything. In this mode the public key is in `/var/lib/aqt-trail/keys/`, which the clients group can read, and the agent cannot read the private key.
+If you set up the user service in 3.2, stop it with `systemctl --user disable --now aqt-trail`. Set these variables in the profile used by your tools and hooks, then sign out and back in for the new group membership.
+
+```sh
+export AQT_SINK=unix:/run/aqt-trail/trail.sock
+export AQT_EVIDENCE=/var/lib/aqt-trail/trail.jsonl
+export AQT_TRAIL_STATE=/var/lib/aqt-trail
+```
+
+`AQT_TRAIL_STATE` selects the system service's client-readable trail identity. Without it, tools can keep queuing records for the old user trail even with the new socket and evidence path. A `[trail].state` entry in the client's `trail.toml` takes precedence. Update that entry if it still selects the old trail. For trail CLI commands against the system service, use `aqt-trail --config /etc/aqt/trail.toml` before the subcommand. Keep the old log and its `trail.json` together if you need to recover records for that trail. See [Recover held-back records](#recover-held-back-records).
+
+Use the system writer's actual `trail.jsonl` for `AQT_EVIDENCE`. aqt-change checks receipts and reviews against it (4.2) and answers MANUAL_VERIFY_REQUIRED if it cannot confirm them. An agent controls its environment, so also commit `require_trail = true` and the writer's key ID (`trail_keys`) in each project's `.aqt/change.toml` (4.2). With those settings, a missing log means NO-GO and the project's check uses the pinned writer key. The clients group can read the public key in `/var/lib/aqt-trail/keys/`. Only the service account can read the private key.
 
 ### 3.9 Set up each repository where agents work
 
@@ -573,7 +583,7 @@ Before it changes an existing file, it copies it to `~/.local/state/aqt/backups/
 
 **Commit the files.** Until you do, the line `committed` warns and prints the command, as above. Commit them before an agent begins a plan: a commit of `.aqt/change.toml` during a plan changes the project settings and gives MANUAL_VERIFY_REQUIRED (4.2).
 
-**Options.** `aqt project init --yes` applies every step without asking. Without a terminal (for example when an agent runs it) and without `--yes`, it changes nothing and says `skipped (no terminal; --yes applies it)` for each step. `aqt project init --local` writes the hooks and deny rules into `.claude/settings.local.json` instead: for settings that only you use, for example when your `XDG_*` folders are not the default (4.8). Git must ignore that file, otherwise aqt-change counts it as a change; the line `committed` prints the `.gitignore` command.
+**Options.** `aqt project init --yes` applies every step without asking. Without a terminal (for example when an agent runs it) and without `--yes`, it changes nothing and says `skipped (no terminal; --yes applies it)` for each step. `aqt project init --local` writes Claude Code's hooks and deny rules to `.claude/settings.local.json`. Codex hooks go in `.codex/hooks.json`, and pi uses its extension and project registration. Git must ignore the Claude Code local file for aqt-change to leave it out of change checks. The `committed` line prints the `.gitignore` command.
 
 **Check later.** `aqt project status` shows the same checks without changing anything, with the fix for each gap; `aqt project status --json` gives them for scripts. A second `aqt project init` in a repository that is set up and committed says `nothing to do`. After the first run, restart Claude Code in that repository so that it loads the hooks.
 
@@ -1339,6 +1349,17 @@ aqt-trail event --action note --reason "server restarted for patching" --subject
 
 `list` filters: `--since`, `--until`, `--actor`, `--type` (a trailing `*` matches a prefix), `--action`, `--subject`, `--session`. Add `--json` for JSON lines.
 
+#### Recover held-back records
+
+With the desktop app, use `aqt` or `aqt-toolkit`. The standalone packages provide `aqt-trail`, `aqt-egress` and `aqt-capa`.
+
+1. Find the file under **More → Settings → Recording → Review held files**, in `aqt trail status --json` under `held_back`, or in `aqt egress status` for egress records. Adopt the file only if you can confirm that **every line belongs to the same trail**. Leave a file of mixed or unclear origin in place.
+2. Select that trail on the machine that holds the file and make sure its writer is running. Run `aqt trail head --json` and confirm that `log_id` is the intended destination. For a spool tied to a trail ID, select the matching trail and restore its original `trail.json` alongside the log if the metadata is missing.
+3. Run `aqt trail drain --adopt "PATH"` with the exact path from status. For a spool tied to a former socket, use `aqt trail drain --adopt "PATH" --former-address "unix:/previous/socket"`. A plain `drain` leaves held files in place.
+4. Run `aqt trail status --json` again with the same trail and configuration. Exit 1 from adoption means delivery was incomplete because lines were refused or unreadable. Check the counts and paths under `refused_archives` and resolve the saved lines. Once the intended CAPA evidence is in the trail, run `aqt capa rebuild` if you need to refresh the index.
+
+**System service.** Run `aqt-trail --config /etc/aqt/trail.toml status --json` to find the held path and again to check the result. Check the destination with `aqt-trail --config /etc/aqt/trail.toml head --json` and adopt with `aqt-trail --config /etc/aqt/trail.toml drain --adopt "PATH"` and the same options. If clients still select the old user trail, set `AQT_TRAIL_STATE=/var/lib/aqt-trail` for them and check any `[trail].state` override as in [3.8](#38-optional-separate-user-mode-for-the-trail).
+
 #### Verify
 
 ```bash
@@ -1440,11 +1461,14 @@ aqt-trail verify --bundle ~/archive/aqt-2026-10 --pin-key ~/backup/service.key.p
     --tsa-ca ~/.config/aqt/tsa-ca.pem --signers ~/backup/signers.json
 ```
 
-The bundle contains the log, checkpoints, keys, the signer registry, `MANIFEST.json` (SHA-256 of every file) and `VERIFY.md` with instructions. Nothing in the bundle is trusted because it is in it: `MANIFEST.json` is not signed, and the keys, the registry and the CA certificate inside are copies for convenience. Pass the service key, the time-stamp CA and the signer registry you kept (`--pin-key`, `--tsa-ca`, `--signers`); the bundle's TEST ONLY CA is used only with `--test-tsa`. Without aqt-trail it verifies with `aqt-evidence verify trail.jsonl --key <the service key you kept> --require-signature`. The output folder must not exist yet or must be empty.
+The bundle contains a snapshot of the log, any available checkpoints and public verification files, an unsigned checksum manifest, and `VERIFY.md` with instructions. For an independent check, pass the service key, time-stamp CA and signer registry you kept with `--pin-key`, `--tsa-ca` and `--signers`. Without a pin, verification uses the bundled service keys and warns. With no `--signers`, it loads the local registry. It leaves the bundled registry and ordinary CA file unused. The bundled TEST ONLY CA requires explicit `--test-tsa`. You can also check the log itself with `aqt-evidence verify trail.jsonl --key <the service key you kept> --require-signature`. Choose an empty or new output folder and, with `--tar`, a new archive path.
 
 #### Record agent sessions
 
-- **Claude Code, live:** merge `aqt-trail/examples/claude-code-hooks.json` into your settings (see 4.8). Every prompt, tool call, tool result, stop and session start or end becomes a `trail.import` record with hashes and a short excerpt with obvious secrets masked. The hook never blocks the agent; when the writer is down it spools.
+- **Claude Code, live.** The installed hooks report prompts, tool calls and results, stop, session start and session end as `trail.import` records. The record carries hashes and a short excerpt with obvious secrets masked. The recording hook can spool when the writer is unavailable. Claude Code applies the configured deny rules before a matching call runs.
+- **Codex, live.** In an existing connected folder, choose **More → Projects → Add what is missing…** if offered. Start Codex there, review and trust the hooks with `/hooks`, then check **Projects** for the first report. The hooks report shell commands, patches, MCP and other local tools. The pre-tool hook can refuse supported calls that name protected AQT files.
+- **pi, live.** AQT starts pi with its extension, and project setup can enable the extension for ordinary starts in connected folders. It reports session and tool events and marks shell commands you enter. pi checks policy for `read`, `write`, `edit` and `bash` before running them. When a Codex or pi hook returns a refusal, a failed report does not undo that decision. pi can continue without a visible warning if the extension fails to load or the hook cannot return a decision. AQT-started pi skips the project's `.pi/settings.json`. Review project settings before choosing to use them in a separate start.
+- **Observed sessions.** AQT keeps a local journal with program arguments and, for some files, changes. Obvious secrets are masked. `excerpt_chars = 0` limits trail excerpts only. The journal stays on the observation machine and is outside the trail export. On Linux, if the box still hangs one second after the agent harness exits, AQT ends the box, keeps the harness exit code and marks the program and file-read observations as sampled.
 - **Session files, afterwards:**
 
   ```bash
@@ -1470,7 +1494,7 @@ See chapter 6 for a known 0.1 issue with two aqt-quarantine record types.
 
 ### 4.8 Combining the Claude Code hooks
 
-The hooks of aqt-trail (record everything), aqt-quarantine (scan web results) and aqt-change (no done without evidence) can run together. `aqt project init --change-checks` (3.9) writes all three sets together into a repository's `.claude/settings.json`, keeping your own entries; hooks that are already in `~/.claude/settings.json` count, so it adds nothing twice. To do it by hand, for one repository or for all projects in `~/.claude/settings.json`, merge this combination of the three snippets, keeping any hooks you already have:
+The hooks of aqt-trail (report session events), aqt-quarantine (scan web results) and aqt-change (check evidence before finishing) can run together. `aqt project init --change-checks` (3.9) writes all three sets into the repository's `.claude/settings.json`, keeping your own entries and counting any hooks already in `~/.claude/settings.json`. To set them up by hand for one repository or all projects, merge the three snippets below into the applicable file alongside your existing hooks.
 
 ```json
 {
@@ -1515,7 +1539,7 @@ It comes with the install of section 1.3. Start it yourself in a terminal, not f
 ```bash
 aqt-ui
 # aqt-ui: decisions are on (each one asks for your passphrase)
-# aqt-ui 0.4.0 on http://127.0.0.1:41377/
+# aqt-ui 0.5.0 on http://127.0.0.1:41377/
 # login link (works once): http://127.0.0.1:41377/login?t=…
 ```
 
@@ -1547,7 +1571,7 @@ cd ~/agent-quality-toolkit
 uv pip install --python .venv/bin/python -e "aqt-cli[egress]"
 ln -sf ~/agent-quality-toolkit/.venv/bin/aqt-egress ~/.local/bin/      # 1.4
 aqt egress status
-# aqt-egress 0.4.0: box ok (bubblewrap with user and network namespaces works)
+# aqt-egress 0.5.0: box ok (bubblewrap with user and network namespaces works)
 #   CA: not created yet (the first run creates it)
 #   last session: none
 ```
@@ -1592,7 +1616,7 @@ The environment must use Python 3.12 or newer. If `.venv/bin/python --version` s
 
 #### What is recorded, and how long it is kept
 
-Records go where all AQT records go (3.3): to the trail writer when one runs, otherwise to the fallback file. While a trail's writer does not answer, they wait in aqt-egress's own spool (`~/.local/state/aqt/egress/spool.jsonl`, hidden in the box) and move into the trail at the start and the end of every session, or with **[agent or you]** `aqt egress drain`:
+Records follow the usual evidence route (3.3). While the selected trail's writer does not answer, they wait in aqt-egress's own queue, usually a `spool.<hash>.jsonl` file under `~/.local/state/aqt/egress/`, hidden in the box. `aqt egress status` lists held paths. The queue for the selected trail drains at the start and end of every session, or with **[agent or you]** `aqt egress drain`:
 
 ```text
 $ aqt egress drain
@@ -1871,15 +1895,15 @@ Then `aqt status` again. The processes inside the box or the advisor sandbox sti
 
 ### 6.6 FAQ
 
-**Does it work with Codex or pi?** Yes, for everything that is a command: all CLIs, `aqt-quarantine scan` in a pipe, `aqt-trail import codex|pi`, and aqt-sensei workers and advisors of all three. Ready-made hook adapters exist for Claude Code only.
+**Does it work with Codex or pi?** Both can use AQT's command-line tools, import past sessions and report from connected folders. AQT can start observed Codex on Linux and macOS, and observed pi on Linux, macOS and Windows. See [Record agent sessions](#record-agent-sessions) for what each adapter reports and when it can refuse a call.
 
-**Does anything leave my machine?** Only two things, and only when you configure them: RFC 3161 anchors send the 32-byte head hash to the TSA you chose, and aqt-sensei advisors talk to their model vendor. Everything else runs offline. aqt-egress sends nothing of its own: it forwards what the command in its box sends.
+**Does anything leave my machine?** A desktop build with an update key checks GitHub about a minute after startup and then once a day. It downloads the update package only after you agree. If you connect another machine, the app uses SSH. RFC 3161 anchors send the 32-byte head hash to the TSA you chose, and aqt-sensei advisors can contact their model vendor. aqt-egress forwards traffic from the command in its box.
 
 **Can I delete a wrong record?** No. The trail is append-only, and deleting would break verification. Record a correction instead: a new decision, `aqt-signoff invalidate` for a signature, or `aqt-trail event` with a reason.
 
-**Is personal data stored?** Names in actor IDs, the reasons you write, and short excerpts: up to 160 characters of imported prompts and tool calls (obvious secrets masked), up to 280 characters of advisor messages, and the evidence passages of quarantine cases. Set `[import] excerpt_chars = 0` in `trail.toml` to keep only hashes of imports. With aqt-egress: up to 280 masked characters of each request and response to hosts that are not LLM providers, the shortened, masked command lines of the processes that sent them, and in `full` mode whole masked bodies in its body store (4.10); `excerpt_chars = 0` in `egress.toml` keeps only hashes.
+**Is personal data stored?** Names in actor IDs, the reasons you write, and short excerpts are stored. Imports can keep up to 160 characters of prompts and tool calls with obvious secrets masked. Advisor messages can keep up to 280 characters. Quarantine cases contain evidence passages. Use `[import] excerpt_chars = 0` in `trail.toml` to keep only hashes of imports. Observed sessions also have a local journal with masked program arguments and, for some files, changes. The trail excerpt limit does not apply to the journal. Standalone Egress can hold up to 280 masked characters of each request and response to hosts other than LLM providers, shortened masked command lines, and in `full` mode whole masked bodies (4.10). Set `excerpt_chars = 0` in `egress.toml` to keep only hashes in place of its excerpts.
 
-**Does this make my process GMP- or Part 11-compliant?** No. The toolkit supports these practices; procedures, training and the validation of your own process remain yours. The clause-by-clause mapping, including what you still have to do, is in `aqt-spec/crosswalk.md`.
+**Who is responsible for a regulated process?** AQT supports quality-management practices. You are responsible for your procedures, training and validation for the intended use. The [crosswalk](../aqt-spec/crosswalk.md) maps the practices to individual clauses and lists the work that stays with you.
 
 ## 7. Glossary
 
@@ -1894,7 +1918,7 @@ Then `aqt status` again. The processes inside the box or the advisor sandbox sti
 | **Anchor** | Proof outside the trail that a head existed at a time: an exported head copy or an RFC 3161 time stamp |
 | **Annex 11** | EU GMP Annex 11, the European rules for computerised systems in regulated manufacturing (2011; a revised draft from 2025) |
 | **Annex 22** | A 2025 draft EU GMP annex on artificial intelligence |
-| **Audit trail** | The complete, time-ordered, tamper-evident list of records of who did what, when and why |
+| **Audit trail** | The time-ordered, tamper-evident list of the records accepted by the writer |
 | **Audit-trail review** | A documented check of the audit trail by someone not involved, with findings followed up |
 | **Band** | The quarantine result for a text: pass, warn or hold |
 | **Box** | In aqt-egress, the bubblewrap sandbox around an agent whose only way out is the proxy |

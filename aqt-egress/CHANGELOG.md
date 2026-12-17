@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 — 2026-12-17
+
+- The macOS Activity box blocks access to Codex's background server and keeps Codex's alternate profiles, hooks, rules, skills, plugins and instructions read-only.
+- If a Linux observation box is still running one second after the agent harness exits, AQT ends the box, keeps the harness's exit code and marks program and file-read observations as sampled.
+- Live and queued network records stay with the trail they were made for. A temporary writer error keeps the original record and its ID for retry. Records with an unknown destination stay available for review.
+- `aqt-egress status` shows held spool paths and counts even after a socket change or when trail metadata is missing. It also shows how many lines were refused or unreadable and where the originals were saved, including after adoption.
+
 ## 0.4.0 — 2026-12-04
 
 - The Linux box refuses `io_uring` and terminal input injection through `TIOCSTI` and `TIOCLINUX`. The observed-session recorder traces file opens on Linux.

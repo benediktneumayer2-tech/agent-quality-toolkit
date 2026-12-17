@@ -1,9 +1,4 @@
-"""Client side: send records to the writer, spool them when it is down.
-
-The spool is the shared file of aqt-spec spec §10.4,
-``$XDG_STATE_HOME/aqt/spool/spool.jsonl`` (locked, mode 0600), so records
-spooled by ``aqt_evidence.SocketSink`` and by this client are drained together.
-"""
+"""Send records to the writer, using the same queue per destination as SocketSink."""
 
 from __future__ import annotations
 
@@ -12,7 +7,9 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
-from aqt_evidence import SinkError, platform, writer_request
+from aqt_evidence import SinkError, validate_record, writer_request
+from aqt_evidence.sink import (RETRYABLE_WRITE_CODES, SpoolWriteError, append_spool_bytes, local_trail_id,
+                               request_for_trail, shared_spool_base, spool_batch, spool_for_target, trail_metadata_path)
 
 from .config import spool_path
 
@@ -31,16 +28,7 @@ def request(socket_path: str | os.PathLike, payload: dict, *, timeout: float = 5
 
 def spool_append(record: dict, path: str | os.PathLike | None = None) -> Path:
     path = Path(path) if path else spool_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = platform.open_fd(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "ab") as handle:
-        platform.lock(handle)
-        try:
-            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        finally:
-            platform.unlock(handle)
+    append_spool_bytes(path, json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n")
     return path
 
 
@@ -51,40 +39,17 @@ def locked_spool(path: str | os.PathLike | None = None):
     An unparseable line is passed on as a string, so the writer records it as
     a refusal instead of dropping it silently.
     """
-    path = Path(path) if path else spool_path()
-    if not path.exists():
-        yield [], (lambda: None)
-        return
-    fd = platform.open_fd(path, os.O_RDWR)
-    with os.fdopen(fd, "rb+") as handle:
-        platform.lock(handle)
-        try:
-            entries = []
-            for line in handle.read().splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    entries.append(json.loads(line))
-                except ValueError:
-                    entries.append(line.decode("utf-8", "replace"))
-
-            def clear():
-                handle.seek(0)
-                handle.truncate(0)
-                handle.flush()
-                os.fsync(handle.fileno())
-
-            yield entries, clear
-        finally:
-            platform.unlock(handle)
+    with spool_batch(path or spool_path()) as batch:
+        yield batch.records, batch.clear
 
 
 class TrailClient:
     """An ``aqt_evidence`` sink that talks to the writer and spools when it is unavailable."""
 
     def __init__(self, socket_path: str | os.PathLike, *, spool: str | os.PathLike | None = None,
-                 timeout: float = 5.0, use_spool: bool = True):
+                 timeout: float = 5.0, use_spool: bool = True, meta_path: Path | None = None):
         self.socket_path, self.spool, self.timeout, self.use_spool = socket_path, spool, timeout, use_spool
+        self.meta_path = meta_path
         self.last_spooled = False
 
     def request(self, payload: dict) -> dict:
@@ -92,16 +57,28 @@ class TrailClient:
 
     def append(self, record: dict) -> dict:
         self.last_spooled = False
+        log_id = socket_path = None
         try:
-            response = self.request({"op": "append", "record": record})
+            log_id = local_trail_id(self.meta_path or trail_metadata_path())
+            socket_path = self.socket_path
+            response = request_for_trail(self.request, {"op": "append", "record": record}, log_id)
         except SinkError:
             if not self.use_spool:
                 raise
-            # The outcome may be unknown (timeout after sending); appends are idempotent
-            # by id, so a later drain returns the stored record instead of a duplicate.
-            spool_append(record, self.spool)
-            self.last_spooled = True
-            return record
-        if not response.get("ok"):
-            raise TrailRefused(response.get("code", "internal"), response.get("message", "append refused"))
-        return response["record"]
+        else:
+            if response.get("ok"):
+                return response["record"]
+            if not self.use_spool or response.get("code") not in RETRYABLE_WRITE_CODES:
+                raise TrailRefused(response.get("code", "internal"), response.get("message", "append refused"))
+        # A writer failure may leave the outcome unknown. A later drain checks the same record ID.
+        errors = validate_record(record)
+        if errors:
+            raise SinkError("; ".join(errors))
+        base = Path(self.spool) if self.spool else shared_spool_base()
+        path = spool_for_target(base, log_id, socket_path=socket_path)
+        try:
+            spool_append(record, path)
+        except OSError as error:
+            raise SpoolWriteError(path, error) from error
+        self.last_spooled = True
+        return record

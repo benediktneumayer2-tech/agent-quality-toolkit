@@ -60,7 +60,8 @@ export const WORDS = {
 };
 const W = WORDS;
 
-export const HARNESSES = { claude: "Claude Code", codex: "Codex" };
+export const HARNESSES = { claude: "Claude Code", codex: "Codex", pi: "pi" };
+export const START_KEYS = { claude: "Start Claude Code, observed", codex: "Start Codex, observed", pi: "Start pi, observed" };
 export const SOURCES = ["program", "connection", "file", "reads", "session"];
 const LAMPS = ["programs", "connections", "files"];
 const COVERAGE = ["all", "limited", "sampled", "off"];
@@ -367,9 +368,13 @@ Object.assign(WORDS, {
   keyAqt: "Recorded by AQT from outside the box.",
   unlinked: "Not in the agent's account",
   keyUnlinked: "AQT saw it, but the agent reported no step for it.",
+  unsure: "Not tied to one step",
+  keyUnsure: "AQT saw it, but a step that failed or more than one step could have caused it.",
+  shownApart: "AQT saw something this step may have caused. It is shown apart because it cannot be tied to this step alone.",
+  presumed: "Presumed: AQT noticed this change only some time after the step. It may also come from something else.",
   noLane: "The agent reported no steps for this session. Only what AQT saw is shown.",
   noneRows: "Reported by the agent's hooks. AQT did not observe this session.",
-  toolOk: "done", toolError: "error", toolNone: "no result",
+  toolOk: "done", toolError: "error", toolNone: "no result", toolRefused: "refused and recorded",
   startedOutside: "Started outside AQT; known only from the agent's hook records.",
   toolFrom: "From the agent's hook records, not observed by AQT.",
   toolPending: "A step of the agent further down the log.",
@@ -415,6 +420,7 @@ Object.assign(WORDS, {
   n_local_sockets_inside: "Programs in the box can talk to each other over local sockets. Sockets of outside programs found at the start were blocked. If one appears later in a folder the agent can reach, this header says so.",
   n_no_ssh_or_git_login: "The agent can commit. Pulling from and pushing to remotes that need a login stays with you.",
   n_macos_lan_same_port: "Another program listening at one of this Mac's network addresses on the same port number as AQT's recorder would be reachable from the box.",
+  n_claude_box_login: "Claude Code signed in with the token from your Keychain, passed in CLAUDE_CODE_OAUTH_TOKEN. Programs in the box can read it. Where it would appear in this log, AQT writes [hidden].",
   n_files_checked_every_n: "Files are checked every {n} seconds; a file created and removed between two checks is not shown.",
   // Allow folder…: why a folder was refused
   r_home_folder: "This is your whole home folder. Choose a folder inside it.",
@@ -593,7 +599,11 @@ export function groupOutcome(unit) {
 
 // The steps of a session: each tool call heads the units of the rows it caused, the other units keep their place
 // and are marked unlinked (not in the agent's account) when the session has the agent's account at all. Session
-// events, AQT's own hook runs and the agent's own program are never marked: they explain themselves.
+// events, AQT's own hook runs and the agent's own program are never marked: they explain themselves. A change the
+// core could not tie to one step (maybe_tool_calls: a failed step, or several, also lookalike commands once masked)
+// is marked unsure instead, as is a folded group of only such rows, and those steps are marked apart. A step whose
+// change the core links only as presumed (tool_call_presumed: noticed well after the step) says so.
+const maybeOf = (e) => !!e && Array.isArray(e.maybe_tool_calls) && e.maybe_tool_calls.length > 0;
 export function laneRows(events, session) {
   const calls = new Map();
   const caused = new Map();
@@ -605,8 +615,10 @@ export function laneRows(events, session) {
     calls.set(id, known ? { ...known, tool: { ...known.tool, ...e, seq: known.tool.seq, t: known.tool.t } } : { tool: e });
   }
   const linkOf = readLinks(events, calls);
+  const apart = new Set();
   for (const e of events || []) {
     if (!e || e.source === "tool") continue;
+    if (Array.isArray(e.maybe_tool_calls)) for (const id of e.maybe_tool_calls) apart.add(id);
     const call = linkOf(e);
     if (call !== null) {
       if (!caused.has(call)) caused.set(call, []);
@@ -620,7 +632,9 @@ export function laneRows(events, session) {
   for (const unit of units) {
     const quiet = unit.type === "hooks" || unit.type === "reads" || (unit.type === "event" && (unit.event.source === "session"
       || unit.event.source === "reads" || unit.own));
-    unit.unlinked = lane && !quiet;
+    unit.unsure = lane && (unit.type === "event" ? maybeOf(unit.event)
+      : Array.isArray(unit.members) && unit.members.length > 0 && unit.members.every((m) => maybeOf(m.event)));
+    unit.unlinked = lane && !quiet && !unit.unsure;
   }
   for (const [id, call] of calls) {
     const rows = caused.get(id) || [];
@@ -629,7 +643,8 @@ export function laneRows(events, session) {
     const seq = head ? Math.min(head.seq, firstRow ? firstRow.seq : Infinity) : firstRow.seq;
     const key = head ? `t${head.seq}` : `tp${firstRow.seq}`;
     units.push({ type: "tool", key, seq, t: head ? head.t : firstRow.t, tool: head, call_id: id, count: rows.length,
-      caused: foldRows(rows, session, { prefix: `${key}:` }), unmatched: !!(head && head.unmatched) && rows.length === 0 });
+      caused: foldRows(rows, session, { prefix: `${key}:` }), unmatched: !!(head && head.unmatched) && rows.length === 0,
+      apart: apart.has(id), presumed: rows.some((e) => e.tool_call_presumed === true) });
   }
   units.sort((a, b) => a.seq - b.seq);
   return { units, lane };
@@ -640,14 +655,16 @@ export function laneRows(events, session) {
 export function toolWords(unit, session) {
   const tool = unit.tool || {};
   const result = tool.result === "ok" ? { word: W.toolOk, tone: "ok" } : tool.result === "error" ? { word: W.toolError, tone: "error" }
+    : tool.result === "refused" ? { word: W.toolRefused, tone: "error" }
     : { word: W.toolNone, tone: "none" };
   const none = observedLevel(session) === "none";
   let saw = null;
-  if (!none && !unit.count) {
+  if (!none && !unit.count && tool.result !== "refused") {
     const coverage = coverageOf(session);
     const kind = PROGRAM_TOOLS.has(tool.tool) ? "programs" : FILE_TOOLS.has(tool.tool) ? "files" : null;
     // macOS samples programs: a command with no program seen is expected there, not a finding (never the amber flag)
     if (kind === "programs" && platformOf(session) === "macos" && coverage.programs !== "all") saw = { tone: "quiet", words: [W.macNoProgram] };
+    else if (unit.apart) saw = { tone: "quiet", words: [W.shownApart] };
     else if (unit.unmatched) {
       saw = { tone: "warn", words: [kind === "programs" ? W.unmatchedProgram : kind === "files" ? W.unmatchedFile : W.unmatchedOther] };
       if (kind && coverage[kind] !== "all") saw.words.push(W.unmatchedSampled);
@@ -657,7 +674,7 @@ export function toolWords(unit, session) {
     } else saw = { tone: "quiet", words: [READ_TOOLS.has(tool.tool) ? W.nothingRead : W.nothingLinked] };
   }
   return { name: unit.tool ? toolName(tool.tool) : null, summary: tool.summary || "", result, saw, pending: !unit.tool,
-    flagged: !!saw && saw.tone === "warn" };
+    flagged: !!saw && saw.tone === "warn", note: unit.presumed ? W.presumed : null };
 }
 
 // Files that Git or the agent will run or obey later, the newest row of each, oldest first: pinned on top.
@@ -898,9 +915,7 @@ function platformWords(session, level, coverage) {
     limit, notShown: W.winNotShown, boxTitle: W.boxWatched, contained: false, watched: watchedFolders(session), services: [] };
 }
 
-// Start keys and Settings per platform (the core says which one it runs on): Codex and Observe every start stay
-// Linux only for now.
-export function harnessesOn(platform) { return platform === "macos" || platform === "windows" ? ["claude"] : Object.keys(HARNESSES); }
+export function harnessesOn(platform) { return platform === "windows" ? ["claude", "pi"] : Object.keys(HARNESSES); }
 export function observesEveryStart(platform) { return !platform || platform === "linux"; }
 Object.assign(WORDS, {
   startLinux: "Opens a terminal with the agent in {project}. It runs in a closed box; AQT records from outside what it starts, which connections it opens and which files change.",

@@ -3,7 +3,7 @@
 **A tamper-evident audit trail for AI coding agents, with an ALCOA++ report and an independent audit-trail review.**
 Part of the Agent Quality Toolkit (AQT).
 
-> Agent Quality Toolkit supports quality-management practices; it is not a validated system and does not by itself make any process compliant with GMP, GDP, 21 CFR Part 11 or EU Annex 11.
+> Agent Quality Toolkit supports quality-management practices. You are responsible for validating your own system for its intended use and meeting applicable GMP, GDP, 21 CFR Part 11 and EU Annex 11 requirements.
 
 ## The problem
 
@@ -20,12 +20,13 @@ aqt-trail applies audit-trail practice to agent work on a developer machine:
   `python3 ← bash ← claude`. A record that *claims* a human but was sent from inside an agent is kept and flagged.
 - **Tamper-evident.** Records are hash-chained and signed by the writer. Editing, inserting, deleting or reordering
   anything breaks verification from that record on — unless whoever edits can also read the service key (user
-  mode), in which case only head copies and anchors made after the edit reveal it.
+  mode). Keep a head copy or trusted time stamp independently to check the history it covers for a later rewrite.
 - **Anchored outside the writer's reach.** Signed head copies (`head --export`) and RFC 3161 time stamps over the
   head make truncation and full rewrites detectable.
-- **Nothing silently lost.** When the writer is down, clients spool; the writer later writes a `trail.gap` marker
-  and the spooled records, marked as *not observed*. Writer starts and stops, clock jumps and refused attempts are
-  records too.
+- **Queued records.** Clients can spool while the writer is down. When the intended writer accepts those records,
+  it writes a `trail.gap` marker and marks them as *not observed*. Queues for an unknown or different trail
+  stay available for [manual recovery](../docs/manual.md#recover-held-back-records). Writer starts and stops,
+  clock jumps and refused attempts are records too.
 - **Importers** for Claude Code hooks and session files, Codex rollouts and pi sessions — hashes and short masked
   excerpts, never full texts; re-importing never duplicates.
 - **ALCOA++ report** and an **audit-trail review** whose signer is enforced to be independent of the reviewed work.
@@ -104,8 +105,10 @@ flowchart LR
   protected against someone who can read the service key (user mode); `verify` says which seq range that is, and
   how many records follow the newest checkpoint (dropping those would go unnoticed). Only RFC 3161 anchors the
   writer itself wrote count, and anchors from the TEST ONLY authority only in test mode (`--test-tsa` or
-  `[anchor] test_tsa = true`): any client may ask the writer for one. Bundles certify nothing about themselves: `verify --bundle` uses the service key,
-  TSA CA and signer registry you give (`--pin-key`, `--tsa-ca`, `--signers`), never the copies inside.
+  `[anchor] test_tsa = true` for the local trail). Any client may ask the writer for one. With `verify --bundle`,
+  pass an independently stored service key and TSA CA with `--pin-key` and `--tsa-ca`. Without a pin, the
+  verifier uses bundled service keys and warns. It uses your local signer registry unless you pass `--signers`.
+  The bundled ordinary CA and signer registry are reference copies. The bundled TEST ONLY CA requires `--test-tsa`.
 
 Details: [docs/usage.md](docs/usage.md) (commands, records, configuration),
 [docs/review.md](docs/review.md) (risk queries and signing), [docs/separate-user.md](docs/separate-user.md).

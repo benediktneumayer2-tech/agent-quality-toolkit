@@ -33,8 +33,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from aqt_evidence import (HumanCheckError, Text, actor, canonical_json, content_hash, generate_key, load_public_key,
-                          load_signer, platform, require_human, subject, utc_now)
+from aqt_evidence import (HumanCheckError, SecretTextError, Text, actor, canonical_json, content_hash, generate_key,
+                          load_public_key, load_signer, platform, reject_secret_text, require_human, subject, utc_now)
 
 from . import records
 from .config import Config
@@ -130,17 +130,26 @@ def enrolment_view(config: Config) -> tuple[dict | None, str]:
 
 
 # -- statements --------------------------------------------------------------------------------------
+def _check_bound_text(value) -> None:
+    try:
+        reject_secret_text(value)
+    except SecretTextError as error:
+        raise DecisionError(error.args[0], 2) from error
+
+
 def sign_statement(signer, *, person: dict, meaning: str, reason: str, decision: dict, record_type: str,
                    ref: str, tz: str | None) -> dict:
     statement = {
         "aqt_signature": STATEMENT_VERSION,
         "signer": {"id": person["id"], "name": person.get("name", ""), "role": person.get("role", "")},
         "key": signer.key_id, "meaning": meaning, "reason": reason, "signed_at": utc_now(),
-        "subject": {"kind": "quarantine-decision", "ref": ref, "sha256": content_hash(decision)},
+        "subject": subject("quarantine-decision", ref),
         "record_type": record_type, "nonce": secrets.token_hex(8),
     }
     if tz:
         statement["tz"] = tz
+    _check_bound_text((decision, statement))
+    statement["subject"]["sha256"] = content_hash(decision)
     return {"statement": statement, "alg": "ed25519", "key": signer.key_id,
             "value": signer.sign(canonical_json(statement))}
 
@@ -406,13 +415,13 @@ class Decider:
         if refused:
             return refused
         data = {"case_id": case_id, **base, **extra_data, "decision": decision}
-        if signature:
-            data["signature"] = signature
         record = records.decision(kind, actor("human", who["id"], role=who.get("role") or None,
                                               display=who.get("name") or None),
                                   action=action, meaning=meaning, reason=reason,
                                   subject_=records.case_subject(case_id, case.data["content_sha256"]), data=data,
                                   links=[{"rel": "case", "ref": case.opened["id"]}], tz=self.config.tz)
+        if signature:
+            record["data"]["signature"] = signature
         self.store.write(record)
         message = Text("quarantine.outcome.released", "release: case {case} recorded as {record}", case=case_id,
                        record=record["id"]) if attempted == "release" else \
@@ -456,6 +465,7 @@ class Decider:
         decision = {"action": action, "domain": domain, "subdomains": subdomains}
         if not revoke:
             decision["expires"] = expires
+        _check_bound_text(decision)  # The envelope carries its hash even for an unsigned decision.
         signature, refused = self._sign(who, attempted, {"domain": domain}, meaning=meaning, reason=reason,
                                         decision=decision, record_type="quarantine.source.trusted",
                                         ref=f"domain:{domain}")
@@ -463,13 +473,13 @@ class Decider:
             return refused
         data = {**{k: v for k, v in decision.items() if k != "action"}, "policy": self.config.trusted_source_policy,
                 "decision": decision}
-        if signature:
-            data["signature"] = signature
         record = records.decision("quarantine.source.trusted", actor("human", who["id"], role=who.get("role") or None,
                                                                      display=who.get("name") or None),
                                   action=action, meaning=meaning, reason=reason,
                                   subject_=subject("source", f"domain:{domain}", sha256=content_hash(decision)),
                                   data=data, links=None, tz=self.config.tz)
+        if signature:
+            record["data"]["signature"] = signature
         self.store.write(record)
         message = Text("quarantine.outcome.trusted", "trust source {domain} recorded as {record}", domain=domain,
                        record=record["id"]) if action == "trust" else \

@@ -1,10 +1,11 @@
 import json
 
 import pytest
-from aqt_evidence import catalogues
+from aqt_evidence import bytes_hash, catalogues
 
-from aqt_trail import anchors
+from aqt_trail import anchors, cli
 from aqt_trail.alcoa import alcoa_report, export_dry_run, render
+from aqt_trail.cli import main
 from aqt_trail.export import export_bundle, render_html, render_markdown, select, verify_bundle
 from aqt_trail.state import open_writer, read_records, service_keys
 from aqt_trail.tsa import load_ca
@@ -79,3 +80,83 @@ def test_report_rendering_and_filters(anchored):
     assert md.count("\n| ") == 3 and "human:alice" in md
     page = render_html(records, title="Trail <x>", summary="intact")
     assert "&lt;x&gt;" in page and "prefers-color-scheme" in page
+
+
+@pytest.mark.parametrize("options", [[], ["--tar"]], ids=["directory", "tar"])
+def test_export_cli_requires_a_trail(config, tmp_path, capsys, options):
+    assert config.meta_path.exists()
+    assert not config.trail_path.exists()
+    destination = tmp_path / "bundle"
+    assert main(["export", "--out", str(destination), *options]) == 2
+    result = capsys.readouterr()
+    assert "there is no trail to export yet" in result.err
+    assert not result.out
+    assert not destination.exists()
+    assert not destination.with_suffix(".tar.gz").exists()
+
+
+@pytest.mark.parametrize("options", [[], ["--tar"]], ids=["directory", "tar"])
+def test_export_cli_fails_if_the_trail_disappears_after_the_precheck(config, tmp_path, monkeypatch, capsys, options):
+    with open_writer(config) as writer:
+        writer.append(event("one"), observed_stub())
+
+    def export_after_removing_trail(source, out, *, tar):
+        source.trail_path.unlink()
+        return export_bundle(source, out, tar=tar)
+
+    monkeypatch.setattr(cli, "export_bundle", export_after_removing_trail)
+    destination = tmp_path / "bundle"
+    assert main(["export", "--out", str(destination), *options]) == 2
+    result = capsys.readouterr()
+    assert "trail.jsonl" in result.err
+    assert not result.out
+    assert not destination.exists()
+    assert not destination.with_suffix(".tar.gz").exists()
+
+
+def test_export_cli_keeps_dotted_targets_distinct(config, writer, tmp_path):
+    writer.append(event("one"), observed_stub())
+    assert not config.checkpoints_path.exists()
+    for name in ("run.1", "run.2"):
+        assert main(["export", "--out", str(tmp_path / name), "--tar"]) == 0
+        assert verify_bundle(tmp_path / name).ok
+    assert sorted(p.name for p in tmp_path.glob("*.tar.gz")) == ["run.1.tar.gz", "run.2.tar.gz"]
+
+
+def test_export_does_not_replace_an_existing_archive(writer, tmp_path):
+    writer.append(event("one"), observed_stub())
+    archive = tmp_path / "run.tar.gz"
+    archive.write_bytes(b"existing archive")
+    assert main(["export", "--out", str(tmp_path / "run"), "--tar"]) != 0
+    assert archive.read_bytes() == b"existing archive"
+
+
+@pytest.mark.parametrize("filename", ["trail.jsonl", "checkpoints.jsonl"])
+def test_export_rejects_an_incomplete_copy(anchored, tmp_path, capsys, filename):
+    with (anchored.state / filename).open("ab") as stream:
+        stream.write(b'{"unfinished":')
+    destination = tmp_path / "bundle"
+    assert main(["export", "--out", str(destination), "--tar"]) != 0
+    assert filename in capsys.readouterr().err
+    assert not (tmp_path / "bundle.tar.gz").exists()
+    assert not (destination / "MANIFEST.json").exists()
+
+
+@pytest.mark.parametrize("kind", ["parent", "absolute", "symlink"])
+def test_bundle_verification_rejects_manifest_paths_outside(anchored, tmp_path, kind):
+    bundle = export_bundle(anchored, tmp_path / "bundle")
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"outside the bundle")
+    name = "../outside.txt" if kind == "parent" else str(outside)
+    if kind == "symlink":
+        name = "alias.txt"
+        try:
+            (bundle / name).symlink_to(outside)
+        except OSError as error:
+            pytest.skip(f"cannot create a symlink: {error}")
+    path = bundle / "MANIFEST.json"
+    manifest = json.loads(path.read_text())
+    manifest["files"][name] = bytes_hash(outside.read_bytes())
+    path.write_text(json.dumps(manifest))
+    report = verify_bundle(bundle)
+    assert not report.ok and any("outside the bundle" in problem for problem in report.problems)

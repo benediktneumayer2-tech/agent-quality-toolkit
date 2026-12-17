@@ -8,6 +8,7 @@ import os
 import shutil
 import tarfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from aqt_evidence import bytes_hash, load_public_key, record_hash, utc_now
 
@@ -41,10 +42,29 @@ nothing about real time.
 
 def export_bundle(config: Config, out: str | os.PathLike, *, tar: bool = False) -> Path:
     out = Path(out)
-    if out.exists() and any(out.iterdir()):
+    if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
         raise FileExistsError(f"{out} exists and is not empty")
-    (out / "keys").mkdir(parents=True, exist_ok=True)
-    files = {"trail.jsonl": config.trail_path, "checkpoints.jsonl": config.checkpoints_path}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    records = []
+    with TemporaryDirectory(prefix=".aqt-export-", dir=out.parent) as staging:
+        copies = {}
+        # A checkpoint can already refer to the current head while the writer is still appending.
+        # Copy checkpoints first so they cannot refer to a head newer than the trail copy.
+        for source in (config.checkpoints_path, config.trail_path):
+            if source == config.trail_path or source.exists():
+                snapshot = Path(staging) / source.name
+                shutil.copyfile(source, snapshot)
+                lines, bad_line = load_lines(snapshot)
+                if bad_line:
+                    number, reason = bad_line
+                    raise ValueError(f"{source.name} copy: line {number}: {reason}")
+                copies[source.name] = snapshot
+                if source == config.trail_path:
+                    records = lines
+        (out / "keys").mkdir(parents=True)
+        for name, snapshot in copies.items():
+            snapshot.rename(out / name)
+    files = {}
     for pub in sorted((config.state / "keys").glob("*.pub")):
         files[f"keys/{pub.name}"] = pub
     if registry_path().exists():
@@ -55,14 +75,13 @@ def export_bundle(config: Config, out: str | os.PathLike, *, tar: bool = False) 
     test_ca = config.state / "test-tsa" / "ca.pem"
     if test_ca.exists():
         files["tsa-ca.TEST-ONLY.pem"] = test_ca
-    digests = {}
+    digests = {name: bytes_hash((out / name).read_bytes()) for name in copies}
     for name, source in files.items():
         if source.exists():
             shutil.copyfile(source, out / name)
             digests[name] = bytes_hash((out / name).read_bytes())
     (out / "VERIFY.md").write_text(VERIFY_TEXT)
     digests["VERIFY.md"] = bytes_hash((out / "VERIFY.md").read_bytes())
-    records, _ = load_lines(out / "trail.jsonl") if (out / "trail.jsonl").exists() else ([], None)
     meta = config.meta()
     manifest = {"aqt_bundle": "0.1", "log_id": meta["log_id"], "created": utc_now(),
                 "head_seq": records[-1]["chain"]["seq"] if records else None,
@@ -70,11 +89,29 @@ def export_bundle(config: Config, out: str | os.PathLike, *, tar: bool = False) 
                 "key_ids": sorted(service_keys(config)), "files": digests}
     (out / "MANIFEST.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     if tar:
-        archive = out.with_suffix(".tar.gz")
-        with tarfile.open(archive, "w:gz") as handle:
-            handle.add(out, arcname=out.name)
+        archive = out.with_name(out.name + ".tar.gz")
+        stream = archive.open("xb")
+        try:
+            with stream, tarfile.open(fileobj=stream, mode="w:gz") as handle:
+                handle.add(out, arcname=out.name)
+        except BaseException:
+            archive.unlink(missing_ok=True)
+            raise
         return archive
     return out
+
+
+def _bundle_path(directory: Path, name: str) -> Path:
+    relative = Path(name)
+    if relative.anchor or ".." in relative.parts:
+        raise ValueError(f"{name} points outside the bundle")
+    try:
+        path = (directory / relative).resolve()
+    except RuntimeError as error:
+        raise ValueError(f"cannot resolve bundle path {name}: {error}") from error
+    if not path.is_relative_to(directory):
+        raise ValueError(f"{name} points outside the bundle")
+    return path
 
 
 def verify_bundle(directory: str | os.PathLike, *, heads=None, pin_key=None, tsa_ca: list | None = None,
@@ -82,33 +119,39 @@ def verify_bundle(directory: str | os.PathLike, *, heads=None, pin_key=None, tsa
     """Verify an export bundle. Trust comes from the caller, never from the bundle: ``pin_key`` (else the
     bundle's own service keys, with a warning), ``tsa_ca`` (the bundle's ``tsa-ca.pem`` is not used; its
     ``tsa-ca.TEST-ONLY.pem`` only with ``test_tsa``) and ``signers`` (the bundle's ``signers.json`` is not used)."""
-    directory = Path(directory)
-    manifest = json.loads((directory / "MANIFEST.json").read_text())
+    directory = Path(directory).resolve()
+    manifest = json.loads(_bundle_path(directory, "MANIFEST.json").read_text())
     problems, warnings = [], []
     for name, digest in manifest["files"].items():
-        path = directory / name
-        if not path.exists():
+        try:
+            path = _bundle_path(directory, name)
+        except ValueError as error:
+            problems.append(str(error))
+            continue
+        if not path.is_file():
             problems.append(f"{name} listed in MANIFEST.json is missing")
         elif bytes_hash(path.read_bytes()) != digest:
             problems.append(f"{name} does not match MANIFEST.json")
     if pin_key:
         keys = dict([load_public_key(pin_key)])
     else:
-        keys = dict(load_public_key(p) for p in sorted((directory / "keys").glob("*.pub")))
+        keys = dict(load_public_key(_bundle_path(directory, f"keys/{p.name}"))
+                    for p in sorted(_bundle_path(directory, "keys").glob("*.pub")))
         warnings.append("service keys taken from the bundle itself (pass --pin-key with the key you kept)")
     ca = list(tsa_ca or [])
-    test_ca = directory / "tsa-ca.TEST-ONLY.pem"
-    if test_tsa and test_ca.exists():
-        ca += load_ca(test_ca)
-        warnings.append("anchors checked against the bundle's TEST ONLY time-stamp authority: no evidence of time")
+    if test_tsa:
+        test_ca = _bundle_path(directory, "tsa-ca.TEST-ONLY.pem")
+        if test_ca.exists():
+            ca += load_ca(test_ca)
+            warnings.append("anchors checked against the bundle's TEST ONLY time-stamp authority: no evidence of time")
     if not tsa_ca and (directory / "tsa-ca.pem").exists():
         warnings.append("the bundle's tsa-ca.pem is not trusted automatically; pass --tsa-ca with a TSA CA you trust")
     if not signers and (directory / "signers.json").exists():
         warnings.append("the bundle's signers.json is not trusted automatically; pass --signers with a signer "
                         "registry you trust")
-    report = verify_trail(directory / "trail.jsonl", keys=keys, checkpoints=directory / "checkpoints.jsonl",
-                          heads=heads, tsa_ca=ca or None, signers=signers or None, log_id=manifest.get("log_id"),
-                          pinned=bool(pin_key))
+    report = verify_trail(_bundle_path(directory, "trail.jsonl"), keys=keys,
+                          checkpoints=_bundle_path(directory, "checkpoints.jsonl"), heads=heads, tsa_ca=ca or None,
+                          signers=signers or None, log_id=manifest.get("log_id"), pinned=bool(pin_key))
     if manifest.get("head") and report.head != manifest["head"]:
         problems.append("the trail head differs from MANIFEST.json")
     report.warnings = warnings + report.warnings

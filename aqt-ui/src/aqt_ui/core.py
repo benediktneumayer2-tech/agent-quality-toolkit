@@ -67,7 +67,7 @@ from aqt_evidence import HumanCheckError, Text, platform
 
 from . import __version__
 from .activity import ActivityProblem, Sessions, words as activity_words
-from .config import CONFIG_LOCK, UiConfig, load_config, ui_config_path
+from .config import UiConfig, load_config, settings_lock, ui_config_path
 from .guard import Guard, Mode, parent_peer, startup_mode
 from .recorder import Recorder
 from .views import (NotInstalled, Stale, UsageProblem, ViewProblem, coded_fields, install_command, installed, message,
@@ -201,7 +201,7 @@ class Core:
                             for name in views if not installed(name)},
                 "projects": [str(p) for p in self.config.projects],
                 "features": {"quality_module": self.config.quality_module},
-                "platform": platform.SYSTEM}          # the UI shows Codex and Observe every start on Linux only
+                "platform": platform.SYSTEM}
 
     def handle(self, method: str, path: str, query: dict, body=None, *,
                human_check: Callable[[], Callable] | None = None, shown: dict | None = None) -> Response:
@@ -217,7 +217,8 @@ class Core:
         except ActivityProblem as error:
             fields = {"reason_text": str(error)} if request.path.rstrip("/") in (
                 "/api/projects/grants", "/api/projects/grants/remove") else {}
-            response = Response(error.status, {"ok": False, "reason_code": error.code, **fields, **activity_words(error.code)})
+            response = Response(error.status, {"ok": False, "reason_code": error.code, **fields,
+                                               **activity_words(error.code, error.path)})
         except ViewProblem as error:
             response = problem(error.status, str(error),
                                **({"install": error.install} if isinstance(error, NotInstalled) else {}),
@@ -257,7 +258,10 @@ class Core:
         if route == ("GET", "sessions"):
             if not (platform.IS_LINUX or platform.IS_WINDOWS or platform.IS_MACOS):
                 raise ActivityProblem("activity_linux", 501)
-            return Response(200, {"sessions": self.activity.list()})
+            state = {"sessions": self.activity.list()}
+            if platform.IS_MACOS:
+                state["codex_file_login_missing"] = not (Path.home() / ".codex" / "auth.json").is_file()
+            return Response(200, state)
         if req.method == "GET" and len(parts) in (2, 3) and parts[0] == "sessions":
             if len(parts) == 2:
                 return Response(200, self.activity.view(parts[1]))
@@ -449,7 +453,15 @@ class Core:
             return self._setup_step(req, lambda _body: self.quarantine().practice())
         if route in (("GET", "setup", "box"), ("POST", "setup", "box", "fix")):
             from .box_setup import box_status, fix_box
-            return Response(200, box_status()) if req.method == "GET" else self._setup_step(req, fix_box)
+            if req.method != "GET":
+                return self._setup_step(req, fix_box)
+            status = box_status()
+            if platform.IS_WINDOWS:
+                from .activity import system_env
+                from .activity_pi import git_bash
+
+                status["pi_git_bash_missing"] = not git_bash(system_env(), Path.home())
+            return Response(200, status)
         if route == ("GET", "setup", "signer-id"):
             return Response(200, setup.signer_id(str(query.get("name") or ""), str(query.get("id") or "")))
         if route == ("POST", "setup", "apply"):
@@ -493,17 +505,18 @@ class Core:
             return self._session_change(req, grant)
         if route == ("GET", "projects"):
             self.reload_config()
-            return Response(200, setup.projects(self.config))
+            return Response(200, setup.projects(self.config, self.trail.index))
         if route == ("GET", "projects", "preview"):
             return Response(200, setup.project_preview(str(query.get("path") or ""), self.config.path or ui_config_path()))
         if route == ("POST", "projects", "connect"):
             def connect(body):
                 items = body.get("items")
                 on = settings.toggle({"on": body.get("change_checks", False)})
-                with CONFIG_LOCK:
+                path = self.config.path or ui_config_path()
+                with settings_lock(path):
                     result = setup.project_connect(
                         str(body.get("path") or ""), items if isinstance(items, list) else [],
-                        change_checks=on, config_path=self.config.path or ui_config_path())
+                        change_checks=on, config_path=path)
                 self.reload_config()                 # ui.toml may list the project now
                 return result
             return self._setup_step(req, connect)
@@ -518,7 +531,8 @@ class Core:
         if route == ("POST", "projects", "remove"):
             def remove(body):
                 result = setup.project_remove(body.get("project"), reason=body.get("reason"),
-                                              config_path=self.config.path or ui_config_path(), passphrase=req.secret or "")
+                                              config_path=self.config.path or ui_config_path(), passphrase=req.secret or "",
+                                              decision_id=body.get("decision_id"))
                 self.reload_config()
                 return result
             return self._setup_step(req, remove)
@@ -531,10 +545,7 @@ class Core:
                 return result
             return self._setup_step(req, git_init)
         if route == ("POST", "projects", "disconnect"):
-            def disconnect(body):
-                with CONFIG_LOCK:
-                    return self._disconnect(body)
-            return self._setup_step(req, disconnect)
+            return self._setup_step(req, self._disconnect)
         if route == ("POST", "settings", "quality-module"):
             def quality_module(body):
                 result = settings.set_quality_module(self.config.path or ui_config_path(), settings.toggle(body))
@@ -566,22 +577,43 @@ class Core:
             return self._setup_step(req, lambda _body: _desktop_only(), status=501)
         if route == ("POST", "settings", "autostart", "authorize"):
             return self._setup_step(req, _authorize_autostart)
+        # macOS: Claude Code's sign-in for the box, a token kept in the Keychain (claude_login.py); never echoed
+        if route == ("GET", "settings", "claude-login"):
+            from .claude_login import status
+            return Response(200, status())
+        if route[:3] == ("POST", "settings", "claude-login") and route[3:] in ((), ("remove",), ("terminal",)):
+            from . import claude_login
+
+            def claude_sign_in(body):
+                if route[3:] == ("remove",):
+                    return claude_login.remove()
+                if route[3:] == ("terminal",):
+                    return claude_login.open_terminal()
+                token = body.get("token")
+                req.secret = "".join(token.split()) if isinstance(token, str) else None  # kept out of answers, logs
+                return claude_login.save(token)
+            return self._session_change(req, claude_sign_in)
         return problem(404, "not found")
 
     def _disconnect(self, body: dict) -> dict:
         """Stop listing a connected folder (POST /api/projects/disconnect {project}). Its hooks, rules and records
         stay; connecting it again lists it again."""
         from .config import remove_project
-        self.reload_config()
-        folder = body.get("project")
-        try:
-            target = Path(str(folder)).expanduser().resolve() if isinstance(folder, str) and folder else None
-            listed = target is not None and target in {Path(p).expanduser().resolve() for p in self.config.projects}
-        except (OSError, RuntimeError, ValueError):
-            listed = False
-        if not listed or self.config.path is None:
-            raise UsageProblem(Text("ui.project.choose_connected", "Choose a connected project folder."))
-        removed = remove_project(self.config.path, target)
+        from .views.setup import check_no_pending_removal
+
+        path = self.config.path or ui_config_path()
+        with settings_lock(path):
+            self.reload_config()
+            folder = body.get("project")
+            try:
+                target = Path(folder).expanduser().resolve() if isinstance(folder, str) and folder else None
+                listed = target is not None and target in {p.resolve() for p in self.config.projects}
+            except (OSError, RuntimeError, ValueError):
+                listed = False
+            if not listed or self.config.path is None:
+                raise UsageProblem(Text("ui.project.choose_connected", "Choose a connected project folder."))
+            check_no_pending_removal(path, target)
+            removed = remove_project(path, target)
         self.reload_config()
         return {"ok": bool(removed), "root": str(target), "removed": removed}
 

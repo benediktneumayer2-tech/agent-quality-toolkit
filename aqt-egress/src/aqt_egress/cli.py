@@ -82,22 +82,32 @@ def cmd_prune(args) -> int:
 
 
 def cmd_drain(args) -> int:
+    from aqt_evidence.sink import HELD_SPOOL_NOTE
     from .records import drain_spool
     result = drain_spool()
+    print(f"drained {result['drained']} record(s) into the trail, waiting {result['waiting']}, "
+          f"unreadable {result['unreadable']}, refused {result['refused']}")
+    if result.get("refused_path"):
+        print(f"Original lines saved in {result['refused_path']}")
+    for path in result.get("unassigned_paths", []):
+        print(f"Records with no trail identity are kept in {path}")
+    if result.get("unassigned_paths"):
+        print(HELD_SPOOL_NOTE)
     if result.get("error"):
-        print(f"aqt-egress: {result.get('waiting', 0)} record(s) still waiting: {result['error']}", file=sys.stderr)
+        print(f"aqt-egress: {result['error']}", file=sys.stderr)
         return 1
-    print(f"drained {result['drained']} record(s) into the trail")
     return 0
 
 
 def status() -> dict:
     """What ``aqt status`` shows: version, CA, box support, last session."""
+    from aqt_evidence.sink import egress_spool_base, target_spool_status
     from .box import available
     state = egress_state()
     ok, why = available()
     value = {"version": __version__, "ca": (state / "ca" / "mitmproxy-ca-cert.pem").exists(),
-             "box": ok, "box_detail": why, "last_session": None}
+             "box": ok, "box_detail": why, "last_session": None,
+             "spool": target_spool_status(base=egress_spool_base(), nofollow=True)}
     try:
         value["last_session"] = json.loads((state / "last-session.json").read_text())
     except (OSError, ValueError):
@@ -106,6 +116,8 @@ def status() -> dict:
 
 
 def cmd_status(args) -> int:
+    from aqt_evidence.sink import held_spool_summary, refused_spool_summary
+
     value = status()
     if args.json:
         print(json.dumps(value, indent=2))
@@ -115,6 +127,13 @@ def cmd_status(args) -> int:
     print(f"  CA: {'present' if value['ca'] else 'not created yet (the first run creates it)'}")
     print("  last session: " + (f"{last['session']} {last.get('ended', '?')} {last.get('requests', 0)} request(s), "
                                  f"exit {last.get('exit_code')}" if last else "none"))
+    spool = value["spool"]
+    print(f"  spool waiting {spool['waiting']}, unreadable {spool['unreadable']}, refused {spool['refused']}")
+    if spool.get("error"):
+        print(f"  {spool['error']}")
+    for summary in (held_spool_summary(spool), refused_spool_summary(spool)):
+        if summary:
+            print(summary)
     return 0 if value["box"] else 1
 
 

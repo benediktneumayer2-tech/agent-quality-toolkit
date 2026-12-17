@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import html
 
-NON_COMPLIANCE = ("Agent Quality Toolkit supports quality-management practices; it is not a validated system and "
-                  "does not by itself make any process compliant with GMP, GDP, 21 CFR Part 11 or EU Annex 11.")
+NON_COMPLIANCE = ("Agent Quality Toolkit supports quality-management practices. You are responsible for validating your own "
+                  "system for its intended use and meeting applicable GMP, GDP, 21 CFR Part 11 and EU Annex 11 requirements.")
 
 
 def pct(ppm: int | None, digits: int = 1) -> str:

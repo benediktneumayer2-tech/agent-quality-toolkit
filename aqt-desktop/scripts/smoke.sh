@@ -15,6 +15,8 @@
 #        scripts/smoke.sh --dmg FILE           macOS: copies the .app out of the disk image, then runs it
 # SMOKE_RUNS=n runs it n times in the same HOME: the first run is cold (fresh files and HOME), the rest warm.
 set -euo pipefail
+runs="${SMOKE_RUNS:-1}"
+[[ "$runs" =~ ^[1-9][0-9]*$ ]] || { echo "SMOKE_RUNS must be a positive integer" >&2; exit 2; }
 # the real path: Tauri finds no bundled resources for an app started through a symbolic link, such as macOS's
 # /var (-> /private/var), where $TMPDIR lies
 WORK="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/aqt-smoke-XXXXXX")" && pwd -P)"
@@ -49,12 +51,30 @@ cat > "$WORK/bus.conf" <<'EOF'
 EOF
 command -v dbus-run-session >/dev/null && SESSION=(dbus-run-session --config-file="$WORK/bus.conf" --)
 status=0
-for _ in $(seq "${SMOKE_RUNS:-1}"); do
-    isolated ${SESSION[@]+"${SESSION[@]}"} ${DISPLAY_RUN[@]+"${DISPLAY_RUN[@]}"} "${APP[@]}" --smoke >"$WORK/log" 2>&1 \
-        || status=1
-    # xvfb-run merges the app's stderr into stdout: the JSON line goes to stdout, the log only on failure
-    grep '^{"' "$WORK/log" || true
-    [ "$status" -eq 0 ] || { tail -20 "$WORK/log" >&2; break; }
+for ((run = 0; run < runs; run++)); do
+    : > "$WORK/result"
+    : > "$WORK/desktop.log"
+    # xvfb-run merges its child's streams, so redirect the app inside the wrappers.
+    isolated ${SESSION[@]+"${SESSION[@]}"} ${DISPLAY_RUN[@]+"${DISPLAY_RUN[@]}"} \
+        sh -c 'result=$1 log=$2; shift 2; exec "$@" >"$result" 2>"$log"' smoke \
+        "$WORK/result" "$WORK/desktop.log" "${APP[@]}" --smoke >"$WORK/launcher.log" 2>&1 || status=1
+    if ! python3 - "$WORK/result" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as log:
+    lines = [line for line in log if line.startswith("{")]
+if len(lines) != 1:
+    raise SystemExit("expected one desktop smoke result")
+result = json.loads(lines[0])
+timings = [result.get(key) for key in ("core_ready_ms", "first_response_ms", "page_ms")]
+if (result.get("smoke") != "ok" or result.get("error") is not None
+        or any(type(ms) is not int or ms < 0 for ms in timings)):
+    raise SystemExit("desktop smoke result does not report success")
+print(lines[0].rstrip())
+PY
+    then status=1; fi
+    [ "$status" -eq 0 ] || { tail -20 "$WORK/launcher.log" "$WORK/desktop.log" "$WORK/result" >&2; break; }
 done
 if [ "$status" -eq 0 ] && [ "${#AQT[@]}" -gt 0 ]; then
     isolated "${AQT[@]}" --version || status=1
@@ -64,8 +84,12 @@ if [ "$status" -eq 0 ] && [ "${#AQT[@]}" -gt 0 ]; then
     if [ "$code" -le 1 ] && python3 -c 'import json, sys; print("aqt status --json:", json.load(open(sys.argv[1]))["verdict"])' \
             "$WORK/status.json"; then :; else echo "aqt status --json failed (exit $code)" >&2; status=1; fi
     # it works in the caller's folder (an AppImage's AppRun changes into its own)
-    (cd "$WORK/home" && isolated "${AQT[@]}" project status --json >"$WORK/project.json") || true
-    python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["project"] == sys.argv[2]' "$WORK/project.json" \
-        "$(realpath "$WORK/home")" || { echo "aqt project status did not run in the caller's folder" >&2; status=1; }
+    code=0
+    (cd "$WORK/home" && isolated "${AQT[@]}" project status --json >"$WORK/project.json") || code=$?
+    if [ "$code" -gt 1 ] || ! python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["project"] != sys.argv[2])' \
+            "$WORK/project.json" "$(realpath "$WORK/home")"; then
+        echo "aqt project status failed in the caller's folder (exit $code)" >&2
+        status=1
+    fi
 fi
 exit "$status"

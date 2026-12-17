@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0 — 2026-12-17
+
+- End sessions started by AQT before updating. On Windows, the installer now stops the AQT recorder before replacing its runtime. If it names a running program, close it and retry. On Linux and macOS, sign out and back in after updating to load the new recorder.
+- **Connect** names the protected folder when a project overlaps agent data or AQT's own files. Observed starts name the same overlap, and the setup summary checks observation again after a window reload.
+- Connect and `aqt project init` can enable AQT's global pi extension for a folder. Remove unregisters the folder and removes the extension when its last folder is removed.
+- On Linux, `aqt project init` adds Codex recording hooks to `.codex/hooks.json`. It backs up existing settings and `aqt project remove` removes AQT's entries.
+- **Connect** and `aqt project init` also install Codex reporting hooks on macOS and Windows. AQT remembers when it installed them so it can check later sessions.
+- For an existing folder, open **More → Projects** and choose **Add what is missing…** if offered. In Codex, review and trust AQT's hooks with `/hooks`. Check **Projects** for the first report.
+- The macOS app no longer says agents can't reach AQT when its `aqt` command is linked in `/usr/local/bin`. The app started from the Finder lacks that folder on its PATH; the check now adds the folders from `/etc/paths` and `/etc/paths.d` that agents' shells get.
+- Newly created service definitions restart the background recorder after an unexpected exit. Deliberate service stops stay stopped.
+- `aqt setup` names an unreadable `trail.toml` and stops before applying any steps. Setup also reports missing trail metadata when a local log exists and stops if the running writer serves a different trail.
+- Project setup refuses protected folders and symlinks that lead outside the project. If project settings are unreadable, the command names the file and explains how to repair it.
+- `aqt status` shows held-back queues, unreadable and refused counts, and paths to the saved originals. Queues stay visible when the socket changes or trail metadata is missing. A held queue being filed shows an unknown count. Status still waits for the active queue's lock. Backup copies are ignored.
+
+### Known limits
+
+- Install an update when no agent is working: tool calls made during the update are not recorded. On Windows the installer waits for a session that AQT started and asks you to close it; it never ends it.
+- On Windows, setup can say that AQT cannot observe a session even when it can. Open **Sessions** to check what you can start.
+- In sessions that AQT starts, pi does not read the project's own `.pi/settings.json`.
+- pi can continue without a warning if AQT cannot record. On macOS, pi has been checked in CI only.
+
 ## 0.4.0 — 2026-12-04
 
 ### New

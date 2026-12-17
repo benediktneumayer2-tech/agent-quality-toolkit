@@ -204,6 +204,34 @@ div.act-line { grid-template-columns: 4.6em 18px minmax(0, 1fr); cursor: default
 .act-list .group { margin-top: 18px; }
 .act-project-start { max-width: 560px; margin: 0 0 16px; }
 
+/* ---- macOS: Claude Code's sign-in for the box (the start keys, the first-run start, Settings › Observation). Two
+   numbered steps: run claude setup-token in Terminal, paste the token. The numbers are drawn, the words say it too. ---- */
+.cl-panel { margin-top: 12px; padding: 12px 14px 14px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-m); }
+.cl-head { display: flex; align-items: center; gap: 8px; color: var(--text-1); }
+.cl-head .ic { width: var(--icon-m); height: var(--icon-m); flex: none; color: var(--accent); }
+.cl-title { margin: 0; font: var(--type-title-s); color: var(--text-1); }
+.cl-title:focus-visible { outline: var(--focus-w) solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+.cl-why { margin: 6px 0 0; font: var(--type-body-s); color: var(--text-2); max-width: 62ch; }
+.cl-steps { margin: 12px 0 0; padding: 0; list-style: none; counter-reset: cl-step; display: grid; gap: 14px; }
+.cl-steps > li { counter-increment: cl-step; display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 10px; align-items: start; }
+.cl-steps > li > * { grid-column: 2; }
+.cl-steps > li::before {
+  content: counter(cl-step); grid-column: 1; grid-row: 1 / span 3; width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center; border: 1px solid var(--rule-strong); background: var(--surface-1);
+  font: 600 calc(12px * var(--density))/1 var(--font-ui); color: var(--text-1);
+}
+.cl-step { display: block; margin: 2px 0 8px; font: var(--type-body-m); color: var(--text-1); }
+.cl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cl-row .command { flex: 1 1 auto; margin: 0; }
+.cl-row .command code { white-space: nowrap; }
+.cl-token { flex: 1 1 14rem; min-width: 0; min-height: var(--row); padding: 9px 12px; font: 400 var(--fs-body-m)/1.2 var(--font-mono); }
+.cl-hint { margin: 6px 0 0; font: var(--type-body-s); color: var(--text-2); max-width: 62ch; }
+.cl-out .result { margin-top: 10px; }
+.cl-anyway { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 12px; }
+.cl-anyway .cl-hint { margin: 0; }
+.cl-setting .setting-effect + .cl-steps-box, .cl-setting .error-box { margin-top: 10px; }
+.cl-keys { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+
 /* ---- A2: two lanes. The agent's account is dashed and violet ("Agent said", a speech glyph, no lamp: nobody
    observed it); what AQT saw keeps the plate's solid rows, lamps and the eye. Rows the agent did not report sit under
    a "Not in the agent's account" label. Colour never carries this alone: the words and the glyphs say it too. ---- */

@@ -10,10 +10,12 @@ from __future__ import annotations
 import os
 import re
 import time
+from copy import deepcopy
 from datetime import UTC, date, datetime
 from typing import Any
 
 from .canonical import CanonicalError, canonical_json, content_hash
+from .messages import Text
 
 SPEC_VERSION = "0.1"
 ACTOR_KINDS = frozenset({"human", "agent", "service"})
@@ -29,6 +31,10 @@ _TYPE = re.compile(r"[a-z0-9-]+\.[a-z0-9_.-]+")
 _ID = re.compile(r"rec_[0-9a-f]{28}")
 _HASH = re.compile(r"sha256:[0-9a-f]{64}")
 _KEY_ID = re.compile(r"ed25519:[0-9a-f]{16}")
+# Claude Code's OAuth access and refresh tokens (sk-ant-oat01-…, sk-ant-ort01-…). No record holds one: an agent can
+# print the token it signs in with, and commands, tool arguments and their output reach records.
+SECRET_TOKEN = re.compile(r"sk-ant-o[ar]t\d\d-[A-Za-z0-9_-]+")
+HIDDEN = "[hidden]"
 _TIME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,6})?Z")
 
 
@@ -64,11 +70,44 @@ def subject(kind: str, ref: str, *, sha256: str | None = None) -> dict:
     return value
 
 
+def hide_secrets(value: Any) -> Any:
+    """``value`` with every SECRET_TOKEN replaced by HIDDEN: strings anew, dicts and lists in place."""
+    if isinstance(value, str):
+        return SECRET_TOKEN.sub(HIDDEN, value) if "sk-ant-o" in value else value
+    if isinstance(value, dict):
+        for key in list(value):
+            item = hide_secrets(value[key])
+            masked = hide_secrets(key)
+            if masked != key:
+                del value[key]
+            value[masked] = item
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            value[index] = hide_secrets(item)
+    elif isinstance(value, tuple):
+        return tuple(hide_secrets(item) for item in value)
+    return value
+
+
+class SecretTextError(ValueError):
+    def __init__(self) -> None:
+        super().__init__(Text("evidence.record.secret_text", "Remove the secret-looking text before signing."))
+
+
+def reject_secret_text(value: Any) -> None:
+    """Refuse to bind content that the record masker would change."""
+    if hide_secrets(deepcopy(value)) != value:
+        raise SecretTextError()
+
+
 def new_record(type: str, actor: dict, action: str, *, subject: dict | None = None,
                reason: str | None = None, meaning: str | None = None, before: dict | None = None,
                after: dict | None = None, links: list[dict] | None = None, data: dict | None = None,
                tz: str | None = None, time: str | None = None) -> dict:
-    """Create a record. ``time`` defaults to now; an audit-trail writer may restamp it."""
+    """Create a record from a copy. Mask tokens in unsigned records and refuse masking with a detached signature.
+
+    ``time`` defaults to now; an audit-trail writer may restamp it.
+    """
     record: dict[str, Any] = {
         "aqt": SPEC_VERSION, "id": new_id(), "type": type, "time": time or utc_now(),
         "actor": actor, "action": action,
@@ -77,10 +116,14 @@ def new_record(type: str, actor: dict, action: str, *, subject: dict | None = No
                        ("reason", reason), ("meaning", meaning), ("links", links), ("data", data)):
         if value is not None:
             record[key] = value
-    errors = validate_record(record)
+    masked = hide_secrets(deepcopy(record))
+    signature = data.get("signature") if isinstance(data, dict) else None
+    if isinstance(signature, dict) and "statement" in signature and masked != record:
+        raise SecretTextError()
+    errors = validate_record(masked)
     if errors:
         raise ValueError("; ".join(errors))
-    return record
+    return masked
 
 
 def unsigned(record: dict) -> dict:

@@ -1,9 +1,8 @@
 """Records: built on the proxy's event loop, appended by one background thread.
 
 Records go where ``aqt_evidence.open_sink()`` sends them (spec section 10.1): to the aqt-trail writer
-when one runs, else to the fallback file. While a trail's writer does not answer, they wait in
-aqt-egress's **own** spool (``$XDG_STATE_HOME/aqt/egress/spool.jsonl``, hidden in the box and opened
-without following symlinks), never in the shared spool, which the box can write for its hooks.
+when one runs, else to the fallback file. While a trail's writer is unavailable, they wait in
+aqt-egress's **own** queue for that trail, hidden in the box and opened without following symlinks.
 ``drain_spool`` moves them into the trail later (at the start and end of each session, and with
 ``aqt egress drain``). The writer attributes the records to this process; what the box sent is in
 ``data.process``.
@@ -11,37 +10,29 @@ without following symlinks), never in the shared spool, which the box can write 
 
 from __future__ import annotations
 
-import json
-import os
 import queue
 import sys
 import threading
 from pathlib import Path
 
-from aqt_evidence import SinkUnavailable, SocketSink, actor, canonical_json, new_record, open_sink, platform
+from aqt_evidence import SinkError, SinkUnavailable, SocketSink, actor, canonical_json, new_record, open_sink, validate_record
+from aqt_evidence.sink import (SpoolWriteError, WriterIdentityError, append_spool_bytes, append_to_writer,
+                               egress_spool_base, local_trail_id, selected_spool, spool_batch, spool_for_target,
+                               trail_metadata_path, unassigned_spools)
 
-from .settings import egress_state, private_dir
+from .settings import private_dir
 
 ACTOR = actor("service", "service:aqt-egress")
-SPOOL_NAME = "spool.jsonl"
 
 
 def spool_path() -> Path:
-    return egress_state() / SPOOL_NAME
-
-
-def _open_spool(path: Path, flags: int) -> int:
-    private_dir(path.parent)
-    return platform.open_nofollow(path, flags | platform.O_CLOEXEC, 0o600)
+    return selected_spool(egress_spool_base())
 
 
 def spool_append(record: dict, path: Path | None = None) -> None:
-    fd = _open_spool(path or spool_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-    with os.fdopen(fd, "ab") as handle:
-        platform.lock(handle)
-        handle.write(canonical_json(record) + b"\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    path = path or spool_path()
+    private_dir(path.parent)
+    append_spool_bytes(path, canonical_json(record) + b"\n", nofollow=True)
 
 
 class EgressSink:
@@ -49,7 +40,7 @@ class EgressSink:
 
     def __init__(self, sink=None, *, spool: Path | None = None):
         sink = sink if sink is not None else open_sink()
-        self.spool = spool or spool_path()
+        self.spool = spool or egress_spool_base()
         self.socket = SocketSink(sink.path, spool=False) if isinstance(sink, SocketSink) else None
         self.other = None if self.socket else sink
 
@@ -58,36 +49,50 @@ class EgressSink:
         if self.other is not None:
             self.other.append(record)
             return "file"
+        log_id = socket_path = None
         try:
-            self.socket.append(record)
+            log_id = local_trail_id(trail_metadata_path())
+            socket_path = self.socket.path
+            append_to_writer(self.socket.request, record, log_id)
             return "trail"
-        except SinkUnavailable:
-            spool_append(record, self.spool)
+        except (SinkUnavailable, WriterIdentityError):
+            errors = validate_record(record)
+            if errors:
+                raise SinkError("; ".join(errors))
+            path = spool_for_target(self.spool, log_id, socket_path=socket_path)
+            try:
+                spool_append(record, path)
+            except OSError as error:
+                raise SpoolWriteError(path, error) from error
             return "spooled"
 
 
 def drain_spool(sink: EgressSink | None = None) -> dict:
     """Send the records waiting in aqt-egress's spool to the trail writer ({"op": "drain"})."""
     sink = sink or EgressSink()
-    if sink.socket is None or not sink.spool.exists():
-        return {"drained": 0}
-    fd = _open_spool(sink.spool, os.O_RDWR)
-    with os.fdopen(fd, "r+b") as handle:
-        platform.lock(handle)
-        entries = [json.loads(line) for line in handle.read().splitlines() if line.strip()]
-        if not entries:
-            return {"drained": 0}
-        try:
-            answer = sink.socket.request({"op": "drain", "records": entries, "source": "aqt-egress spool"})
-        except SinkUnavailable as error:
-            return {"drained": 0, "waiting": len(entries), "error": str(error)}
-        if not answer.get("ok"):
-            return {"drained": 0, "waiting": len(entries), "error": answer.get("message", "drain refused")}
-        handle.seek(0)
-        handle.truncate()
-        handle.flush()
-        os.fsync(handle.fileno())
-    return {"drained": len(entries), "appended": answer.get("appended", 0)}
+    try:
+        log_id = local_trail_id(trail_metadata_path())
+        if log_id is None:
+            result = {"waiting": 0, "unreadable": 0, "refused": 0}
+        else:
+            path = spool_for_target(sink.spool, log_id)
+            with spool_batch(path, nofollow=True) as batch:
+                if sink.socket is not None:
+                    result = batch.send(sink.socket.request, source="aqt-egress spool", log_id=log_id)
+                else:
+                    result = batch.counts()
+                    if batch.lines:
+                        result["error"] = "no writer socket configured"
+        retained = unassigned_spools(sink.spool, socket_path=sink.socket.path if sink.socket else None)
+        if retained:
+            result["unassigned_paths"] = retained
+    except WriterIdentityError as error:
+        return {"drained": 0, "waiting": None, "unreadable": None, "refused": None, "error": str(error)}
+    except OSError as error:
+        return {"drained": 0, "waiting": None, "unreadable": None, "refused": None,
+                "error": f"could not drain private spool: {error}"}
+    drained = result["appended"] + result["already_stored"] if result.get("ok") else 0
+    return {"drained": drained, **result}
 
 
 class RecordWriter:
@@ -143,6 +148,7 @@ class RecordWriter:
         while True:
             item = self.queue.get()
             if item is None:
+                self.queue.task_done()
                 return
             try:
                 if callable(item):
@@ -150,8 +156,10 @@ class RecordWriter:
                     item = self.record(type_, action, data, subject=subject, links=links)
             except Exception as error:  # noqa: BLE001
                 self._failed(f"{type(error).__name__}: {error}", "deferred record")
-                continue
-            self.append_now(item)
+            else:
+                self.append_now(item)
+            finally:
+                self.queue.task_done()
 
     def close(self, timeout: float = 30.0) -> None:
         """Write what is queued; what is still queued after ``timeout`` counts as lost."""

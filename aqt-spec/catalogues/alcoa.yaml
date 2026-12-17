@@ -39,7 +39,7 @@ items:
   - id: alcoa:accurate
     clause: Accurate
     title: Accurate
-    paraphrase: Records truthfully represent the facts; accuracy rests on qualified and validated equipment and systems, controlled procedures and data review, deviation management and trained staff.
+    paraphrase: Records truthfully represent the facts. Accuracy rests on qualification and validation of equipment and systems, controlled procedures and data review, deviation management and trained staff.
     supported_by: [spec.chain, spec.signature, trail.verify-export, change.receipts]
     user_must: Verify the trail regularly and investigate any break.
     verified: true

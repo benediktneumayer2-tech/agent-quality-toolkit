@@ -17,7 +17,9 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from aqt_evidence import actor, new_record, open_sink, platform, state_dir
+from aqt_evidence import (SECRET_TOKEN, JsonlSink, SinkError, actor, new_record, open_sink, platform, read_jsonl,
+                          record_content_hash, state_dir)
+from aqt_trail.importers import mask_argv
 
 from .activity_events import stamp
 from .views import ViewProblem
@@ -29,10 +31,13 @@ SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 LEGACY_REASONS = {"harness exited": "harness_exited", "stopped by you": "stopped", "AQT quit": "aqt_quit",
                   "tracer lost": "tracer_lost", "launcher lost": "tracer_lost", "network recorder lost": "tracer_lost"}
 ACTOR = actor("service", "service:aqt-activity")
+HIDDEN = b"[hidden]"
+SECRET_BYTES = re.compile(SECRET_TOKEN.pattern.encode())
 
 MESSAGES = {
     "activity_linux": ("Observed sessions need Linux.", "Beobachtete Sitzungen erfordern Linux."),
-    "activity_codex_linux": ("Observed Codex sessions need Linux.", "Beobachtete Codex-Sitzungen erfordern Linux."),
+    "activity_codex_linux": ("Start observed Codex sessions on Linux or macOS.",
+                             "Starte beobachtete Codex-Sitzungen unter Linux oder macOS."),
     "activity_egress": ("AQT’s network recorder is unavailable.", "Die Netzwerkaufzeichnung von AQT ist nicht verfügbar."),
     "activity_strace": ("Program tracing needs strace with --kill-on-exit.",
                         "Die Programmaufzeichnung benötigt strace mit --kill-on-exit."),
@@ -41,8 +46,15 @@ MESSAGES = {
     "activity_terminal": ("AQT could not start a system terminal.", "AQT konnte kein Systemterminal starten."),
     "activity_harness": ("AQT could not find the selected agent.", "AQT konnte den ausgewählten Agenten nicht finden."),
     "activity_project": ("Choose a connected project folder.", "Wähle einen verbundenen Projektordner."),
-    "activity_grants": ("The project overlaps folders that AQT keeps outside the box.",
-                        "Der Projektordner überschneidet sich mit Ordnern, die AQT außerhalb der Box hält."),
+    "activity_grants": ("A folder this session needs overlaps {path}, which AQT keeps outside the box.",
+                        ("Ein Ordner, den diese Sitzung benötigt, überschneidet sich mit {path}. "
+                         "AQT hält diesen Pfad außerhalb der Box.")),
+    "activity_project_overlap": (
+        ("This folder overlaps {path}, which AQT keeps outside the box. "
+         "Choose your project folder, for example the one you open in your editor."),
+        ("Der gewählte Ordner überschneidet sich mit {path}. AQT hält diesen Pfad außerhalb der Box. "
+         "Wähle deinen Projektordner, zum Beispiel den Ordner, den du im Editor öffnest."),
+    ),
     "activity_grant_input": ("Choose an existing folder and how the agent may use it.",
                              "Wähle einen vorhandenen Ordner und wie der Agent ihn nutzen darf."),
     "home_folder": ("Choose a folder inside your home folder.", "Wähle einen Ordner innerhalb deines Home-Ordners."),
@@ -59,8 +71,10 @@ MESSAGES = {
     "not_allowed": ("This folder is no longer allowed.", "Dieser Ordner ist nicht mehr freigegeben."),
     "activity_socket_scan": ("AQT could not check a folder for local sockets.",
                              "AQT konnte einen Ordner nicht auf lokale Sockets prüfen."),
-    "activity_harness_choice": ("Choose Claude Code or Codex.", "Wähle Claude Code oder Codex."),
-    "activity_harness_macos": ("Choose Claude Code on macOS.", "Wähle Claude Code unter macOS."),
+    "activity_harness_choice": ("Choose Claude Code, Codex or pi.", "Wähle Claude Code, Codex oder pi."),
+    "activity_pi_node": ("Install Node.js to start pi.", "Installiere Node.js, um pi zu starten."),
+    "activity_pi_git_bash": ("Install Git for Windows to give pi Git Bash.", "Installiere Git für Windows, damit pi Git Bash nutzen kann."),
+    "activity_harness_macos": ("Choose Start Codex, observed on macOS.", "Wähle Codex beobachtet starten unter macOS."),
     "activity_read_only": ("Observed sessions cannot be changed in read-only mode.",
                            "Im schreibgeschützten Modus können beobachtete Sitzungen nicht geändert werden."),
     "activity_events_query": ("Check the event cursor, page size, and source filter.",
@@ -81,20 +95,39 @@ MESSAGES = {
     "activity_start": ("AQT could not start the observed session.", "AQT konnte die beobachtete Sitzung nicht starten."),
     "activity_seen": ("Only a lost or unobserved session can be marked as seen.",
                       "Nur eine verlorene oder nicht beobachtete Sitzung kann als gesehen markiert werden."),
+    "claude_login_macos": ("Claude Code needs its own sign-in for the box on macOS only.",
+                           "Claude Code braucht nur unter macOS eine eigene Anmeldung für die Box."),
+    "claude_login_input": ("Paste the whole token that claude setup-token showed. It starts with sk-ant-oat.",
+                           "Füge das ganze Token ein, das claude setup-token angezeigt hat. Es beginnt mit sk-ant-oat."),
+    "claude_login_api_key": ("This is an API key. Paste the sign-in token that claude setup-token showed. It starts "
+                             "with sk-ant-oat.",
+                             "Das ist ein API-Schlüssel. Füge das Anmelde-Token ein, das claude setup-token angezeigt "
+                             "hat. Es beginnt mit sk-ant-oat."),
+    "claude_login_keychain": ("AQT could not use your Keychain. Unlock it in Keychain Access, then try again.",
+                              "AQT konnte deinen Schlüsselbund nicht verwenden. Entsperre ihn in der "
+                              "Schlüsselbundverwaltung und versuche es dann erneut."),
 }
 
 COUNT_KEYS = (*COVERAGE, "tools", "unmatched", "runs_later")
 
 
-def words(code: str) -> dict:
+def words(code: str, path: str | None = None) -> dict:
     en, de = MESSAGES[code]
-    return {"message": en, "message_code": code, "message_args": {}, "message_de": de}
+    return {"message": en.format(path=path or "a protected location"), "message_code": code,
+            "message_args": {"path": path} if path is not None else {},
+            "message_de": de.format(path=path or "einem geschützten Pfad")}
 
 
 class ActivityProblem(ViewProblem):
-    def __init__(self, code: str, status: int = 503):
-        self.code, self.status = code, status
-        super().__init__(MESSAGES[code][0])
+    def __init__(self, code: str, status: int = 503, *, path: str | None = None):
+        self.code, self.status, self.path = code, status, path
+        super().__init__(words(code, path)["message"])
+
+
+def startup_failure(error: Exception) -> dict:
+    if isinstance(error, ActivityProblem):
+        return {"code": error.code, "path": error.path}
+    return {"code": "activity_start"}
 
 
 def folder() -> Path:
@@ -117,6 +150,20 @@ def _write_private(path: Path, data: bytes) -> None:
         handle.write(data)
 
 
+def _read_replaced(path: Path) -> bytes:
+    # On Windows, os.replace keeps the new file open with delete access for a moment. A read opened
+    # without delete sharing (all of Python's) then fails with a sharing violation, a PermissionError.
+    # Wait about half a second for that handle; a lasting denial is raised.
+    for _ in range(50):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            if not platform.IS_WINDOWS:
+                raise
+            time.sleep(.01)
+    return path.read_bytes()
+
+
 def _observation_fields(session: dict) -> dict:
     fields = {}
     if "platform" in session or "reads" in session.get("coverage", {}):
@@ -125,6 +172,31 @@ def _observation_fields(session: dict) -> dict:
     if "process_total" in session.get("counts", {}):
         fields["counts"] = {"process_total": session["counts"]["process_total"]}
     return fields
+
+
+def _end_in_file(path: Path, record: dict) -> bool:
+    # Recovery may follow a crash after the append. Only the socket writer deduplicates IDs.
+    try:
+        for existing in read_jsonl(path):
+            if isinstance(existing, dict) and existing.get("id") == record["id"]:
+                if existing != record:
+                    raise SinkError("The session end record ID is already in use.")
+                return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def _accepted_spooled_end(session: dict, index) -> dict | None:
+    if index is None or not (record := session.get("_pending_end_record")):
+        return None
+    try:
+        stored = index.find(record["id"])
+        if stored is not None and record_content_hash(stored) == record_content_hash(record):
+            return stored
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 class SessionLog:
@@ -138,6 +210,7 @@ class SessionLog:
         self.seq = 0
         self.launcher_fd: int | None = None
         self._journal_fd: int | None = None
+        self._hidden: tuple[bytes, ...] = ()
 
     @contextmanager
     def claim(self, *, create: bool = True):
@@ -180,10 +253,23 @@ class SessionLog:
                 rows[item["update"]].update(item["fields"])
         return rows, "sha256:" + hashlib.sha256(raw).hexdigest()
 
+    def hide(self, secret: str) -> None:
+        """Never write ``secret`` (the box sign-in): a command line or file change holding it is written with HIDDEN."""
+        self._hidden = (*self._hidden, secret.encode())
+
+    def _private(self, data: bytes) -> bytes:
+        """The line as written: the known secret and every Claude Code OAuth token (on any platform) as HIDDEN."""
+        for secret in self._hidden:
+            data = data.replace(secret, HIDDEN)
+        return SECRET_BYTES.sub(HIDDEN, data) if b"sk-ant-o" in data else data
+
     def _append(self, row: dict) -> None:
         if self._journal_fd is None:
             raise RuntimeError("the activity journal requires an active lock")
-        remaining = memoryview(_dump(row))
+        fields = row["fields"] if "update" in row else row
+        if argv := fields.get("argv"):
+            fields["argv"] = mask_argv(argv, replacement=HIDDEN.decode())
+        remaining = memoryview(self._private(_dump(row)))
         while remaining:
             remaining = remaining[os.write(self._journal_fd, remaining):]
 
@@ -199,14 +285,14 @@ class SessionLog:
             self._append({"update": seq, "fields": fields})
 
     def metadata(self) -> dict:
-        session = json.loads(self.header.read_bytes())
+        session = json.loads(_read_replaced(self.header))
         if session.get("end_reason") in LEGACY_REASONS:
             session["end_reason"] = LEGACY_REASONS[session["end_reason"]]
         return session
 
     def save(self, session: dict) -> None:
         temp = self.header.with_suffix(".tmp")
-        _write_private(temp, _dump(session))
+        _write_private(temp, self._private(_dump(session)))
         if platform.IS_WINDOWS:
             # The CRT may briefly deny delete sharing while a concurrent reader reads the header.
             for _ in range(10):
@@ -257,9 +343,27 @@ class SessionLog:
         counts = {**session.get("counts", {}), **self.counts(rows)}
         observed = "none" if session.get("observed") == "none" else observation(coverage, session.get("late_sockets"))
         session.update(state=state, ended=ended, end_reason=reason, coverage=coverage,
-                       observed=observed, counts=counts, log_hash=digest)
+                       observed=observed, counts=counts, log_hash=digest, end_proof="pending")
+        session["_pending_end_record"] = self._anchor_record("ended", session, start_record=start_record)
         self.save(session)
-        self.anchor("ended", session, start_record=start_record)
+        # Send the saved content, including any redaction done by save().
+        self._deliver_end(self.metadata())
+
+    def _deliver_end(self, session: dict, *, retry: bool = False) -> None:
+        if record := session.get("_pending_end_record"):
+            try:
+                sink = open_sink()
+                if not (retry and isinstance(sink, JsonlSink) and _end_in_file(sink.path, record)):
+                    sink.append(record)
+                if getattr(sink, "last_spooled", False):
+                    session["end_proof"] = "spooled"
+                else:
+                    del session["_pending_end_record"]
+                    session["end_proof"] = "not_recorded" if isinstance(sink, JsonlSink) else "delivered"
+                self.save(session)
+            except (OSError, SinkError):
+                # Recovery can resend the saved record if the sink fails to acknowledge it.
+                pass
 
     def clear_runtime(self) -> None:
         # Session scratch and the copied profile can contain credentials.
@@ -270,15 +374,18 @@ class SessionLog:
             shutil.rmtree(self.directory / name, ignore_errors=True)
 
     def anchor(self, action: str, session: dict, *, start_record: str | None = None) -> str:
-        digest = session["log_hash"]
-        record = new_record("activity.session", ACTOR, action,
-                            subject={"kind": "activity.session", "ref": session["id"], "sha256": digest},
-                            data={**{key: session[key] for key in ("id", "project", "harness", "state", "log_hash",
-                                                                  "started", "ended", "end_reason")},
-                                  **self.platform_fields(session)},
-                            links=[{"rel": "session", "ref": start_record}] if start_record else None)
+        record = self._anchor_record(action, session, start_record=start_record)
         open_sink().append(record)
         return record["id"]
+
+    def _anchor_record(self, action: str, session: dict, *, start_record: str | None = None) -> dict:
+        digest = session["log_hash"]
+        return new_record("activity.session", ACTOR, action,
+                          subject={"kind": "activity.session", "ref": session["id"], "sha256": digest},
+                          data={**{key: session[key] for key in ("id", "project", "harness", "state", "log_hash",
+                                                                "started", "ended", "end_reason")},
+                                **self.platform_fields(session)},
+                          links=[{"rel": "session", "ref": start_record}] if start_record else None)
 
     @staticmethod
     def platform_fields(session: dict) -> dict:
@@ -289,10 +396,20 @@ class SessionLog:
         return fields
 
     def recover(self) -> None:
-        if not self.header.is_file() or self.metadata()["state"] != "running":
+        if not self.header.is_file():
+            return
+        session = self.metadata()
+        if session["state"] != "running" and session.get("end_proof") != "pending":
             return
         with self.claim() as claimed:
-            if not claimed or self.metadata()["state"] != "running":
+            if not claimed:
+                return
+            session = self.metadata()
+            if session.get("end_proof") == "pending":
+                self._deliver_end(session, retry=True)
+                self.clear_runtime()
+                return
+            if session["state"] != "running":
                 return
             with self.events.open("r+b") as handle:
                 raw = handle.read()
@@ -301,7 +418,6 @@ class SessionLog:
             rows, _ = self.read()
             self.seq = max(rows, default=0)
             ended = stamp()
-            session = self.metadata()
             for seq, row in rows.items():
                 if row["source"] == "program" and row["ended"] is None:
                     fields = {"exit_known": False} if session.get("platform") == "windows" else {}
@@ -321,7 +437,7 @@ class SessionLog:
         except FileNotFoundError:
             return False
 
-    def view(self) -> dict:
+    def view(self, *, index=None) -> dict:
         session = self.metadata()
         if session["state"] == "running":
             rows, digest = self.read()
@@ -339,7 +455,11 @@ class SessionLog:
                     state, reason = interrupted(session)
                     session.update(state=state, ended=stamp(self.events.stat().st_mtime), end_reason=reason,
                                    coverage=dict.fromkeys(session.get("coverage", COVERAGE), "off"),
-                                   observed="none" if state == "ended" else "partial")
+                                   observed="none" if state == "ended" else "partial", end_proof="pending")
+        if session.get("end_proof") == "spooled":
+            # Keep polling the trail for the saved proof's ID. The spool owns delivery.
+            session["end_proof"] = "delivered" if _accepted_spooled_end(session, index) else "pending"
+        session.pop("_pending_end_record", None)
         if not all(key in session.get("counts", {}) for key in COUNT_KEYS):
             session["counts"] = {**session.get("counts", {}), **self.counts(self.read()[0])}
         if session.get("observed") == "none":
@@ -372,7 +492,7 @@ class OutsideSession:
 
     def __init__(self, sid: str, record: dict):
         hook = record["_hook"]
-        self.session = {"id": sid, "project": hook["cwd"], "harness": "claude", "harness_version": hook["version"],
+        self.session = {"id": sid, "project": hook["cwd"], "harness": hook["harness"], "harness_version": hook["version"],
                         "started": record["time"], "ended": None, "state": "ended", "observed": "none", "origin": "outside",
                         "coverage": dict.fromkeys(COVERAGE, "off"), "grants": [], "notes": [],
                         "log_hash": None, "end_reason": None}
@@ -383,11 +503,16 @@ class OutsideSession:
         if action == "session.end":
             self.session["ended"] = record["time"]
         call_id = hook["call_id"]
-        if not call_id or not hook["tool"] or action not in ("tool.call", "tool.result", "hook.posttoolusefailure"):
+        if not call_id or not hook["tool"] or action not in ("tool.call", "tool.result", "tool.refused", "hook.posttoolusefailure"):
             return
         row = self.tools.setdefault(call_id, {"seq": len(self.tools) + 1, "t": record["time"], "source": "tool",
-                                              "tool": hook["tool"], "call_id": call_id, "summary": "", "result": None})
-        if action != "tool.call":
+                                              "tool": hook["tool"], "call_id": call_id, "summary": hook["summary"], "result": None})
+        for field in ("tool_origin", "parent_call_id"):
+            if hook[field]:
+                row[field] = hook[field]
+        if action == "tool.refused":
+            row["result"] = "refused"
+        elif action != "tool.call":
             row["result"] = "error" if hook["error"] or action == "hook.posttoolusefailure" else "ok"
 
     def view(self) -> dict:
@@ -521,7 +646,10 @@ class Sessions:
                 if isinstance(managed, str) and LAUNCHED_ID.fullmatch(managed):
                     sid = managed  # An explicitly unobserved launch has its own session header.
                 else:
-                    sid = "outside-" + hashlib.sha256(str(native or record["id"]).encode()).hexdigest()[:20]
+                    source = str(native or record["id"])
+                    if hook["harness"] == "pi":
+                        source = f"pi:{source}"
+                    sid = "outside-" + hashlib.sha256(source.encode()).hexdigest()[:20]
                 if sid not in sessions:
                     sessions[sid] = OutsideSession(sid, record)
                 sessions[sid].add(record)
@@ -533,7 +661,10 @@ class Sessions:
                 if SESSION_ID.fullmatch(path.name) and (path / "session.json").is_file())
 
     def _view(self, log: SessionLog | OutsideSession) -> dict:
-        session = log.view()
+        if isinstance(log, SessionLog) and self.trail is not None:
+            session = log.view(index=self.trail.index)
+        else:
+            session = log.view()
         if session.get("origin") == "aqt" and (reported := self._outside().get(session["id"])):
             session["counts"] = reported.view()["counts"]
         return session
@@ -561,7 +692,7 @@ class Sessions:
     def check(self, session: str) -> dict:
         """The log check: the session log's hash now against the one AQT wrote to the audit trail. ``state`` is
         ``match``, ``differs`` (the log changed after it was recorded), ``running`` (the end is recorded when it
-        ends), ``not_recorded`` (no record of its end in the trail yet, e.g. still waiting in the spool) or
+        ends), ``pending`` (the saved end proof awaits acceptance), ``not_recorded`` (the trail has no end proof) or
         ``no_log`` (a session started outside AQT has only the agent's own records)."""
         log = self.get(session)
         if isinstance(log, OutsideSession):
@@ -571,18 +702,21 @@ class Sessions:
         found = None
         if self.trail is not None:
             index = self.trail.index
-            for row in reversed(index.refresh()):
-                if row["type"] == "activity.session" and (row["subject"] or {}).get("ref") == meta["id"]:
-                    found = index.full(row)
-                    break
+            if meta.get("end_proof") == "spooled":
+                found = _accepted_spooled_end(meta, index)
+            else:
+                for row in reversed(index.refresh()):
+                    if row["type"] == "activity.session" and (row["subject"] or {}).get("ref") == meta["id"]:
+                        found = index.full(row)
+                        break
         out = {"id": meta["id"], "log_hash": digest}
         if found is not None:
             out.update(record=found.get("id"), recorded_at=found.get("time"), recorded_action=found.get("action"),
                        recorded_hash=(found.get("subject") or {}).get("sha256") or (found.get("data") or {}).get("log_hash"))
         if meta["state"] == "running":
-            out["state"] = "running"
+            out["state"] = "running" if log.launcher_alive() else "pending"
         elif found is None or found.get("action") != "ended":
-            out["state"] = "not_recorded"
+            out["state"] = "pending" if meta.get("end_proof") in ("pending", "spooled") else "not_recorded"
         else:
             out["state"] = "match" if out["recorded_hash"] == digest else "differs"
         return out
@@ -641,7 +775,7 @@ class Sessions:
         for log in self._logs():
             session = log.metadata()
             state = session["state"]
-            if state == "running" and not log.launcher_alive():
+            if (state == "running" or session.get("end_proof") == "pending") and not log.launcher_alive():
                 if repair:
                     log.recover()
                 state = log.metadata()["state"]
@@ -654,17 +788,19 @@ class Sessions:
     def start(self, project, harness, connected, *, observe: bool = True) -> str:
         if not (platform.IS_LINUX or platform.IS_WINDOWS or platform.IS_MACOS):
             raise ActivityProblem("activity_linux", 501)
-        if harness not in ("claude", "codex"):
+        if harness not in ("claude", "codex", "pi"):
             raise ActivityProblem("activity_harness_choice", 400)
-        if platform.IS_MACOS and harness != "claude":
+        if platform.IS_MACOS and harness == "codex" and not observe:
             raise ActivityProblem("activity_harness_macos", 501)
-        from .activity_grants import connected_project
+        from .activity_grants import connected_project, safe_grant
         selected = connected_project(project, connected)
+        if observe:
+            safe_grant(selected, Path.home().resolve())
         if platform.IS_WINDOWS:
-            if harness != "claude":
+            if harness == "codex":
                 raise ActivityProblem("activity_codex_linux", 501)
             from .activity_windows import start
-            return start(selected, observe=observe)
+            return start(selected, harness=harness, observe=observe)
         try:
             if observe:
                 from .box_setup import box_status
@@ -700,11 +836,12 @@ class Sessions:
                     raise ActivityProblem("activity_start")
                 conn.settimeout(90)
                 with conn.makefile("rb") as hello:
-                    response = json.loads(hello.readline(4096))
+                    response = json.loads(hello.readline(65536))
             except (OSError, ValueError) as error:
                 raise ActivityProblem("activity_start") from error
         if response.get("ready") is not True:
-            raise ActivityProblem(response.get("code") if response.get("code") in MESSAGES else "activity_start")
+            code = response.get("code")
+            raise ActivityProblem(code if code in MESSAGES else "activity_start", path=response.get("path"))
         return session
 
     def stop(self, session: str) -> dict:

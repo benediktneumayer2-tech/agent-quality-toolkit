@@ -105,7 +105,7 @@
   function session() {
     return { mode: ACT.readOnly ? { decisions: false, explicit: false, markers: ["CLAUDECODE"], harness: "claude", reason: "an AI agent started this window (CLAUDECODE)" }
       : { decisions: true, explicit: false, markers: [], reason: "" },
-    version: "0.4.0", installed: { aqt_quarantine: true, aqt_signoff: true, aqt_change: true }, install: {}, projects: D.projects };
+    version: "0.5.0", installed: { aqt_quarantine: true, aqt_signoff: true, aqt_change: true }, install: {}, projects: D.projects };
   }
   ACT.answer = answer;
   ACT.data = D;

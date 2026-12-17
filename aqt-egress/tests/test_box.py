@@ -257,15 +257,20 @@ def test_box_local_endpoint_loopback_boundary_private_tmp_and_session(env, upstr
 
 @needs_egress_box
 def test_x2_04_records_wait_in_a_private_spool_and_are_drained(env, upstream):
+    from aqt_evidence import spool_file
+    from aqt_egress.records import spool_path
+
     subprocess.run([sys.executable, "-m", "aqt_trail.cli", "init"], check=True, capture_output=True, timeout=60)
+    private_path = spool_path()
     done, results = run_box(env, upstream, script="curl -sS -o /dev/null https://upstream.test/spooled; "
-                            "test -e \"$XDG_STATE_HOME/aqt/egress/spool.jsonl\" && echo spool=visible || echo spool=hidden")
+                            f'test -e "$XDG_STATE_HOME/aqt/egress/{private_path.name}" '
+                            "&& echo spool=visible || echo spool=hidden")
     assert done.returncode == 0, done.stderr
     assert results["spool"] == "hidden"
     state = Path(os.environ["XDG_STATE_HOME"]) / "aqt"
-    private = list(read_jsonl(state / "egress" / "spool.jsonl"))
+    private = list(read_jsonl(private_path))
     assert {r["type"] for r in private} >= {"egress.session", "egress.request"}
-    shared = state / "spool" / "spool.jsonl"
+    shared = spool_file()
     assert not shared.exists() or not any(r["type"].startswith("egress.") for r in read_jsonl(shared))
     writer = subprocess.Popen([sys.executable, "-m", "aqt_trail.cli", "serve"], stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
@@ -550,7 +555,7 @@ printf 'observed file\n' > notes.txt
 if curl -fsS --noproxy "" --proxy "$HTTP_PROXY" --max-time 5 http://127.0.0.1:9 >/dev/null 2>&1; then exit 93; fi
 (setsid nohup sleep 300 >/dev/null 2>&1 &)
 for i in $(seq 200); do /bin/true; done
-""" + {"normal": "sleep 0.15\nexit 7\n",
+""" + {"normal": "while [ ! -f finish ]; do sleep 0.02; done\nexit 7\n",
        "reopen": "while [ ! -f finish ]; do sleep 0.02; done\n",
        "socket": "while [ ! -f finish ]; do sleep 0.02; done\n"}.get(finish, "sleep 60\n"))
     harness.chmod(0o700)
@@ -609,7 +614,12 @@ for i in $(seq 200); do /bin/true; done
         base = f"/api/sessions/{session}"
         subprocess.run(["/bin/echo", "aqt-activity-outside-probe"], stdout=subprocess.DEVNULL, check=True)
         launcher = children[0]
-        if finish != "normal":
+        if finish == "normal":
+            # Give the harness permission to exit only after the recorder saw the detached program run.
+            until(lambda: any(row["argv"] == ["sleep", "300"] and row.get("background") and row["ended"] is None
+                              for row in events(base, "program")))
+            (project / "finish").touch()
+        else:
             until(lambda: len([row for row in events(base, "program") if row["exe"] == "/bin/true"]) == 200)
             assert any(row["id"] == session for row in core.handle("GET", "/api/overview", {}).body["running_sessions"])
             owned = descendants(launcher.pid)
@@ -652,7 +662,7 @@ for i in $(seq 200); do /bin/true; done
 
         until(lambda: (activity.folder() / session / "session.json").is_file()
               and activity.SessionLog(activity.folder() / session).metadata()["state"] != "running")
-        launcher.wait(timeout=5)
+        exit_code = launcher.wait(timeout=5)
         result = core.handle("GET", base, {}).body
         assert not any((activity.folder() / session / name).exists() for name in ("trace.raw", "trace.pipe"))
         assert result["state"] == ("lost" if finish in ("tracer", "launcher") else "ended")
@@ -674,6 +684,7 @@ for i in $(seq 200); do /bin/true; done
         assert sum(row["exe"] == "/bin/true" for row in programs) == 200
         assert all("aqt-activity-outside-probe" not in row["argv"] for row in programs)
         if finish == "normal":
+            assert exit_code == 7
             curl = next(row for row in programs if row["exe"].endswith("/curl"))
             assert curl["exit"] and curl["cwd"] == str(project) and curl["ppid"]
             assert any(row["path"] == "notes.txt" and row["diff"] == "observed file\n" for row in events(base, "file"))
@@ -821,6 +832,8 @@ def test_activity_linux_own_mounts(env, monkeypatch):
         assert claimed
         box = TracedBox(log, SimpleNamespace(stopped_at=None), args, command, *check_tools(), programs, stderr=diagnostic)
         try:
+            # strace must not reap orphaned tracees: it would get their exit twice and can crash with exit 139.
+            assert (box.proc / "1" / "comm").read_text() == "bwrap\n"
             box.release()
             deadline = time.monotonic() + 15
             while box.process.poll() is None and time.monotonic() < deadline:
