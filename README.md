@@ -72,6 +72,7 @@ cd agent-quality-toolkit
 
 - [Install from a clone](docs/manual.md#11-prerequisites-for-a-clone), [run the offline demo](examples/demo/README.md), or [connect the app to a server over SSH](aqt-desktop/README.md#another-machine-over-ssh).
 - [App and browser navigation](aqt-ui/README.md#what-the-page-shows), [the `aqt` command](aqt-cli/README.md), [individual packages](docs/manual.md#15-install-only-some-packages), and [recovery for held-back records](docs/manual.md#recover-held-back-records).
+- [Project overview](docs/PROJECT_OVERVIEW.md).
 - [Optional packages for CAPA](aqt-capa/README.md), [qualification](aqt-validate/README.md) and [the Sensei advisor](aqt-sensei/README.md). [Good Manufacturing Practice (GMP) references](aqt-spec/crosswalk.md) and [Deutsch](docs/de/ueberblick.md).
 
 ## Licence and authorship

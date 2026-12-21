@@ -1,11 +1,15 @@
 # Agent Quality Toolkit technical documentation
 
-This guide describes Agent Quality Toolkit (AQT) 0.5.0, previously called
-GxP LLM toolsuite, at source revision `8878290`. It is for developers
+This guide describes the Agent Quality Toolkit (AQT) 0.5.0 preview,
+released on 17 December 2026 at tag `v0.5.0` (revision `f538b8c`).
+The toolkit was previously called GxP LLM toolsuite. It is for developers
 taking over the code or integrating it into another workflow. AQT records
 AI coding agent activity and gives a person tools to inspect evidence,
 review changes, and decide whether to release held content or approve
-an action.
+an action. [Release metadata](../CITATION.cff), [README](../README.md).
+
+Agent Quality Toolkit supports quality-management practices. You are responsible for validating your own system for its intended use and meeting applicable GMP, GDP, 21 CFR Part 11 and EU Annex 11 requirements.
+[Scope statement](../aqt-spec/crosswalk.md).
 
 The source of truth for the wire format is the
 [Evidence Records 0.1 specification](../aqt-spec/spec/evidence-records-0.1.md).
@@ -13,6 +17,8 @@ For installation and operator procedures, see the [README](../README.md)
 and [user manual](manual.md).
 
 ## Contents
+
+[Project overview](PROJECT_OVERVIEW.md)
 
 1. [Overview and architecture](#1-overview-and-architecture)
 2. [The evidence record](#2-the-evidence-record)
@@ -75,22 +81,24 @@ flowchart LR
     P --> S{"Evidence sink"}
     S -->|"Socket or named pipe"| W["Trail writer"]
     S -->|"Writer unavailable"| Q["Spool"]
-    Q -->|"Drain with gap record"| W
+    Q -->|"Selected trail or explicit adoption"| W
     S -->|"File"| F["Plain JSONL"]
     W --> L["Chained and signed JSONL"]
     L --> V["Verify, review and export"]
     E["External heads and TSA trust"] --> V
-    L --> R["Workflow readers and UI"]
+    L --> R["Workflow readers"]
     F --> R
-    J --> R
+    L --> U["Log and Sessions"]
+    J --> U
 ```
 
 The tools create evidence with `aqt_evidence.new_record`. Most send it
 through `open_sink`. The trail writer supplies its own time and sender
-observation, then chains and signs the record. A reader can index JSONL
-locally, including evidence from another tool. The Session journal is a
-separate file whose final digest is referenced by an `activity.session`
-record. [Evidence sinks](../aqt-spec/src/aqt_evidence/sink.py),
+observation, then chains and signs the record. Spool files keep undelivered
+records with the selected trail identity when it is known. A reader can
+index JSONL locally, including evidence from another tool. The session
+journal is a separate file. Its final digest is referenced by an
+`activity.session` record. [Evidence sinks](../aqt-spec/src/aqt_evidence/sink.py),
 [writer](../aqt-trail/src/aqt_trail/writer.py),
 [session journal](../aqt-ui/src/aqt_ui/activity.py).
 
@@ -99,11 +107,15 @@ Its views call the package logic to read or decide a case. Change owns
 its plan ledger, Quarantine owns its case journal, and Signoff and CAPA
 own their SQLite indexes. Where a view offers a decision, the backend
 checks the version or hash shown in the UI before it applies the
-decision. [API routing](../aqt-ui/src/aqt_ui/core.py),
+decision where that workflow binds to content. Project registration lives
+in `ui.toml`, and the Tauri shell owns desktop preferences and the SSH
+machine list. [API routing](../aqt-ui/src/aqt_ui/core.py),
 [Change ledger](../aqt-change/src/aqt_change/ledger.py),
 [quarantine store](../aqt-quarantine/src/aqt_quarantine/store.py),
 [Signoff store](../aqt-signoff/src/aqt_signoff/store.py),
-[CAPA store](../aqt-capa/src/aqt_capa/store.py).
+[CAPA store](../aqt-capa/src/aqt_capa/store.py),
+[UI settings](../aqt-ui/src/aqt_ui/config.py),
+[desktop settings](../aqt-desktop/src-tauri/src/desktop.rs).
 
 ## 2. The evidence record
 
@@ -135,6 +147,16 @@ million for evidence quantities. Working files and API replies have
 their own formats. [Canonical encoder and parser](../aqt-spec/src/aqt_evidence/canonical.py),
 [strict readers](../aqt-spec/src/aqt_evidence/sink.py),
 [trail line verification](../aqt-trail/src/aqt_trail/verify.py).
+
+`new_record()` copies its inputs and masks strings matching the Claude
+Code OAuth token pattern, including object keys, as `[hidden]`. If a
+record with a detached statement would change, it raises
+`SecretTextError`. The shared statement signer also checks for that
+pattern before signing. These checks cover records built through these
+helpers. The writer handles submitted JSON and does its own envelope
+and payload checks. [Record construction](../aqt-spec/src/aqt_evidence/record.py),
+[statement signing](../aqt-spec/src/aqt_evidence/crypto.py),
+[writer checks](../aqt-trail/src/aqt_trail/writer.py).
 
 ### 2.2 Hashes, chain and signatures
 
@@ -176,8 +198,9 @@ last record and removal of a tail undetectable.
 
 ### 2.3 Schema checks and conformance levels
 
-The ordinary writer checks the envelope, its own reserved record types
-and selected payloads. A log can contain extension records. The
+The ordinary writer checks the envelope, its reserved types and fields,
+and the shape of client `trail.review` and `trail.refused` payloads.
+A log can contain extension records. The
 `aqt-evidence conform` command applies the specification's stricter
 levels. L1 checks the format and type registration, with schema checks
 when the `schema` extra is installed. L2 also checks the chain. L3
@@ -204,9 +227,11 @@ one canonical JSONL line under a file lock and synchronizes the file.
 It supplies neither chain links nor writer attribution. A
 `unix:<address>` sink speaks the writer protocol over a Unix socket or,
 on Windows, a named pipe. With `AQT_SINK` unset, discovery uses the
-writer if it answers or if its `trail.json` exists. With neither, it
-writes the plain evidence file. An initialized trail with an unavailable
-writer uses the spool. [Sink resolution and transport](../aqt-spec/src/aqt_evidence/sink.py),
+writer endpoint when local `trail.json` or `trail.jsonl` exists.
+Otherwise it probes the endpoint and falls back to the plain evidence
+file if there is no reply. A client can spool records while the socket
+writer is unavailable. If an existing log has lost its metadata,
+the sink holds the records unassigned. [Sink resolution and transport](../aqt-spec/src/aqt_evidence/sink.py),
 [writer config](../aqt-trail/src/aqt_trail/config.py).
 
 A connection carries one JSON request and one canonical JSON response.
@@ -215,14 +240,19 @@ The default request limit is 16 MiB. The writer accepts peers with the
 same user identity or a configured allowed identity. Unix permissions
 or Windows pipe access control also apply. A reply is `{"ok":true,...}`
 or an error with `ok`, `code` and `message`. The server and client
-share these operations.
+share these operations. Before a mutation using a known local
+`log_id`, the client checks the writer's `head` and sends the ID in
+the request. The server checks it again before appending, draining
+or checkpointing. Socket clients read public metadata to do this.
+[Target checks](../aqt-spec/src/aqt_evidence/sink.py),
+[protocol dispatch](../aqt-trail/src/aqt_trail/server.py).
 
 | Request `op` | Input and result |
 | --- | --- |
 | `ping` | Returns the writer package version. |
 | `head` | Returns `log_id`, `seq` and `head`. |
 | `append` | Sends `record` and returns the stored record and `created`. |
-| `drain` | Sends `records` and a source label. Returns appended, previously stored and refused counts, plus the gap record ID if one was written. |
+| `drain` | Sends `records` and a source label. Returns appended, previously stored and refused counts, indexed refusal details, and the gap record ID if one was written. |
 | `checkpoint` | Returns a signed head. `anchor` requests a timestamp using the configured TSA or the designated test authority. `export` also records an export note. |
 
 [Protocol dispatch](../aqt-trail/src/aqt_trail/server.py),
@@ -231,12 +261,17 @@ share these operations.
 
 ### 3.2 Writer lifecycle and retries
 
-`aqt-trail serve` opens `TrailWriter` behind the protocol. It takes
-`trail.lock`, walks the existing links and builds an ID index.
+`aqt trail init` creates `trail.json` with the log and key IDs.
+Existing identity is checked and reused. A log or writer lock file
+without metadata calls for restoration of the original metadata.
+Opening `TrailWriter` takes `trail.lock`, checks that the public and
+private keys match the metadata, walks the existing links and builds
+an ID index. `aqt-trail serve` exposes the writer over the protocol.
 At startup it can trim a torn final line and append `log.repaired`.
 A broken link stops startup. Use the independent verifier to check
 signatures, canonical bytes and anchors. `service.start` and
-`service.stop` records mark writer lifecycle events.
+`service.stop` records mark writer startup and orderly shutdown.
+[Trail identity](../aqt-trail/src/aqt_trail/state.py),
 [Writer open and recovery](../aqt-trail/src/aqt_trail/writer.py),
 [service runner](../aqt-trail/src/aqt_trail/server.py).
 
@@ -253,16 +288,56 @@ reports itself unavailable until restart. Record-level refusals produce
 
 Retry an append with the same record ID and content. The writer returns
 its stored copy. It rejects the same ID with different content as
-`duplicate_id`. When the socket is unavailable, the normal client can
-spool the original record. An explicit writer rejection is returned to
-the caller. The local writer can drain the shared spool on its interval
-or via `aqt trail drain`. Draining new records makes a `trail.gap`
-marker first. The gap carries the source, count and time span of delayed
-records. Egress has its own spool, and some workflow packages store
-undelivered records in their own outboxes.
+`duplicate_id`. A temporary writer error (`unavailable` or `internal`)
+or a lost connection can leave the outcome unknown. The client can
+spool the original record with its ID so a later drain can find an
+already stored copy. A record-level refusal such as `duplicate_id`
+is returned to the producer. With a writer for a different trail, the
+client keeps the records for the intended trail.
 [Idempotence and gap markers](../aqt-trail/src/aqt_trail/writer.py),
-[spool locks and client behavior](../aqt-trail/src/aqt_trail/client.py),
+[spool locks and client behavior](../aqt-trail/src/aqt_trail/client.py).
+
+**Normal drains.** The writer drains the shared queue for its own
+`log_id` at startup and on its configured interval (30 seconds by
+default). It skips a locked queue so a manual drain can finish.
+`aqt trail drain` uses that same queue. Egress drains its private queue
+with its own command or around a recorder run. Each batch with new
+records writes a `trail.gap` marker first, with the source, count and
+time span. The client clears a batch only after the writer accounts for
+each line and refused or unreadable lines have been saved privately
+with their original bytes, line numbers and reasons. An online drain
+sends the locked batch in one request, subject to the writer's request
+limit. A counts-only reply from an older writer that reports refusals
+leaves the batch for retry. Some workflow packages also have their
+own outboxes.
+[Writer draining](../aqt-trail/src/aqt_trail/server.py),
+[batch acknowledgement](../aqt-spec/src/aqt_evidence/sink.py),
 [Egress spool](../aqt-egress/src/aqt_egress/records.py).
+
+**Held queues.** Legacy, unassigned, endpoint-only and other-trail
+queues stay outside automatic delivery. Status shows their paths even
+after a socket change or loss of metadata. It waits for the selected
+queue's lock. An occupied held queue appears with an unknown count.
+Status ignores backup filenames and reports `waiting`, `unreadable`
+and `refused` separately. The JSON `refused_archives` entries name
+the saved originals. The desktop exposes this in **Settings →
+Recording → Review held files**. Overview uses the shared queue's
+readable waiting count. [Queue enumeration](../aqt-spec/src/aqt_evidence/sink.py),
+[Trail status](../aqt-trail/src/aqt_trail/cli.py),
+[Overview](../aqt-ui/src/aqt_ui/views/overview.py),
+[Recording settings](../aqt-ui/src/aqt_ui/static/app.js).
+
+Confirm the destination and select its running writer before using
+`aqt trail drain --adopt PATH` on a specific shared or Egress queue.
+For a queue scoped to a former socket, give `--former-address unix:PATH`.
+For a trail-ID queue, select that trail and restore its original metadata
+if needed. Adoption checks the path against the selected trail, current
+or specified former endpoint, or an eligible legacy or unassigned
+filename. It retains record IDs. Exit 1 means delivery was incomplete
+because lines were refused or unreadable. Exit 2 reports a command or
+delivery error. Inspect `aqt trail status --json` for saved originals.
+[Adoption and exit codes](../aqt-trail/src/aqt_trail/cli.py),
+[recovery in the manual](manual.md#recover-held-back-records).
 
 ### 3.3 Sender attribution and readers
 
@@ -280,8 +355,10 @@ human claim and a harness observed in its ancestry.
 [Trail observation](../aqt-trail/src/aqt_trail/observe.py),
 [review queries](../aqt-trail/src/aqt_trail/review.py).
 
-`iter_evidence` reads `AQT_EVIDENCE` or the default trail, sink
-file and shared spool. Files named `trail.jsonl` come first. The first
+`iter_evidence` reads explicit paths, `AQT_EVIDENCE`, or existing
+files for the selected trail, the plain sink and the shared spool
+bound to the known trail. Held and private Egress queues are outside
+default evidence discovery. Files named `trail.jsonl` come first. The first
 copy of an ID wins. Identical content is deduplicated and a conflicting
 copy is reported. Use a verifier when the lookup also needs chain and
 signature guarantees. Callers with stronger requirements,
@@ -295,13 +372,21 @@ such as Change's receipt check, add their own checks.
 `checkpoints.jsonl`. With `--anchor` it asks an RFC 3161 time-stamp
 authority (TSA) for a token on the head digest. The writer stores the
 checkpoint, token and timestamp metadata in a `trail.anchor` record.
-The request sends the digest and TSA protocol fields. With an active
-writer, the configured TSA is read again for each anchor request.
-A built-in TEST ONLY authority supports demos and tests. Its tokens
-provide no independent evidence of time.
+The request sends the digest and TSA protocol fields. An active writer
+reloads the TSA settings on each anchor request and accepts its
+configured TSA or `test:`. The built-in TEST ONLY authority supports
+demos and tests. Its tokens provide no independent evidence of time.
 [Checkpoint and token generation](../aqt-trail/src/aqt_trail/anchors.py),
 [TSA request and verification](../aqt-trail/src/aqt_trail/tsa.py),
 [server-side TSA settings](../aqt-trail/src/aqt_trail/server.py).
+
+With the background writer offline, `head`, `head --export`,
+`checkpoint` and normal `drain` can open the local trail directly
+under its writer lock. They require readable identity and service keys.
+When a different writer answers, `status` reports a conflict and
+`head`, `checkpoint` and `drain` refuse to use it.
+[CLI target selection](../aqt-trail/src/aqt_trail/cli.py),
+[writer opening](../aqt-trail/src/aqt_trail/state.py).
 
 Use `aqt trail head --export` to obtain a signed checkpoint for
 another storage location. Its in-trail export note only records that a
@@ -316,13 +401,17 @@ weaker check. [Trail CLI](../aqt-trail/src/aqt_trail/cli.py),
 
 `aqt trail export --out <directory> [--tar]` copies the log, checkpoints
 and available verification material into a bundle with `VERIFY.md`
-and a SHA-256 `MANIFEST.json`. `--tar` also makes a gzip archive.
-Human private keys are outside the bundle. `aqt trail verify --bundle
-<directory>` checks the manifest and the trail. The manifest is
-unsigned. Use separately trusted public keys, CA and signer registry
-when verifying handed-over evidence. The bundle copies of the TSA CA
-and signer registry are supplied for convenience. Session journals and
-quarantine originals live outside this trail bundle.
+and a SHA-256 `MANIFEST.json`. The exporter stages checkpoints first
+and requires a readable, complete log copy before creating the bundle.
+`--tar` also makes a gzip archive, appends `.tar.gz` to the whole
+directory name, and refuses to replace an existing archive.
+Private keys, session journals and quarantine originals live outside
+the bundle. `aqt trail verify --bundle <directory>` checks the
+manifest and the trail and resolves bundle paths inside that directory.
+The manifest is unsigned. Use separately trusted public keys, CA and
+signer registry when verifying handed-over evidence. The verifier
+warns when it uses the bundle's service keys without a pin. Ordinary
+TSA trust and the signer registry come from explicit local trust inputs.
 [Export and verification](../aqt-trail/src/aqt_trail/export.py),
 [session journal paths](../aqt-ui/src/aqt_ui/activity.py),
 [quarantine store](../aqt-quarantine/src/aqt_quarantine/store.py).
@@ -380,30 +469,40 @@ sender observation and from proof of possession of a signing key.
 
 Signing CLIs prompt for the passphrase. The UI provides a human check
 and a request-scoped passphrase. The signed statement, where the flow
-creates one, survives restamping by the writer. Some workflows use a
-human guard or an unlocked signer key and store an unsigned decision
-record. Check the package's decision function before treating its
-record as a detached human signature.
+creates one, survives restamping by the writer. Signoff, signed trail
+reviews and Quarantine decisions reject text that matches the token
+pattern before it becomes part of a signed statement. Some workflows
+use a human guard or unlock a signer key and then store an unsigned
+decision record, including project removal and qualification decisions.
+Check the decision function for the signature it actually creates.
 [Signoff authenticators](../aqt-signoff/src/aqt_signoff/registry.py),
+[statement preflight](../aqt-signoff/src/aqt_signoff/core.py),
+[review signing](../aqt-trail/src/aqt_trail/review.py),
+[Quarantine decisions](../aqt-quarantine/src/aqt_quarantine/decisions.py),
 [UI decision dispatch](../aqt-ui/src/aqt_ui/core.py),
+[project removal](../aqt-ui/src/aqt_ui/views/setup.py),
 [qualification decisions](../aqt-ui/src/aqt_ui/views/qualifications.py).
 
 ## 5. Package internals
 
 ### 5.1 aqt-spec
 
-The import facade `aqt_evidence` exports record creation, canonical
-parsing and hashing, signature and chain verification, sink routing
-and the agent-context check. `platform.py` and `pipes.py` provide
+The import facade `aqt_evidence` exports record creation and token
+masking, canonical parsing and hashing, signature and chain verification,
+sink routing and the agent-context check. `platform.py` and `pipes.py` provide
 the OS boundary. `schemas.py` and `catalogues.py` give code access
 to packaged data. The wheel includes schemas, vectors and a generated
 catalogue index. The regulatory and quality catalogues contain
 paraphrased items. `features.yaml` describes which toolkit features
-and record types support them.
+and record types support them. The generated crosswalk and the Change
+and Validate reports include the public scope statement.
 [Python exports](../aqt-spec/src/aqt_evidence/__init__.py),
 [API reference](../aqt-spec/docs/api.md),
 [wheel metadata](../aqt-spec/pyproject.toml),
-[catalogue features](../aqt-spec/catalogues/features.yaml).
+[catalogue features](../aqt-spec/catalogues/features.yaml),
+[crosswalk generator](../aqt-spec/scripts/build_crosswalk.py),
+[Change report](../aqt-change/src/aqt_change/report.py),
+[Validate report](../aqt-validate/src/aqt_validate/report.py).
 
 `aqt-evidence` provides `validate`, `hash`, `verify`, `keygen`,
 `conform` and `vectors`. `verify --key <public-key>` can check the
@@ -424,11 +523,12 @@ the meaning and scope of signed trail reviews.
   platform can check ownership. It leaves out a partial final line.
   Imported `trail.import` events carry the source hash and time.
   The importer derives IDs from the source hash and available source
-  time. It checks hashes already in the trail and spool to avoid
-  repeated imports. Live hooks use new IDs.
+  time. It checks hashes already in the trail and its selected spool
+  to avoid repeated imports. Live hooks use new IDs.
   The default excerpt limit is 160 characters and `[import]
   excerpt_chars = 0` disables the excerpts. The adapters hash prompt
   and tool values and apply pattern-based redaction to excerpts.
+  Boxed hook evidence is created with excerpts disabled.
 - `checkpoint`, `head`, `verify`, `list`, `show`, `report`
   and `export` handle integrity and inspection. `alcoa` reports
   evidence quality findings across the ALCOA++ attributes.
@@ -444,6 +544,7 @@ the meaning and scope of signed trail reviews.
 
 [Trail CLI](../aqt-trail/src/aqt_trail/cli.py),
 [importers](../aqt-trail/src/aqt_trail/importers.py),
+[observed hook relay](../aqt-ui/src/aqt_ui/activity_hooks.py),
 [ALCOA++ report](../aqt-trail/src/aqt_trail/alcoa.py),
 [review implementation](../aqt-trail/src/aqt_trail/review.py).
 
@@ -456,9 +557,9 @@ a signer distinct from an author. Consumers call
 `verify_subject(sha256, meaning=..., sources=...)`,
 `is_approved(sha256, policy=..., authors=...)` and
 `check_signers(sources=...)`. The returned signature states include
-`valid`, `invalid`, `unknown-signer`, `revoked` and
-`invalidated`. A signature can be valid while the set of valid
-signatures falls short of a policy.
+`valid`, `invalid`, `unknown-signer`, `revoked` and a distinct
+state for an explicit invalidation. An individual valid signature
+can be insufficient for a policy.
 [Public Signoff API](../aqt-signoff/src/aqt_signoff/__init__.py),
 [policies](../aqt-signoff/src/aqt_signoff/settings.py),
 [verification and invalidation](../aqt-signoff/src/aqt_signoff/core.py).
@@ -658,13 +759,34 @@ Signoff. `effectiveness` checks subsequent sessions or elapsed time,
 recurrence, undecided matching candidates, trail gaps and whether the
 control still has the approved hash. `close` records closure.
 `list`, `show`, `trends` and `rebuild` inspect the state or
-reconstruct the SQLite index from `capa.*` evidence. The index is a
-working copy. Many CLI lifecycle decisions are guarded but unsigned,
-including accept, classify and close. A matching signature can count
-as `signed-unverified` when Signoff is missing.
+replay `capa.*` evidence into the working SQLite index. Undecided
+scan candidates are recreated by a scan. Case and action numbering
+uses a per-index lock and durable reservations. A failed or unacknowledged
+append can leave a reserved number unused. The write path checks for
+conflicting case and action IDs before sending the record.
 [CAPA API](../aqt-capa/src/aqt_capa/__init__.py),
 [lifecycle and approval](../aqt-capa/src/aqt_capa/capa.py),
 [working index](../aqt-capa/src/aqt_capa/store.py).
+
+`aqt capa rebuild` reads and replays its sources in a transaction.
+Missing configured evidence files, omitted already indexed records,
+and conflicting case or action IDs abort replay and preserve the
+existing index. The CLI exits 2 and reports the missing path or
+identifies affected cases, actions or records. This also applies when
+existing records would be omitted by `--evidence` or `AQT_EVIDENCE`.
+Use a new `--db` path to build a narrower index deliberately.
+With automatic discovery the error can name a held shared queue
+if it finds the missing IDs there. Other queues, including those
+for former sockets, may only be visible in Trail status. File an
+eligible held queue before replaying its records into the existing index.
+[Rebuild guard](../aqt-capa/src/aqt_capa/store.py),
+[CAPA CLI](../aqt-capa/src/aqt_capa/cli.py),
+[recovery tests](../aqt-capa/tests/test_rebuild.py).
+
+Many CLI lifecycle decisions are guarded but unsigned,
+including accept, classify and close. A matching signature can count
+as `signed-unverified` when Signoff is missing.
+[CAPA decisions](../aqt-capa/src/aqt_capa/capa.py).
 
 ### 5.9 aqt-cli
 
@@ -686,7 +808,12 @@ the command agents see, writer, signer, evidence route and integrity.
 writer, enrol a signer and write missing settings. The step runner
 reports skipped, failed or manual actions and rechecks the final
 state. `--yes` answers routine prompts. The signing prompt still
-asks for a human passphrase. `aqt project status|init|change-checks|remove`
+asks for a human passphrase. Setup stops before applying steps when
+`trail.toml` cannot be read or a responding writer serves a different
+local trail. The trail check reports missing identity if a log exists.
+On macOS, the CLI reachability check includes login shell paths from
+`/etc/paths` and `/etc/paths.d` when run from the desktop.
+`aqt project status|init|change-checks|remove`
 is covered in section 6. `aqt settings quality-module|test-mode on|off`
 changes those options, and `aqt open <case-or-link>` opens a desktop view.
 [CLI parser and step runner](../aqt-cli/src/aqt_cli/cli.py),
@@ -727,7 +854,8 @@ associates a connection with a process through socket ownership on
 Linux or macOS process descriptors. Attribution can be partial or
 unavailable. The proxy checks the actual upstream peer as well as
 resolution. It refuses the host's own addresses except configured
-local endpoints, and closes a connection if recording its opening fails. The current policy version is `none`. There is no
+local endpoints, and closes a connection if recording its opening fails.
+The current policy version is `none`. There is no
 task-specific allowlist, detector or hold decision in this path.
 `.aqt/egress.toml` can set `require` as project metadata.
 [Proxy restrictions and records](../aqt-egress/src/aqt_egress/proxy.py),
@@ -764,6 +892,16 @@ drainer and labels evidence with insufficient provenance.
 [report](../aqt-egress/src/aqt_egress/report.py),
 [session shutdown](../aqt-egress/src/aqt_egress/run.py).
 
+The private spool uses the same trail-ID and held-queue rules as
+the shared spool. `aqt egress drain` needs the selected socket
+writer and acts on its trail-bound queue. A writer mismatch or
+temporary write failure preserves the original record and ID.
+`aqt egress status` shows held queues and saved refusal archives.
+Trail's adoption command also accepts eligible Egress queue files.
+[Egress sink and drain](../aqt-egress/src/aqt_egress/records.py),
+[Egress status](../aqt-egress/src/aqt_egress/cli.py),
+[Trail adoption](../aqt-trail/src/aqt_trail/cli.py).
+
 ### 5.11 aqt-ui
 
 The browser command is `aqt-ui` or `aqt ui`
@@ -786,7 +924,14 @@ It adds machine-readable problem responses and checks the caller for
 mutations. Decision routes call the same package functions as the
 CLI, passing the shown hash, basis or revision where applicable.
 The UI indexes the trail for listing and runs a separate verification
-check for the integrity status. The static app is organized around
+check for the integrity status. Log shows the last checked head and
+coverage of human signatures and external timestamps. Replacing,
+truncating or changing the checked bytes invalidates that check.
+The count of later records uses the initial snapshot size. The verifier
+opens the live file, so an append during a check can also appear in
+the reported head. An unreadable signer registry is shown as such.
+A timestamp request requires a responding writer for the selected
+trail. The static app is organized around
 Overview, Sessions, Log and More. It has case and change detail routes,
 plus legacy routes for older bookmarks.
 [Core routing](../aqt-ui/src/aqt_ui/core.py),
@@ -838,8 +983,9 @@ The core serves JSON Lines protocol 1 over stdin and stdout. It sends
 carry `id`, `method`, `path` and an optional `body`. Replies carry
 the same ID, HTTP-style status and content type, with JSON, text or
 base64 content. Threaded replies can arrive out of order. The core
-publishes `queue` and `sessions` events separately. Queue polling uses the view state and is separate
-from trail verification. [Frontend synchronization](../aqt-desktop/scripts/sync-frontend.mjs),
+publishes `queue` and `sessions` events separately. Queue polling uses
+the view state and is separate from trail verification.
+[Frontend synchronization](../aqt-desktop/scripts/sync-frontend.mjs),
 [main window](../aqt-desktop/src-tauri/src/main.rs),
 [capabilities](../aqt-desktop/src-tauri/capabilities/main.json),
 [sidecar transport](../aqt-desktop/src-tauri/src/core.rs),
@@ -854,11 +1000,17 @@ still goes through the core. `machines.rs` can start the core on
 a selected machine over OpenSSH using the user's SSH configuration.
 The local `--mode-check` verdict can force the remote core read-only.
 An unanswered mutation is surfaced as an unknown outcome for the
-person to investigate. [Tray](../aqt-desktop/src-tauri/src/tray.rs),
+person to investigate. Preference writers read and update `desktop.json`
+under a sibling file lock and replace it atomically. Machine-list
+edits use the same lock, and edits fail on unreadable settings.
+Overview and the desktop notification distinguish a recorder
+serving a different trail from one that has stopped responding.
+[Tray](../aqt-desktop/src-tauri/src/tray.rs),
 [desktop behavior](../aqt-desktop/src-tauri/src/desktop.rs),
 [window state](../aqt-desktop/src-tauri/src/window.rs),
 [remote cores](../aqt-desktop/src-tauri/src/machines.rs),
-[request handling](../aqt-desktop/src-tauri/src/core.rs).
+[request handling](../aqt-desktop/src-tauri/src/core.rs),
+[recorder notifications](../aqt-desktop/src-tauri/src/notify.rs).
 
 **Frozen runtime and background writer.** PyInstaller makes a single
 directory runtime with Python 3.12, an `aqt` executable, package
@@ -869,25 +1021,47 @@ separate lifecycle. `aqt setup` can install a user systemd unit,
 a macOS LaunchAgent, or a Windows logon task. The UI reuses a
 reachable writer. If no service manager is usable, its recorder can
 host a writer with `serve --parent-stdin`, monitor the child and
-close it with the core. The lock prevents two writers for the same
-trail. [Frozen runtime spec](../aqt-desktop/core/aqt.spec),
+close it with the core. Startup refuses a writer for a different
+trail. The lock prevents two writers for the same trail directory.
+[Frozen runtime spec](../aqt-desktop/core/aqt.spec),
 [service setup](../aqt-cli/src/aqt_cli/checks.py),
 [UI recorder supervisor](../aqt-ui/src/aqt_ui/recorder.py).
 
 **Updates.** A build with an updater public key enables Tauri's update
-plugin. The app reads `latest.json` for the latest GitHub release
+plugin. The release configuration supplies the key and requires a
+signed version. The app checks the GitHub release's `latest.json`
 about a minute after startup and then daily. A newer version appears
-in Settings. After the person agrees, the shell downloads the asset
-for the matching platform and installer type. The updater verifies its
-minisign signature against the compiled-in public key and checks that
-the signature names the advertised version. The bytes and release
-entry wait in the app cache. The next launch verifies and installs
-them before starting the core. A failed install consumes that attempt
-and surfaces the error. The updater signature is separate from
-platform installer signatures and from AQT evidence signatures.
+in **Settings → This app**. **Install at next start** downloads the
+asset for the current OS, architecture and installer type. The updater
+verifies its minisign signature against the compiled-in public key
+and checks that it names the advertised version. The verified bytes
+and release entry go to the app cache. **Don't install** drops them.
+On the next app launch, the shell restores the entry locally and
+verifies the asset again before installing. This happens before the
+core starts. The shell consumes the staged attempt and shows any
+install error returned to it in Settings. On Windows the NSIS
+installer takes over from the app. The updater
+signature is separate from platform installer signatures and from
+AQT evidence signatures.
 [Updater code](../aqt-desktop/src-tauri/src/updates.rs),
+[desktop startup](../aqt-desktop/src-tauri/src/main.rs),
 [Tauri configuration](../aqt-desktop/src-tauri/tauri.conf.json),
 [asset signing](../scripts/desktop_release.py).
+
+The Windows installer checks it recognizes the old runtime before
+moving it. It tries to pause the writer task tied to that runtime and
+waits for its processes to exit. If a session or lock persists it
+offers **Retry** or **Cancel**. The person closes the session.
+The installer moves the old runtime aside as a unit before copying
+the replacement. Cancelling at this prompt leaves the old runtime
+in place and attempts to resume a writer task that the installer
+paused. The installer also attempts to resume that task after a
+successful install. The release notes tell users to finish agent
+work before updating and to sign out and back in on Linux and
+macOS to load the new recorder.
+[Windows preinstall and postinstall hooks](../aqt-desktop/src-tauri/windows/installer-hooks.nsh),
+[writer task helper](../aqt-desktop/src-tauri/windows/writer-task.ps1),
+[update instructions](../aqt-cli/CHANGELOG.md#050--2026-12-17).
 
 ## 6. Project connection, harnesses and observed sessions
 
@@ -905,23 +1079,33 @@ is a separate action. [CLI project commands](../aqt-cli/src/aqt_cli/cli.py),
 [project checks and writes](../aqt-cli/src/aqt_cli/project.py),
 [Connect preview and apply](../aqt-ui/src/aqt_ui/views/setup.py).
 
-UI Connect checks the chosen folder and its Git root before writes.
-The rule refuses a protected folder, any of its descendants and any
-ancestor that would include it. It checks paths and resolved symlinks
-and folds case on macOS and Windows. Protected locations include the
-home directory as a whole, the usual agent profiles (`~/.claude`,
-`~/.codex`, `~/.pi` and their symlink targets), credential and
-system folders, AQT config and state, and selected custom paths such
-as the trail state, writer socket and evidence sink. The refusal
-names the overlapped location. Observed starts and extra folder grants
-also run overlap checks. In this revision, CLI `aqt project init`
-resolves the directory and runs `PROJECT_CHECKS` without the UI's
-`safe_grant` check. A folder already on the connected list can still
-be listed even when an observed start would refuse it.
+UI Connect and CLI `aqt project init` check the chosen folder and
+its resolved project root before applying changes. They use the
+same overlap rules for protected locations. The rule checks paths and
+resolved symlinks and folds case on macOS and Windows. It refuses a
+folder inside a protected location or one that would include it.
+Protected locations include the home directory as a whole, the usual agent
+profiles (`~/.claude`, `~/.codex`, `~/.pi` and their symlink targets),
+credential and system folders, AQT config and state, and selected custom
+paths such as the trail state, writer socket and evidence sink. The
+refusal names the overlapping location. Observed starts and extra
+folder grants also check overlaps. A folder already connected may
+still appear in the list even when an observed start would refuse it.
 [Overlap rules](../aqt-ui/src/aqt_ui/activity_grants.py),
 [Connect path handling](../aqt-ui/src/aqt_ui/views/setup.py),
 [observed start](../aqt-ui/src/aqt_ui/activity.py),
 [CLI project path](../aqt-cli/src/aqt_cli/cli.py).
+
+Project edits resolve the target, including symlinks in its parents,
+and refuse writes outside the project. This applies to project
+settings, instruction files and the optional Git hook. A hook path
+configured outside the project may need manual setup. Explicit user
+registrations such as `ui.toml` and the global pi registration have
+their own write paths. Reads that fail or files with an unexpected
+structure are reported for repair. Project file replacements use a
+temporary file in the same directory and check the target again
+before replacement. [Target checks and atomic writes](../aqt-cli/src/aqt_cli/project.py),
+[path and settings helpers](../aqt-ui/src/aqt_ui/config.py).
 
 A connection can make these changes.
 
@@ -937,25 +1121,46 @@ A connection can make these changes.
 
 Newly connected folders default to change checks off. An older listing
 without a per-folder setting is interpreted as on. Setup checks the
-shape of existing settings, backs up files it replaces outside the
-project and checks state again after applying steps. The hooks use
+shape of existing settings, saves backups outside the project before
+replacing files and checks state again after applying steps. The hooks use
 the available `aqt` or `aqt-toolkit` command, or the bundled
 AppImage launcher if installed. Setup leaves Git staging and
 committing to the caller. [Project check and step functions](../aqt-cli/src/aqt_cli/project.py),
 [change-check defaults](../aqt-ui/src/aqt_ui/config.py),
 [executable detection](../aqt-cli/src/aqt_cli/checks.py).
 
+`ui.toml` and pi's `projects.json` have stable sibling locks so
+read-modify-write updates see the latest contents. The CLI and UI
+take the UI settings lock around Connect and removal operations.
+Nested edits in the same thread reuse the lock.
+[Settings locks](../aqt-ui/src/aqt_ui/config.py),
+[UI Connect](../aqt-ui/src/aqt_ui/core.py),
+[CLI project init](../aqt-cli/src/aqt_cli/cli.py),
+[pi project registration](../aqt-cli/src/aqt_cli/project.py).
+
 **Remove AQT from this folder** and `aqt project remove` use the
-same removal code. They require a reason and a passphrase. Removal
-edits AQT's hook, rule and instruction entries, unregisters the pi
-folder and removes the UI listing. The last registered pi folder
-also removes AQT's copy of the extension. The unlisting-only
-`/api/projects/disconnect` route just edits the list. Turning change
-checks off is a recorded action with a reason and passphrase. It
-removes the change instructions and Claude completion hooks. These
-operations retain the previously written evidence.
+same removal code. The first request needs a reason and a passphrase
+to unlock the person's signer key. The removal record itself has no
+detached human signature. The removal journal keeps the decision and
+its current stage across restarts. Cleanup removes AQT's hook, rule
+and instruction entries and unregisters the pi folder. After the last
+registration it removes AQT's copy of the pi extension. Then AQT
+removes the UI listing and files the evidence. Retry uses the original
+person and reason and asks for the passphrase again. It checks the
+current files before resuming. If only filing the record remains,
+the folder can be absent. A retry of the same record reuses its ID
+and checks for an existing copy when writing to a plain file.
+[Removal and retry](../aqt-ui/src/aqt_ui/views/setup.py),
+[record delivery](../aqt-ui/src/aqt_ui/views/settings.py),
+[uninstall edits](../aqt-cli/src/aqt_cli/project.py).
+
+**Disconnect** removes the listing and its change-check setting.
+Project hooks and rules remain on disk. A pending removal must be
+finished before reconnecting or disconnecting that folder. Turning
+change checks off is a recorded action with a reason and passphrase.
+It removes the change instructions and Claude completion hooks.
+These operations retain previously written evidence.
 [Removal and change toggles](../aqt-ui/src/aqt_ui/views/setup.py),
-[uninstall edits](../aqt-cli/src/aqt_cli/project.py),
 [disconnect route](../aqt-ui/src/aqt_ui/core.py).
 
 ### 6.2 What counts as an observed session
@@ -993,27 +1198,53 @@ optional `observe` flag. The platform launcher creates
 `session.json` and an append-only `events.jsonl`. Event rows
 have a sequence. Update rows add fields to an existing event.
 The launcher records start and finish hashes as `activity.session`
-evidence and clears temporary runtime data at the end. On a recovered
-interruption it closes the journal and marks observation lost.
-The session log check compares the actual journal bytes with the
-hash in the end record found by the UI. A missing end record can
-mean it is still in the spool. This check is separate from verifying
-the trail that carried the hash.
+evidence and clears temporary runtime data at the end. Windows
+readers retry a transient `PermissionError` on the header for about
+half a second while the launcher replaces it. Persistent errors surface.
 [Session journal and check](../aqt-ui/src/aqt_ui/activity.py),
 [API](../aqt-ui/src/aqt_ui/core.py).
+
+**End proof and recovery.** On finish, the launcher saves the final
+journal hash and the complete pending evidence record in `session.json`
+before sending it. Recovery takes the journal's launcher lock. If
+the launcher disappeared while running, it trims a torn final row,
+closes open program entries and marks an interrupted observed session
+lost. If it finds a pending end proof, it retries the saved record
+with its original ID. A plain file sink looks for an existing copy
+on retry. The socket writer deduplicates by ID and content.
+[Journal finish and recovery](../aqt-ui/src/aqt_ui/activity.py),
+[idempotent writer](../aqt-trail/src/aqt_trail/writer.py).
+
+If the sink spooled the proof, the queue owns delivery. Sessions
+shows **Waiting for acceptance** and polls for the saved ID and
+content hash in the trail. Delivery to a plain file does not create
+a trail proof. When the end record is in the trail, the session check
+compares its hash with the current bytes of `events.jsonl`. This check
+is separate from verifying the trail that carried the hash.
+[Session log check](../aqt-ui/src/aqt_ui/activity.py),
+[Sessions display](../aqt-ui/src/aqt_ui/static/app.js).
 
 The relay normalizes a bounded hook request and ties it to a session.
 Linux uses a listener in the box's namespace, macOS a scoped Unix
 socket and Windows a named pipe checked against Job Object membership.
 The host relay accepts selected adapters and appends their evidence.
 On Linux and macOS the relay gives boxed tools an indirect route
-to the writer. Activity associates some reported commands with
-shell starts and their children, and some writes with observed file
-differences. It uses call IDs, paths, command text and timestamps
-where available. Unmatched reports remain visible.
-[Relay](../aqt-ui/src/aqt_ui/activity_hooks.py),
-[matching](../aqt-ui/src/aqt_ui/activity_reports.py),
-[Windows hook receiver](../aqt-ui/src/aqt_ui/activity_windows.py).
+to the writer. A computed refusal still goes back to the harness
+if writing the report to the trail, spool or session journal fails.
+The reply can identify the failed channel. [Relay](../aqt-ui/src/aqt_ui/activity_hooks.py),
+[Windows hook receiver](../aqt-ui/src/aqt_ui/activity_windows.py),
+[hook replies](../aqt-trail/src/aqt_trail/hooks.py).
+
+Activity matches reported commands to observed shells using the same
+argument masking on both sides. A match can link child programs and
+connections. It links file changes by path and timing. Ambiguous
+matches, including shells whose arguments look the same after masking,
+stay separate and show possible tool calls. A change that a failed
+edit could have caused stays separate. A late change with one
+possible successful edit is shown as presumed. Unmatched reports
+remain visible.
+[Matching](../aqt-ui/src/aqt_ui/activity_reports.py),
+[event display](../aqt-ui/src/aqt_ui/static/activity.js).
 
 ### 6.3 Claude Code
 
@@ -1025,8 +1256,12 @@ agent running on recording errors. Separate Quarantine hooks filter
 web and matching MCP tool output and handle subsequent delivery.
 Change hooks check task completion and stop events when enabled. The
 Claude permission deny rules cover selected decision commands and
-protected reads and edits. The harness applies those rules.
+protected reads and edits. The harness applies those rules. Setup
+and the first observed start explain what a missing Trail, Quarantine
+or Change hook means for the folder. A check that could not determine
+hook status is shown as unchecked.
 [Installed hooks](../aqt-cli/src/aqt_cli/project.py),
+[first-start UI](../aqt-ui/src/aqt_ui/static/app.js),
 [Trail hook handling](../aqt-trail/src/aqt_trail/cli.py),
 [Quarantine hook entry point](../aqt-quarantine/src/aqt_quarantine/cli.py),
 [Change hook](../aqt-change/src/aqt_change/hooks.py).
@@ -1094,8 +1329,9 @@ Codex can update its main `config.toml` when it trusts a folder.
 Activity highlights changes to that file. Alternate profiles,
 hooks, rules, skills, plugins and instructions in the main profile
 are read-only in the macOS Activity box. The app excludes Codex
-from its Windows launcher choices. Project hooks still record
-self-started Windows sessions. [Linux Codex arguments](../aqt-ui/src/aqt_ui/activity_box.py),
+from its Windows launcher choices and offers only observed starts for
+Codex on macOS. Project hooks still record self-started Windows
+sessions. [Linux Codex arguments](../aqt-ui/src/aqt_ui/activity_box.py),
 [macOS Codex launch](../aqt-ui/src/aqt_ui/activity_macos.py),
 [Seatbelt Codex rules](../aqt-egress/src/aqt_egress/box.py),
 [file classification](../aqt-ui/src/aqt_ui/activity_events.py),
@@ -1149,6 +1385,8 @@ protected read or write paths for file tools and recognizes protected path
 names in Bash text. pi can continue if the extension fails to load or the
 policy query cannot return a decision. User-origin shell reports describe
 the person's command. The policy check applies to agent tool calls.
+Fractional durations in milliseconds survive in the hook record as
+strings because canonical evidence numbers must be integers.
 [pi event handlers](../aqt-trail/src/aqt_trail/aqt-pi.js),
 [pi refusal logic](../aqt-trail/src/aqt_trail/hooks.py),
 [shared hook record builder](../aqt-trail/src/aqt_trail/importers.py).
@@ -1178,6 +1416,14 @@ launch, and late host sockets can reduce reported coverage.
 [Linux mounts and launch](../aqt-ui/src/aqt_ui/activity_box.py),
 [grant and socket rules](../aqt-ui/src/aqt_ui/activity_grants.py),
 [seccomp filter](../aqt-egress/src/aqt_egress/box.py).
+
+The outer bubblewrap launcher keeps its init process as the namespace
+reaper. Removing `--as-pid-1` from the outer invocation lets that init
+reap orphaned tracees and prevents strace from seeing their exits twice.
+If the harness exits and descendants keep the box running beyond
+the one-second grace period, AQT retains the harness exit code and
+marks process and enabled read coverage as sampled.
+[Linux tracer and teardown](../aqt-ui/src/aqt_ui/activity_box.py).
 
 The read tracer counts successful opens as reads and can surface
 attempted opens that were refused. It lists project and allowed-folder
@@ -1212,8 +1458,13 @@ through marked blocks in supported shell startup files. It keeps
 backups and removes its own block when disabled. It starts Activity
 from the matching connected project, the Git root or the current
 folder as applicable. Ordinary project hooks work independently of
-this setting. [Shell integration](../aqt-ui/src/aqt_ui/activity_wrappers.py),
-[wrapped start](../aqt-ui/src/aqt_ui/activity_box.py).
+this setting. The first start and the setting explain that AQT
+keeps a local journal with program arguments and, for some files,
+their changes. `excerpt_chars = 0` controls trail excerpts. The
+journal remains separate from trail export.
+[Shell integration](../aqt-ui/src/aqt_ui/activity_wrappers.py),
+[wrapped start](../aqt-ui/src/aqt_ui/activity_box.py),
+[journal notice](../aqt-ui/src/aqt_ui/static/app.js).
 
 **macOS.** The launcher creates a per-session Seatbelt profile for
 `sandbox-exec` with allowed project, profile, tool and temporary
@@ -1241,11 +1492,13 @@ processes and support cleanup when the job closes. The session header
 sets `contained` to false. The recorder samples connections owned
 by job members and combines them with loopback proxy records.
 Windows file snapshots use metadata and bounded content checks
-where available. Observation is partial. A process using ordinary
+where available. First run defaults to observed launch on Windows.
+Observation is partial. A process using ordinary
 account access can reach files and network destinations outside the
 watched set. [Windows launcher](../aqt-ui/src/aqt_ui/activity_windows.py),
 [Job and TCP APIs](../aqt-ui/src/aqt_ui/activity_win32.py),
-[file snapshots](../aqt-ui/src/aqt_ui/activity_winfiles.py).
+[file snapshots](../aqt-ui/src/aqt_ui/activity_winfiles.py),
+[first-run launch](../aqt-ui/src/aqt_ui/static/app.js).
 
 ## 7. Data locations
 
@@ -1262,10 +1515,21 @@ can change individual paths. [Platform path helpers](../aqt-spec/src/aqt_evidenc
 | --- | --- | --- |
 | Linux | `~/.config/aqt` and `~/.local/state/aqt` | `$XDG_RUNTIME_DIR/aqt/trail.sock`, falling back to `<trail-state>/aqt-trail.sock`. The user unit is `<config-base>/systemd/user/aqt-trail.service` and output goes through the journal for a managed writer. |
 | macOS | `~/Library/Application Support/AQT/config` and `~/Library/Application Support/AQT/state` | `aqt/trail.sock` under the per-user runtime cache when no XDG setting is present, with the same trail-state fallback. The LaunchAgent is in `~/Library/LaunchAgents/`, with its label defined in `checks.py`. It appends output to `<state>/trail-writer.log`. |
-| Windows | `%APPDATA%/AQT` and `%LOCALAPPDATA%/AQT`, with home-profile fallbacks | `\\.\pipe\aqt-trail-<hash>`, derived from the user SID and trail directory. Task Scheduler runs the `aqt-trail` logon task in the user's session. The task uses a console-less executable when available and declares no separate log file. |
+| Windows | `%APPDATA%/AQT` and `%LOCALAPPDATA%/AQT`, with home-profile fallbacks | `\\.\pipe\aqt-trail-<hash>`, derived from the user SID and trail directory. Task Scheduler runs the `aqt-trail` task in the user's session. A console-less writer uses `<trail-state>/writer.log`. |
 
 [Platform socket selection](../aqt-spec/src/aqt_evidence/platform.py),
-[unit, LaunchAgent and logon task generation](../aqt-cli/src/aqt_cli/checks.py).
+[unit, LaunchAgent and logon task generation](../aqt-cli/src/aqt_cli/checks.py),
+[writer diagnostics](../aqt-trail/src/aqt_trail/cli.py).
+
+New service definitions restart the writer after an unexpected exit.
+The Linux unit uses `Restart=always` with a three-second delay.
+The macOS LaunchAgent uses `RunAtLoad` and `KeepAlive`. The Windows
+task starts at logon and has a repeating one-minute trigger with
+single-instance behavior. An intentional Windows stop disables the
+task before ending it to prevent the timer from bringing it back.
+Setup keeps existing service definitions. [Service definitions](../aqt-cli/src/aqt_cli/checks.py),
+[stopping the writer](../aqt-trail/docs/usage.md),
+[Windows installer helper](../aqt-desktop/src-tauri/windows/writer-task.ps1).
 
 Each tool reads a TOML file in `<config>` by default, where that tool
 has a settings file. The names are `trail.toml`, `signoff.toml`,
@@ -1286,18 +1550,29 @@ precedence. [Trail config](../aqt-trail/src/aqt_trail/config.py),
 
 | Owner | Default files and relevant overrides |
 | --- | --- |
-| Evidence routing | `<state>/evidence.jsonl` and queues under `<state>/spool/`, usually named `spool.<hash>.jsonl`. `aqt-trail status --json` lists held paths. `AQT_SINK` sets the sink and `AQT_EVIDENCE` sets the list of read paths with the OS path separator. [Sinks](../aqt-spec/src/aqt_evidence/sink.py) |
-| Trail | `<state>/trail/` with `trail.jsonl`, `trail.json` metadata, `trail.lock`, `checkpoints.jsonl`, service keys, review worksheets and optional test TSA material. `AQT_TRAIL_STATE` and `[trail].state` can set the directory. Separate-user readers can write worksheets to `<state>/trail-reviews/`. [Config](../aqt-trail/src/aqt_trail/config.py), [state](../aqt-trail/src/aqt_trail/state.py), [review command](../aqt-trail/src/aqt_trail/cli.py) |
+| Evidence routing | `<state>/evidence.jsonl` and queues under `<state>/spool/`. `AQT_SINK` sets the sink. `AQT_EVIDENCE` sets the list of read paths with the OS path separator. [Sinks](../aqt-spec/src/aqt_evidence/sink.py) |
+| Trail | `<state>/trail/` with `trail.jsonl`, `trail.json` metadata, `trail.lock`, `checkpoints.jsonl`, `keys/service.key` and `keys/service.key.pub`, review worksheets and optional test TSA material. `AQT_TRAIL_STATE` and `[trail].state` can set the directory. Separate-user readers can write worksheets to `<state>/trail-reviews/`. [Config](../aqt-trail/src/aqt_trail/config.py), [state](../aqt-trail/src/aqt_trail/state.py), [review command](../aqt-trail/src/aqt_trail/cli.py) |
 | Signoff | `<config>/signers.json` and `<config>/keys/`. `AQT_SIGNERS` and `AQT_KEYS_DIR` can override them. `<state>/signoff/signoff.db` holds the action index and pending records. See `AQT_SIGNOFF_CONFIG` and `AQT_SIGNOFF_STATE`. [Settings](../aqt-signoff/src/aqt_signoff/settings.py), [action state](../aqt-signoff/src/aqt_signoff/core.py) |
 | Change | `<git-dir>/aqt-change/` with plan state, objects, logs, finish attempts and `records.jsonl`. Outside Git it uses `<state>/change/<root-hash>/` unless `AQT_CHANGE_STATE` supplies the path. [Ledger](../aqt-change/src/aqt_change/ledger.py) |
 | Quarantine | `<state>/quarantine/` with `journal.jsonl`, `outbox.jsonl` and `cases/<case>/original.txt` for holds. See `AQT_QUARANTINE_CONFIG`, `AQT_QUARANTINE_STATE` and `AQT_QUARANTINE_THRESHOLDS`. [Config](../aqt-quarantine/src/aqt_quarantine/config.py), [store](../aqt-quarantine/src/aqt_quarantine/store.py) |
 | Sensei | `<config>/sensei/owner.token`, `<state>/sensei/` with pair state, messages, the ledger spool and private agent homes. Unix sockets under the runtime base or the Sensei state fallback. See `AQT_SENSEI_CONFIG`, `AQT_SENSEI_STATE`, `AQT_SENSEI_RUNTIME` and `AQT_SENSEI_TOKEN` (file path). [Paths](../aqt-sensei/src/aqt_sensei/config.py) |
 | Validate | `<state>/validate/runs/<run>/` holds manifest, results, intermediate scores or outcomes, the report and thresholds for detector runs. Reviewer data can also use `cache/reviewer/`. See `AQT_VALIDATE_CONFIG` and `AQT_VALIDATE_STATE`. [Paths](../aqt-validate/src/aqt_validate/config.py), [detector run](../aqt-validate/src/aqt_validate/detector.py), [reviewer run](../aqt-validate/src/aqt_validate/reviewer.py) |
-| CAPA | `<state>/capa/capa.db`, with snapshots of control files beside it. `AQT_CAPA_DB` or the settings file can move the index. [CAPA config](../aqt-capa/src/aqt_capa/config.py), [snapshots](../aqt-capa/src/aqt_capa/capa.py) |
+| CAPA | `<state>/capa/capa.db`, the sibling `capa.db.ids.lock` for numbering, and snapshots of control files beside the index. `AQT_CAPA_DB` or the settings file can move the index. [CAPA config](../aqt-capa/src/aqt_capa/config.py), [snapshots](../aqt-capa/src/aqt_capa/capa.py), [index](../aqt-capa/src/aqt_capa/store.py) |
 | Egress | `<state>/egress/` with CA, credential fingerprint key, body store, private spool, `sessions/<id>/proxy.log` and `last-session.json`. [Settings](../aqt-egress/src/aqt_egress/settings.py), [run](../aqt-egress/src/aqt_egress/run.py), [spool](../aqt-egress/src/aqt_egress/records.py) |
-| Activity and UI | `<state>/activity/<id>/session.json` and `events.jsonl`, `activity/seen.json`, `activity-grants.json`, `activity-downloads/`, `ui/setup.json` and `ui/review-params-accepted.json`. `AQT_UI_CONFIG` selects `ui.toml`. The macOS Claude sign-in is a separate Keychain item. [Sessions](../aqt-ui/src/aqt_ui/activity.py), [grants](../aqt-ui/src/aqt_ui/activity_grants.py), [setup](../aqt-ui/src/aqt_ui/views/setup.py), [review settings](../aqt-ui/src/aqt_ui/views/trail.py) |
+| Activity and UI | `<state>/activity/<id>/session.json`, `events.jsonl` and `launcher.lock`, plus `activity/seen.json`, `activity-grants.json`, `activity-downloads/`, `ui/setup.json` and `ui/review-params-accepted.json`. `AQT_UI_CONFIG` selects `ui.toml`, with `ui.toml.lock` and `ui.toml.removals.json` beside it under the default filename. The macOS Claude sign-in is a separate Keychain item. [Sessions](../aqt-ui/src/aqt_ui/activity.py), [grants](../aqt-ui/src/aqt_ui/activity_grants.py), [setup and removal](../aqt-ui/src/aqt_ui/views/setup.py), [review settings](../aqt-ui/src/aqt_ui/views/trail.py) |
 | Project integration | `<state>/backups/project-init/` keeps copies by project, or under `user/` for outside files. `<state>/codex-hooks/` holds Codex installation timestamps. Linux shell wrappers and backups are under `<state>/observe-every-start/`. [Project integration](../aqt-cli/src/aqt_cli/project.py), [wrappers](../aqt-ui/src/aqt_ui/activity_wrappers.py) |
-| Desktop shell | `desktop.json` in Tauri's app config directory holds shell preferences and machine entries. The staged updater asset and release entry go under `update/` in Tauri's app cache directory. These directories are resolved by Tauri for the OS and bundle identifier. [Desktop settings](../aqt-desktop/src-tauri/src/desktop.rs), [update cache](../aqt-desktop/src-tauri/src/updates.rs) |
+| Desktop shell | `desktop.json` and `desktop.json.lock` in Tauri's app config directory. The staged updater asset and release entry are `update/package` and `update/release.json` in Tauri's app cache directory. Tauri resolves these directories for the OS and bundle identifier. [Desktop settings](../aqt-desktop/src-tauri/src/desktop.rs), [update cache](../aqt-desktop/src-tauri/src/updates.rs) |
+
+The shared queue base is `<state>/spool/spool.jsonl` and the private
+Egress base is `<state>/egress/spool.jsonl`. The original filenames
+identify legacy queues. AQT uses `spool.<hash>.jsonl` for a trail-
+or endpoint-scoped queue, and `spool.unassigned.jsonl` when identity
+cannot be read. Refusal archives use the queue's stem plus
+`.refused.jsonl`. Shared refusal archives live directly in
+`<state>`. Egress keeps its archives next to its queues. Trail status
+lists the archive paths without showing their original bytes.
+[Queue paths and archives](../aqt-spec/src/aqt_evidence/sink.py),
+[Egress spool](../aqt-egress/src/aqt_egress/records.py).
 
 On POSIX, the default writer log, socket and private keys use private
 file permissions. The Linux separate-user setup gives the writer
@@ -1318,7 +1593,7 @@ and `/run/aqt-trail/` by default. Windows relies on user-profile and pipe access
 | `<project>/.aqt/change.toml` and `.aqt/egress.toml` | Project change policy and the Egress metadata flag. |
 | `<git-dir>/aqt-change/` and the Git hooks directory | The per-repository ledger and optional `commit-msg` integration. Git resolves these directories for a worktree and can direct hooks through `core.hooksPath`. |
 | `<project>/.sensei/<pair>/` | Writable advisor scratch in the Sensei sandbox. |
-| `<pi-agent-dir>/extensions/aqt/` | Shared `index.js` and `projects.json` for pi's registered-project integration. |
+| `<pi-agent-dir>/extensions/aqt/` | Shared `index.js`, `projects.json` and `projects.json.lock` for pi's registered-project integration. |
 
 [Project paths and installer](../aqt-cli/src/aqt_cli/project.py),
 [Git paths](../aqt-change/src/aqt_change/gitio.py),
@@ -1330,10 +1605,12 @@ Logs can contain names, paths, command arguments, output tails,
 destination metadata and excerpts of untrusted content. Treat
 quarantine originals, full-mode Egress objects and exported evidence
 as data with their own access requirements. Tests and demos should
-use disposable state outside the normal account locations.
+use disposable state outside the normal account locations. Recovery
+archives keep the raw refused or unreadable lines for inspection.
 [Trail import fields](../aqt-trail/src/aqt_trail/importers.py),
 [session events](../aqt-ui/src/aqt_ui/activity_events.py),
 [body store](../aqt-egress/src/aqt_egress/store.py),
+[refused spool originals](../aqt-spec/src/aqt_evidence/sink.py),
 [test isolation](../scripts/test_all.sh).
 
 ## 8. Security model
@@ -1378,11 +1655,20 @@ and independent trust material.
   influence a check. `gate --rerun` executes in the current tree.
   A recorded approval or closure provides only the guarantees of the
   store that recorded it unless it also carries a verified statement.
+- **Masking.** The session journal applies pattern-based masking to
+  arguments before appending event and update rows. Trail hook and
+  import excerpts use the same matcher family. Patterns cover obvious
+  credentials such as quoted shell values, password flags and
+  assignments. The macOS Claude Code sign-in value is also scrubbed
+  from the launcher journal. File differences, unrecognized formats,
+  archived originals and stored bodies can still contain private data.
 
 [Enrolment](../aqt-signoff/src/aqt_signoff/enrolment.py),
 [quarantine journal](../aqt-quarantine/src/aqt_quarantine/store.py),
 [Change receipt lookup](../aqt-change/src/aqt_change/ledger.py),
 [HTTP request guard](../aqt-ui/src/aqt_ui/guard.py),
+[argument masking](../aqt-trail/src/aqt_trail/importers.py),
+[journal masking](../aqt-ui/src/aqt_ui/activity.py),
 [review findings and limits](security-review-2026-10.md#limits-that-remain).
 
 ### 8.2 Evidence protection and independent copies
@@ -1434,13 +1720,20 @@ permissions. A peer allowed to append can still submit a false claim.
   subject to its proxy boundary and pass-through rules. Neither
   determines whether an otherwise allowed transfer was appropriate
   for the task.
+- **Updates and downtime.** The desktop checks GitHub when the updater
+  is configured. An agreed update can change the bundled recorder
+  and CLI while a background writer or hook command still uses the
+  previous version. The 0.5.0 release notes advise ending agent work
+  before updating because tool reporting can be interrupted.
 
+[Public network scope](../README.md),
 [0.5.0 known limits](../aqt-cli/CHANGELOG.md#050--2026-12-17),
 [setup probe](../aqt-ui/src/aqt_ui/box_setup.py),
 [session observations](../aqt-ui/src/aqt_ui/activity.py),
 [tool matching](../aqt-ui/src/aqt_ui/activity_reports.py),
 [pi acceptance probe](../aqt-egress/tests/test_activity_pi.py),
-[proxy implementation](../aqt-egress/src/aqt_egress/proxy.py).
+[proxy implementation](../aqt-egress/src/aqt_egress/proxy.py),
+[desktop updater](../aqt-desktop/src-tauri/src/updates.rs).
 
 The October review describes the earlier threat model and the fixes
 checked then. It also lists remaining issues, including detaching
@@ -1479,8 +1772,10 @@ scripts/test_all.sh aqt-egress aqt-ui
 
 The runner uses uv to create missing per-package virtual environments.
 It uses temporary home, config, state and runtime paths and clears
-AQT overrides for test commands. It skips aqt-egress below Python
-3.12. On Windows use Git Bash, with `Scripts/python.exe` in the
+AQT overrides for test commands. It skips aqt-egress if the interpreter
+is older than 3.12. Failure to find a usable interpreter is a test
+failure, as is failure to create the full run's demo and script test
+environment. On Windows use Git Bash, with `Scripts/python.exe` in the
 environments. `AQT_TEST_FULL_LOG=1` prints a failing suite's full
 log. Running the script with package names selects those suites.
 Run a narrower pytest selection from the package environment while
@@ -1490,7 +1785,8 @@ to their fixtures. [Suite runner](../scripts/test_all.sh),
 [test fixtures](../aqt-egress/tests/conftest.py),
 [Sensei tests](../aqt-sensei/tests),
 [demo assertions](../examples/demo/test_demo.py),
-[release script tests](../scripts/tests/test_release_scripts.py).
+[release script tests](../scripts/tests/test_release_scripts.py),
+[CI helper regression tests](../scripts/tests/test_ci_checks.py).
 
 `examples/demo/run_demo.py` is a synthetic workflow through the
 trail, signer, quarantine, change, validation and CAPA paths. Its
@@ -1517,14 +1813,18 @@ clean-install and dependency audit jobs.
 
 The observed pi test starts the actual pi executable with a local
 stand-in for the model. It exercises a shell tool, a protected read
-refusal, the journal and matching trail hook events. On Linux it also
-checks a link to the observed child program. CI installs its pinned
-pi package and sets `PI_TEST_PATH`. With that variable set, a missing
+refusal, the journal and matching hook evidence in a plain file sink.
+On Linux it also checks a link to the observed child program.
+CI installs the pinned pi package (1.8.0) for supported runners
+and sets `PI_TEST_PATH`. With that variable set, a missing
 pi or Node.js, or a Node version below 22.21, **fails** the fixture.
 Without it, the same prerequisites can cause a local skip. The
 Linux Activity prerequisite also fails on GitHub Actions when the
-box is unavailable. These probes are evidence of what the workflow
-exercises. Current run results remain unverified here.
+box is unavailable. macOS Activity acceptance uses stand-in Claude
+Code and Codex processes with the real Seatbelt launcher. The Windows
+package suite checks Job Object recording behavior. These probes
+exercise recorder and integration behavior without a model vendor's
+live login. CI passed on the 0.5.0 release tree.
 [Observed pi probe](../aqt-egress/tests/test_activity_pi.py),
 [Linux box acceptance](../aqt-egress/tests/test_box.py),
 [macOS Activity acceptance](../aqt-egress/tests/test_activity_macos.py),
@@ -1537,9 +1837,9 @@ exercises. Current run results remain unverified here.
 | --- | --- |
 | [check_versions.py](../scripts/check_versions.py) | Checks one version across the Python distributions, Tauri and Cargo manifests and versioned citation metadata. With `--tag`, checks that the supplied tag string is `v<version>` and that the versioned citation has a release date. |
 | [build_dist.sh](../scripts/build_dist.sh) | Builds from a temporary `git archive HEAD` copy. Rewrites package README links for the revision, builds sdists and wheels with `uv build --no-sources` and runs `twine check --strict`. |
-| [clean_install_check.sh](../scripts/clean_install_check.sh) | Builds packages or takes `--dist <directory>`, installs the built wheels into a fresh environment outside the checkout, checks module and executable locations and runs CLI smoke commands, vectors, status and the integration demo test. |
-| [release_notes.py](../scripts/release_notes.py) | Collects the requested version's section from every package changelog. A manual dry run can allow sections marked unreleased. |
-| [desktop_release.py](../scripts/desktop_release.py) | Checks the update asset set, signs it when the signing secret is available, creates `latest.json` and writes `SHA256SUMS`. |
+| [clean_install_check.sh](../scripts/clean_install_check.sh) | Builds packages or takes the wheels in `--dist <directory>`. Checks the directory, interpreter and wheel count before installing the wheels into a fresh environment outside the checkout. Checks module and executable locations and runs CLI smoke commands, vectors, status and the integration demo test. |
+| [release_notes.py](../scripts/release_notes.py) | Collects the requested version's section from each of the eleven Python package changelogs. The desktop changelog is maintained separately. A manual dry run can allow sections marked unreleased. |
+| [desktop_release.py](../scripts/desktop_release.py) | Checks asset filenames for the release version, signs the update files present when the signing secret is available, creates `latest.json` and writes `SHA256SUMS`. |
 | [test_all.sh](../scripts/test_all.sh) | Runs isolated package suites, with demo and release-helper tests for the full selection. |
 
 The one-version rule keeps the suite at 0.5.0. Python package
@@ -1554,25 +1854,49 @@ desktop manifests listed above. Maintainers align the remaining version strings 
 
 Root [desktop.yml](../.github/workflows/desktop.yml) runs on branch
 pushes and pull requests or as a called workflow. It freezes a
-Python core per target and smoke-tests the installed or mounted
-bundles. Linux builds x86_64 AppImage and Debian installers and
-tests both under Xvfb. macOS builds native arm64 and Intel DMGs and
-`.app.tar.gz` update archives and checks the ad-hoc app signature.
+Python core per target. The smoke checks start the shell and require
+a core response and a page response, with a successful structured
+result. They run cold and warm starts and check that the bundled
+CLI works. Linux builds x86_64 AppImage and Debian packages and
+tests both after extraction under Xvfb. Linux also runs the locked
+Rust unit tests in release mode. macOS builds native arm64 and
+Intel DMGs and `.app.tar.gz` update archives, checks the ad-hoc
+app signature and tests the app copied from the mounted DMG.
 Windows builds an x64 per-user NSIS installer and tests install,
-CLI visibility, launch and uninstall. The macOS app uses ad-hoc
-signing. The release packaging currently has no Apple Developer ID
-or Windows publisher certificate. [Bundle configuration](../aqt-desktop/src-tauri/tauri.bundle.conf.json),
+CLI visibility from PATH and Git Bash, launch and uninstall. The
+smoke scripts fail on a missing or failed result. Windows also
+checks the uninstaller's result and removal of the install entry,
+CLI and PATH registration. The release packaging currently has no
+Apple Developer ID or Windows publisher certificate.
+[Bundle configuration](../aqt-desktop/src-tauri/tauri.bundle.conf.json),
+[Linux and macOS smoke script](../aqt-desktop/scripts/smoke.sh),
+[CI helper regressions](../scripts/tests/test_ci_checks.py),
 [macOS build](../aqt-desktop/scripts/build-macos.sh),
 [Windows smoke script](../aqt-desktop/scripts/smoke-windows.ps1).
+
+The Windows upgrade job uses the published 0.4.0 installer as a
+baseline. It exercises the updater's NSIS invocation, manual
+reinstall and helper-failure cancellation. The probes include a
+running writer, a stand-in session, locked files, refusal to move
+an unrecognized runtime, and preservation of disabled task state.
+The successful upgrade checks the result against a fresh install,
+checks the runtime package versions and verifies a single trail
+across the old and new writer starts. This job exercises the installer
+handoff. Update download and signature checks are separate code paths.
+[Windows update probes](../aqt-desktop/scripts/smoke-windows-update.ps1),
+[desktop workflow](../.github/workflows/desktop.yml),
+[updater](../aqt-desktop/src-tauri/src/updates.rs).
 
 ### 9.4 Release, updater assets and Zenodo
 
 Root [release.yml](../.github/workflows/release.yml) is triggered by
-a `v*` tag push or by manual dispatch. The tag run verifies the
-version, builds and checks the wheels, calls the desktop workflow and
-collects the artifacts. The release job creates the GitHub release
-for the existing tag using the aggregated notes and the collected
-files. Manual dispatch produces release artifacts for inspection.
+a `v*` tag push or by manual dispatch. The build job checks the
+version and aggregates the Python package notes. The verify job
+installs Python 3.12 explicitly and checks the built wheels in a
+fresh environment. The desktop workflow supplies the packaged
+installers. The release job waits for verification and the collected
+release files, then creates the GitHub release for the existing tag.
+Manual dispatch produces release artifacts for inspection.
 The TestPyPI and PyPI jobs are gated on repository variable
 `PUBLISH_PYPI` being `true`. The current release instructions
 keep PyPI off. If enabled, the configured sequence uses TestPyPI and
@@ -1584,15 +1908,17 @@ and environment approval settings were outside this source review.
 
 The release-files job alone receives the private updater credentials
 from the repository's secret store. It uses the Tauri signer to sign
-the AppImage, Debian package, macOS update archives and NSIS update
-installer for the requested application version. It checks the
+the AppImage, Debian package, macOS update archives and NSIS installer
+present in the staging folder for the requested application version.
+The DMGs are install downloads. The script checks the
 signature key identifier against the public configuration. The
 manifest contains the version and each target's asset URL and
 signature. It is the asset and version that are signed. The app
-checks both during download and installation. A tag build configured
-to check for updates fails when it cannot supply the signed manifest.
-A run without updater signing and without that tag requirement can
-produce installers and checksums without an update manifest.
+checks both during download and installation. A keyed tag build
+fails if the signing secret is missing. The manifest lists signed
+assets found in staging. If there are no signatures, the script can
+produce installers and checksums without a manifest and omits the
+macOS update archives. It keeps the DMGs.
 [Release signing](../scripts/desktop_release.py),
 [updater](../aqt-desktop/src-tauri/src/updates.rs),
 [workflow job](../.github/workflows/release.yml).
@@ -1601,24 +1927,41 @@ The release procedure uses the Zenodo GitHub integration to archive
 the tagged source. The installers and wheels are GitHub assets.
 `CITATION.cff` contains the release metadata and the concept DOI
 `10.5281/zenodo.24183902`. A version DOI identifies a particular
-archive. The concept DOI identifies the series. These are publication
-paths described by the repository. The public release, version DOI,
-archive contents and deployed update remain unverified here.
+archive. The concept DOI identifies the series. The 0.5.0 release
+has 31 GitHub assets, its `latest.json` names five signed update
+targets, and Zenodo archived it as version DOI
+`10.5281/zenodo.25329943`.
 [Citation metadata](../CITATION.cff),
 [Zenodo release procedure](../RELEASING.md#one-time-setup-owner-zenodo).
 
 ### 9.5 Evidence for this guide
 
-The package interfaces, transport paths, fixtures, CI definitions and
-release scripts were checked in the local source at the revision
-named at the top. The read-only version check with tag argument
-`v0.5.0` returned `0.5.0`. The release-notes script found that
-version in all eleven package changelogs. Help output was checked
-for the umbrella CLI, project init, Trail hooks, the stdio core
-and Egress run in an existing virtual environment. The platform and
-installer coverage above describes test source and workflow jobs.
-Live harness and Keychain behavior, service installation, builds,
-packaged applications and update delivery remain unverified here.
+The local `v0.5.0` tag resolves to `f538b8c`.
+`python3 scripts/check_versions.py --tag v0.5.0` returned `0.5.0`.
+`python3 scripts/release_notes.py 0.5.0` collected eleven Python
+package sections. The desktop changelog has its own dated section.
+[Version check](../scripts/check_versions.py),
+[release notes helper](../scripts/release_notes.py),
+[desktop changelog](../aqt-desktop/CHANGELOG.md#050--2026-12-17).
+
+On Linux with Python 3.12, 18 selected pytest cases passed using
+temporary account and AQT state. They checked held-queue status,
+offline drain and writer identity, export paths, session-end proof
+recovery and acceptance, a simulated Windows header sharing error,
+masked command matching, presumed links and CAPA rebuild.
+[Held-queue tests](../aqt-spec/tests/test_held_spool_status.py),
+[Trail routing](../aqt-trail/tests/test_trail_target.py),
+[export tests](../aqt-trail/tests/test_alcoa_export.py),
+[session proof tests](../aqt-ui/tests/test_rare_pages.py),
+[Activity tests](../aqt-ui/tests/test_activity.py),
+[CAPA recovery tests](../aqt-capa/tests/test_rebuild.py).
+
+On 18 December 2026 the released Linux AppImage updated itself from
+0.4.0 to 0.5.0 in an isolated test, and the log verified over records
+from both versions. Live harness and Keychain behavior, OS service
+installation and update delivery on macOS and Windows remain
+unconfirmed by a person in this review. The platform and installer coverage above describes checked-in
+test source and workflow definitions.
 
 ## 10. Developing and extending the suite
 
@@ -1642,7 +1985,10 @@ On Windows use `.venv/Scripts/python.exe` and the matching
 `aqt.exe` path. With Python 3.11 omit Egress and install
 `aqt-cli` without `[egress]`. Use a disposable config and
 state area for development workflows that change files or start a
-service. For routine tests use the fixtures and script in section 9.
+service. Select both the trail metadata and the writer endpoint in that
+area when exercising delivery or spool recovery. Run service-install
+tests on disposable machines. For routine tests use the fixtures and
+script in section 9.
 The clone, wheel install and desktop use the same CLI and core entry
 points. [Install metadata](../aqt-cli/pyproject.toml),
 [Egress metadata](../aqt-egress/pyproject.toml),
@@ -1672,6 +2018,11 @@ server container. [Desktop scripts](../aqt-desktop/package.json),
   Add vectors or a focused test when changes affect canonical bytes,
   trust or cross-tool interpretation. The existing tooling builds
   schemas, vectors and catalogue data in the spec tree.
+- Use `new_record()` and the existing sink for new evidence producers.
+  Keep the original ID and content when retrying. When adding a reader
+  or spool path, decide whether it needs stored, trail-bound or explicitly
+  adopted evidence. A session proof and the journal it covers have
+  separate ownership.
 - Normalize an importer into `Session` and `Event`, then build
   `trail.import` records through `to_records`. A source hash
   should identify the specific input and event. Keep normal input
@@ -1692,6 +2043,9 @@ server container. [Desktop scripts](../aqt-desktop/package.json),
   and cite the underlying clause.
 
 [Spec generation](../aqt-spec/scripts),
+[record construction](../aqt-spec/src/aqt_evidence/record.py),
+[evidence sinks](../aqt-spec/src/aqt_evidence/sink.py),
+[session journal](../aqt-ui/src/aqt_ui/activity.py),
 [import contract](../aqt-trail/src/aqt_trail/importers.py),
 [detector contract](../aqt-quarantine/docs/detectors.md),
 [frontend integration](../aqt-desktop/scripts/sync-frontend.mjs),
