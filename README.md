@@ -15,7 +15,7 @@ One app, set up by clicking. AQT draws on GMP record-keeping to show who did wha
 
 [Start your first observed session](#quick-start) · [See platform coverage](#what-aqt-observes-on-each-platform)
 
-[![ci](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/actions/workflows/ci.yml/badge.svg)](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/actions/workflows/ci.yml) ![python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue) ![licence](https://img.shields.io/badge/licence-Apache--2.0%20%2F%20CC%20BY%204.0-green) ![status](https://img.shields.io/badge/status-0.5.0%20preview-orange) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24183902.svg)](https://doi.org/10.5281/zenodo.24183902)
+[![ci](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/actions/workflows/ci.yml/badge.svg)](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/actions/workflows/ci.yml) ![python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue) ![licence](https://img.shields.io/badge/licence-Apache--2.0%20%2F%20CC%20BY%204.0-green) ![status](https://img.shields.io/badge/status-0.5.1%20preview-orange) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24183902.svg)](https://doi.org/10.5281/zenodo.24183902)
 
 ## Quick start
 
