@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 — 2026-12-22
+
+- Version bump only, to match the other AQT packages.
+
 ## 0.5.0 — 2026-12-17
 
 - The bundled pi extension records tool attempts and outcomes, keeps parent call IDs, and marks commands entered by the person. Calls that name AQT's protected paths are refused and recorded.

@@ -1,5 +1,6 @@
 """Companion lanes and state through GET /api/overview and the stdio queue watcher."""
 
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -104,6 +105,23 @@ def test_plan_lanes(core, monkeypatch, plan, case_id, key, expected):
     entry = needs(core)[case_id]
     assert entry["key"] == key
     assert lane_state(entry) == expected
+
+
+def test_a_program_in_the_git_configuration_is_a_case_until_it_is_gone(core, monkeypatch, tmp_path):
+    from aqt_ui.views.changes import ChangesView
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.setattr(core, "changes", ChangesView([repo]))
+    assert "git:0" not in needs(core)
+    core.changes.forget(repo)
+    config = (repo / ".git/config").read_text()
+    (repo / ".git/config").write_text(config + '[filter "x"]\n\tclean = evil\n')
+    entry = needs(core)["git:0"]
+    assert entry["key"] == "git_program" and entry["lane"] == "now"
+    assert entry["args"] == {"project_name": "shop", "keys": "filter.x.clean"}
+    (repo / ".git/config").write_text(config)
+    assert "git:0" not in needs(core)                    # a refusal is not cached: Check again sees the change
 
 
 def test_gate_verdict_changes_state_at_the_same_id(core, monkeypatch):

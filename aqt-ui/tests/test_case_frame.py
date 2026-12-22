@@ -95,6 +95,8 @@ def fixture_for(key, lane, state):
             "spec": {"description": EVIDENCE, "spec": {"argv": ["true"]}}, "signers": SIGNERS,
             "preparer": {"id": "agent:fixture"}, "approvals": [], "updated_at": TIME,
         }
+    elif key == "git_program":
+        item.update(id="git:0", args={"project_name": "sample", "keys": "filter.x.clean"})
     elif key in {"plan_approval", "release", "finish_unbound", "gate", "plan_error"}:
         route = {"plan_approval": "plan", "release": "release", "finish_unbound": "release"}.get(key, "gate")
         decision = "MANUAL_VERIFY_REQUIRED" if state in ("manual_verify_required", "manual_attest", "settings_changed",
@@ -221,6 +223,7 @@ CASES = [
     ("qualification_expired", "later", "expired", "todo"),
     ("qualification_triggered", "later", "triggered", "todo"),
     ("plan_error", "later", "error", "todo"),
+    ("git_program", "now", "git_program:42", "todo"),
     ("review_due", "later", "due", "options"),
     ("review_params", "later", "changed:42", "options"),
     ("unanchored", "later", "stale", "todo"),
@@ -296,7 +299,7 @@ def test_case_frame(app_module, key, lane, state, options):
     # Compare the emitted copy, including hidden Details and accessible labels. IDs, file
     # paths, timestamps, and untrusted text come from the fixture.
     data = {EVIDENCE, "Q123456", "example.invalid", "FixtureTool", "WebFetch", "act_demo", "agent:fixture",
-            "plans/sample.md", "sample", "profile-01 ·", "rec_plan", "rec_done", "CAND-1", "DEV-0001", "V01", "V02",
+            "plans/sample.md", "sample", "profile-01 ·", "rec_plan", "rec_done", "CAND-1", "DEV-0001", "V01", "V02", "filter.x.clean",
             "Demo Example human:demo", "human:demo",
             "alcoa:attributable", "signoff.refused: rec_refusal", "refused", "GO", "NO-GO", "· skip_marker: tests/test_total.py"}
     unchanged = words("en") & words("de")

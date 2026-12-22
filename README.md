@@ -19,11 +19,11 @@ One app, set up by clicking. AQT draws on GMP record-keeping to show who did wha
 
 ## Quick start
 
-1. **Install the app.** Download the installer for your system. The app includes the `aqt` command and needs no separate Python install. You need Claude Code installed to follow this walkthrough. [AQT 0.5.0 downloads](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/releases/tag/v0.5.0).
+1. **Install the app.** Download the installer for your system. The app includes the `aqt` command and needs no separate Python install. You need Claude Code installed to follow this walkthrough. [AQT 0.5.1 downloads](https://github.com/benediktneumayer2-tech/agent-quality-toolkit/releases/tag/v0.5.1).
 
-   - **Linux (x86_64).** On Debian or Ubuntu, run `sudo apt install ./aqt-desktop_0.5.0_amd64.deb`. On other distributions, make `aqt-desktop_0.5.0_amd64.AppImage` executable with `chmod +x` and open it. Install `bubblewrap` and `strace` with your package manager for observed sessions. On Ubuntu 24.04 and later, click **Allow** when AQT offers to set up session observation, then approve the one-time administrator prompt. This gives AQT's bubblewrap helper its own AppArmor rule.
-   - **macOS 12 or later.** Open `aqt-desktop_0.5.0_arm64.dmg` (Apple silicon) or `aqt-desktop_0.5.0_x86_64.dmg` (Intel) and drag **Agent Quality Toolkit** into **Applications**. The app lacks an Apple Developer ID signature. To open it after the first warning, click **Done**, then go to **System Settings → Privacy & Security → Open Anyway** and confirm. On macOS 12, use **System Preferences → Security & Privacy → General → Open Anyway**. [Apple's first-start instructions](https://support.apple.com/en-us/102445).
-   - **Windows 10 or 11 (x64).** Open `aqt-desktop_0.5.0_x64-setup.exe`. The installer is unsigned. If SmartScreen warns about an unknown publisher, click **More info** and then **Run anyway**.
+   - **Linux (x86_64).** On Debian or Ubuntu, run `sudo apt install ./aqt-desktop_0.5.1_amd64.deb`. On other distributions, make `aqt-desktop_0.5.1_amd64.AppImage` executable with `chmod +x` and open it. Install `bubblewrap` and `strace` with your package manager for observed sessions. On Ubuntu 24.04 and later, click **Allow** when AQT offers to set up session observation, then approve the one-time administrator prompt. This gives AQT's bubblewrap helper its own AppArmor rule.
+   - **macOS 12 or later.** Open `aqt-desktop_0.5.1_arm64.dmg` (Apple silicon) or `aqt-desktop_0.5.1_x86_64.dmg` (Intel) and drag **Agent Quality Toolkit** into **Applications**. The app lacks an Apple Developer ID signature. To open it after the first warning, click **Done**, then go to **System Settings → Privacy & Security → Open Anyway** and confirm. On macOS 12, use **System Preferences → Security & Privacy → General → Open Anyway**. [Apple's first-start instructions](https://support.apple.com/en-us/102445).
+   - **Windows 10 or 11 (x64).** Open `aqt-desktop_0.5.1_x64-setup.exe`. The installer is unsigned. If SmartScreen warns about an unknown publisher, click **More info** and then **Run anyway**.
 
    The release's `SHA256SUMS` file lists the checksums for the downloads.
 
@@ -49,7 +49,7 @@ People have tried real agents on Linux and macOS. Automated tests cover all thre
 | Files read | Traced file opens in the project and allowed folders. Coverage can be partial. | Unavailable | Unavailable |
 | Checked how | Manual use with real Claude Code and automated tests | Manual use with a real agent and automated tests. pi checked in CI only. | Automated tests and packaged-app smoke tests |
 
-Version 0.5.0 records file reads on Linux by default. Opening a file counts as a read. If a program rearranges mounts in the box, **Files read** shows **Partly** and an amber line explains why. If the box is still running one second after the agent harness exits, AQT ends the box, keeps the harness exit code and marks the program and file-read observations as sampled. The session log leaves out how much of a file was read, metadata-only checks such as looking up names, sizes or dates, the contents of encrypted connections, activity on remote computers and services, and what changed files do when run later.
+Since version 0.5.0, AQT records file reads on Linux by default. Opening a file counts as a read. If a program rearranges mounts in the box, **Files read** shows **Partly** and an amber line explains why. If the box is still running one second after the agent harness exits, AQT ends the box, keeps the harness exit code and marks the program and file-read observations as sampled. The session log leaves out how much of a file was read, metadata-only checks such as looking up names, sizes or dates, the contents of encrypted connections, activity on remote computers and services, and what changed files do when run later.
 
 The macOS box blocks access to system services, which may affect real Claude Code sessions. A service listening on the Mac's own network address at the recorder's port is reachable. Under **Details**, AQT shows the upper bound on program starts across the Mac during the session, alongside how many it saw in the session. A program built to evade AQT can do so on Windows.
 
@@ -66,7 +66,7 @@ Use a terminal or a settings file to add another person, change policies, sign f
 Clone the release to try the offline demo, install the `aqt` command on a server or work on the source.
 
 ~~~bash
-git clone --branch v0.5.0 https://github.com/benediktneumayer2-tech/agent-quality-toolkit.git
+git clone --branch v0.5.1 https://github.com/benediktneumayer2-tech/agent-quality-toolkit.git
 cd agent-quality-toolkit
 ~~~
 

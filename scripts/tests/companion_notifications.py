@@ -373,7 +373,7 @@ def run_tests(app, python, work):
     with ExitStack() as stack:
         command, start, launch, writer = session("tray", stack)
         proc, log = launch("--hidden")
-        tray_is("quiet", "Nothing needs you")
+        tray_is("quiet", "You're all caught up")
 
         before = len(records)
         command([*script, "warn", "warned"])
@@ -383,7 +383,7 @@ def run_tests(app, python, work):
         menu_click(later["menu"][1]["label"])
         aqt = poll(aqt_window, label="Overview window")
         focus(aqt, raise_window=True)
-        tray_is("quiet", "Nothing needs you")
+        tray_is("quiet", "You're all caught up")
         assert len(records) == before
         print("ok warned case: silent Later icon, cleared when Overview was shown", flush=True)
 
@@ -451,7 +451,7 @@ def run_tests(app, python, work):
         command, _, launch, _ = session("pause", stack)
         before = len(records)
         proc, _ = launch("--hidden")
-        tray_is("quiet", "Nothing needs you")
+        tray_is("quiet", "You're all caught up")
         menu_click("1 hour")
         snap = poll(lambda: (state := layout()) and state[1]["icon"] == "paused" and state[1], label="Paused tray")
         assert snap["menu"][1]["label"].startswith("Paused until")

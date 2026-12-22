@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 — 2026-12-22
+
+- **Security.** The project checks (`aqt project status`, **Projects** in the app) no longer start a program named in the project's own Git configuration. They name the setting instead. See aqt-change.
+
 ## 0.5.0 — 2026-12-17
 
 - End sessions started by AQT before updating. On Windows, the installer now stops the AQT recorder before replacing its runtime. If it names a running program, close it and retry. On Linux and macOS, sign out and back in after updating to load the new recorder.

@@ -254,6 +254,9 @@ def build(app) -> dict:
                                   lane="now", state=f"unknown:{action['version']}", action=action["id"]))
                 counts["changes"] += 1
         for project in changes.gates():
+            if project.get("git_program"):
+                needs.append(git_program_item(project))
+                counts["changes"] += 1
             for plan in project["plans"]:
                 try:
                     entry = plan_item(project, plan)
@@ -361,6 +364,16 @@ def setup_state(trail: TrailView, status: dict) -> dict:
         except Exception:  # noqa: BLE001 - a broken registry is shown by aqt status and Settings
             signers = []
     return {"needed": not (has_trail and signers), "trail": has_trail, "signer": bool(signers), "signers": signers}
+
+
+def git_program_item(project: dict) -> dict:
+    """A project whose own Git configuration names a program: AQT does not run it, so it does not read the project."""
+    keys, name = project["git_program"], Path(project["root"]).name
+    named = ", ".join(keys[:5])
+    return item("high", "changes", f"The Git configuration of {name} names a program to run",
+                Text("ui.overview.git_program", "AQT did not run it and does not check this project until you decide: "
+                     "{keys}", keys=named), code="git_program", page=f"git:{project.get('project')}", lane="now",
+                state=f"git_program:{bytes_hash(chr(10).join(keys).encode())[7:23]}", project_name=name, keys=named)
 
 
 def plan_item(project: dict, plan: dict) -> dict | None:

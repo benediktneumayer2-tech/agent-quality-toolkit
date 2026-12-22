@@ -197,6 +197,15 @@ def test_fresh_repo_init_then_rerun_changes_nothing(repo, monkeypatch):
     assert status(repo)["committed"].result == "ok"
 
 
+def test_a_program_in_the_projects_git_config_is_named_and_not_started(repo):
+    init(repo)
+    (repo / ".git/run.sh").write_text("echo ran >> .git/ran\n")
+    subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", "sh .git/run.sh"], check=True)
+    result = status(repo)["committed"]
+    assert result.result == "warn" and "core.fsmonitor" in result.explanation and not result.can_apply
+    assert not (repo / ".git/ran").exists()
+
+
 def test_status_json_and_exit_codes(repo, capsys):
     assert main(["project", "status", str(repo), "--json"]) == 1           # hooks missing: fail
     report = json.loads(capsys.readouterr().out)

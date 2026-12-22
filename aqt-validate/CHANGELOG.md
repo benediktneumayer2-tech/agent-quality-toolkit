@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 — 2026-12-22
+
+- **Security.** Building reviewer cases from a repository no longer starts programs named in the repository's own Git configuration; a repository that names one is refused.
+
 ## 0.5.0 — 2026-12-17
 
 - Reports describe how AQT supports quality-management practices and your responsibility for validating your own system for its intended use.

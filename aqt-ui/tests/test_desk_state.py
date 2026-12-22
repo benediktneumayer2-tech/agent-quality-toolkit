@@ -1,5 +1,5 @@
 """One state for the desk (static/state.js): the header readout, the headline with its action, the REC lamp, the
-status rows and the count cannot disagree. "Quiet" and "Nothing needs you" exist only while recording works."""
+status rows and the count cannot disagree. "Quiet" and "You're all caught up" exist only while recording works."""
 
 import json
 import re
@@ -69,12 +69,12 @@ def test_every_problem_row_leads_somewhere_and_no_row_contradicts_itself():
 def test_quiet_exists_only_while_recording_works_and_nothing_waits(view, kind, readout, headline):
     d = desk(overview=view)
     assert (d["kind"], d["readout"], d["headline"]) == (kind, readout, headline)
-    assert d["lit"] is True and "Nothing needs you." not in json.dumps(d)
+    assert d["lit"] is True and "You're all caught up." not in json.dumps(d)
 
 
 def test_quiet_when_all_is_well_even_with_cases_for_later():
     d = desk(overview=overview(needs=[entry("review_due", "later"), entry("gate", "status")]), projects=1)
-    assert (d["kind"], d["readout"], d["headline"], d["count"]) == ("quiet", "Quiet", "Nothing needs you.", 0)
+    assert (d["kind"], d["readout"], d["headline"], d["count"]) == ("quiet", "Quiet", "You're all caught up.", 0)
     assert d["rec"] == {"on": True, "word": "Rec", "title": "Recording runs"} and d["lit"] is False
 
 

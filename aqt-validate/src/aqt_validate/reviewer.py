@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from aqt_evidence import bytes_hash, content_hash, subject
+from aqt_evidence.gitsafe import GitProgram, GitReader, GitUnreadable
 
 from . import evidence
 from .detector import RunRefused, _criteria_data, _write_json, _write_lines, new_run_id
@@ -64,8 +65,10 @@ class GitError(RuntimeError):
 
 
 def git(repo: Path, *args: str, binary: bool = False):
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
-    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env)
+    try:
+        done = GitReader(repo).run(*args)
+    except (GitProgram, GitUnreadable) as error:
+        raise GitError(str(error)) from error
     if done.returncode != 0:
         raise GitError(f"git {' '.join(args[:3])}: {done.stderr.decode(errors='replace').strip()[:300]}")
     return done.stdout if binary else done.stdout.decode("utf-8", errors="replace")

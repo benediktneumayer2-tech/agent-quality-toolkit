@@ -285,18 +285,6 @@ def _refresh_stat_cache(project):
     git(project, "status", "--porcelain")
 
 
-def _fsmonitor(project):
-    """A core.fsmonitor hook that always answers 'nothing changed' (protocol v2: token, NUL, no paths)."""
-    _refresh_stat_cache(project)
-    # Git runs the hook through a shell in the worktree. A relative path also works in Git for Windows.
-    (project / ".git/fsmonitor.sh").write_bytes(b"printf 'token\\0'\n")
-    git(project, "config", "core.fsmonitor", "sh .git/fsmonitor.sh")
-    git(project, "config", "core.fsmonitorHookVersion", "2")
-    git(project, "status", "--porcelain")
-    flags = git(project, "ls-files", "-f", "--", "src/calc.py", "tests/check.py").splitlines()
-    assert flags == ["h src/calc.py", "h tests/check.py"], flags
-
-
 def _relaxed_stat(project):
     """core.checkStat=minimal and core.trustctime=false: a same-size edit with the old mtime is not seen."""
     git(project, "config", "core.checkStat", "minimal")
@@ -311,8 +299,30 @@ def _same_size_edit(path, old, new):
     os.utime(path, (stamp, stamp))
 
 
-@pytest.mark.parametrize("hide, change", [(_fsmonitor, edit), (_relaxed_stat, _same_size_edit)],
-                         ids=["fsmonitor", "checkstat"])
+@pytest.mark.parametrize("config", [("core.fsmonitor", "sh .git/run.sh"), ("filter.x.clean", "sh .git/run.sh"),
+                                    ("diff.x.textconv", "sh .git/run.sh")], ids=lambda c: c[0])
+def test_a_program_in_the_projects_git_config_is_refused_and_never_runs(ledger, project, config):
+    """An agent can write .git/config; the gate reads the project outside the agent's box."""
+    plans.begin(ledger, P)
+    receipts.run(ledger, [], plan_path=P, item="V01", echo=False)
+    (project / ".git/run.sh").write_text("echo ran >> .git/ran\ncat\n")
+    (project / ".git/info").mkdir(exist_ok=True)
+    (project / ".git/info/attributes").write_text("* filter=x diff=x\n")
+    git(project, "config", *config)
+    edit(project / "src/calc.py", "return a + b", "return a - b")
+    for call in (lambda: gate(ledger, P), lambda: ledger.git.status_entries(safe=False),
+                 lambda: ledger.git.commit_exact_paths(["src/calc.py"], "x"),
+                 lambda: hooks.claude_code({"hook_event_name": "Stop"}, ledger)):
+        with pytest.raises(ChangeError) as info:
+            call()
+        assert info.value.code == "git_config_program" and info.value.exit_code == 2     # 2 blocks a hook
+        assert config[0] in str(info.value)
+    assert not (project / ".git/ran").exists()
+    git(project, "config", "--unset", config[0])
+    assert gate(ledger, P)["decision"] == "NO-GO"                                        # read again: the edit is seen
+
+
+@pytest.mark.parametrize("hide, change", [(_relaxed_stat, _same_size_edit)], ids=["checkstat"])
 def test_stat_cache_cannot_hide_a_weakened_check(ledger, project, hide, change):
     plans.begin(ledger, P)
     receipts.run(ledger, [], plan_path=P, item="V01", echo=False)
