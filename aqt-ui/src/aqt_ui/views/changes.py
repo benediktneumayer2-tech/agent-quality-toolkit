@@ -164,8 +164,12 @@ class ChangesView:
         entry = {"root": str(root), "project": self.index_of(root), "plans": [], "error": None}
         try:
             ledger = Ledger.open(root)
+            if ledger.git:
+                ledger.git.check_programs()                      # before any plan is evaluated, also without plans
         except (ChangeError, OSError) as error:
             entry["error"] = str(error)
+            if getattr(error, "code", "") == "git_config_program":
+                entry["git_program"] = error.details["keys"]
             return entry
         evidence = once(signer_records)                          # read once for all plans of the project
         for state in ledger.plan_states():
@@ -194,7 +198,7 @@ class ChangesView:
         key = str(root)
         with self._lock:
             cached = self._cache.get(key)
-        if cached and not fresh and time.monotonic() - cached[0] < GATE_TTL:
+        if cached and not fresh and not cached[1].get("git_program") and time.monotonic() - cached[0] < GATE_TTL:
             return cached[1]
         value = self._project(root)
         with self._lock:

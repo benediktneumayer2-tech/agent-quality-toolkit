@@ -1,12 +1,12 @@
 // The one state of the desk. The header readout, the Overview headline with its action, the REC lamp, the status
-// rows and the count all come from deskState(), so they cannot disagree. "Quiet" and "Nothing needs you" exist
+// rows and the count all come from deskState(), so they cannot disagree. "Quiet" and "You're all caught up" exist
 // only while recording works, setup is done, the log is not in doubt and no case waits. No DOM here: the words
 // are the English keys of the page's dictionary (i18n.js), and tests run this module on its own.
 
 export const WORDS = {
   checking: "Checking…", readOnly: "Read-only", quiet: "Quiet", oneNow: "1 needs you", manyNow: "{n} need you",
   setupOpen: "Setup open", notRecording: "Not recording", logFault: "Log fault", needsFix: "Needs a fix",
-  nothing: "Nothing needs you.", setupTitle: "Setup is not finished.", pausedTitle: "Recording is paused.",
+  nothing: "You're all caught up.", setupTitle: "Setup is not finished.", pausedTitle: "Recording is paused.",
   noneTitle: "AQT is not recording.", faultTitle: "The log does not verify.", commandTitle: "Agents can't reach AQT",
   checkTitle: "{what}: needs a fix",
   quietSub: "AQT speaks up as soon as an agent waits for you.",

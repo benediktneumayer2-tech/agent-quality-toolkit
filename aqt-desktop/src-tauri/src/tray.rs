@@ -308,7 +308,7 @@ fn headline(view: &TrayView) -> String {
         TrayState::Paused => words("Paused until {time}", "Pausiert bis {time}")
             .replace("{time}", &view.pause_until.unwrap().format("%H:%M").to_string()),
         TrayState::Later => words("{n} for later", "{n} für später").replace("{n}", &view.unseen_later.to_string()),
-        TrayState::Quiet => words("Nothing needs you", "Nichts braucht dich").into(),
+        TrayState::Quiet => words("You're all caught up", "Alles erledigt").into(),
         TrayState::Unreachable => words("Machine unreachable", "Rechner nicht erreichbar").into(),
         TrayState::ReadOnly => words("Read-only", "Schreibgeschützt").into(),
     }

@@ -3,7 +3,7 @@
 Agent Quality Toolkit (AQT) helps a person see what a coding agent did,
 keep evidence of the work, and decide when to release content, approve
 a change or authorize an action. This page covers the 0.5.0 preview,
-released on 17 December 2026. [Release metadata](../CITATION.cff),
+released on 17 December 2026, and its security fix 0.5.1. [Release metadata](../CITATION.cff),
 [technical documentation](technical-documentation.md).
 
 Agent Quality Toolkit supports quality-management practices. You are responsible for validating your own system for its intended use and meeting applicable GMP, GDP, 21 CFR Part 11 and EU Annex 11 requirements.
@@ -137,7 +137,7 @@ use the CLI or settings files.
 
 ## Developing and testing
 
-Start from the `v0.5.0` source. Use Python 3.12 for a development
+Start from the `v0.5.1` source. Use Python 3.12 for a development
 environment that includes Egress. The package checks and the offline
 demo use isolated test state. Use `scripts/test_all.sh <package>` for a
 focused suite and start at the CLI handler or UI route for the behavior

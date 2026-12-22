@@ -3,9 +3,13 @@
 Exact-path commit rules adapted from the author's Project Tracker Next (see NOTICE):
 files only, unrelated staged paths abort, hooks and identity are never bypassed.
 
-Calls run with ``SAFE_CONFIG``: Git looks at the files themselves instead of trusting an fsmonitor
-hook, the untracked cache or a relaxed stat check (only the hidden-change check also asks Git with the
-repository's own settings, to find what they hide). The fingerprint and the hidden-change check do not
+Every reading call goes through ``aqt_evidence.gitsafe``: Git never sees the repository's own configuration,
+only a private copy of the settings that name no program, so nothing an agent writes into ``.git/config`` is
+started. A project that names a filter, fsmonitor or textconv program there is refused (``git_config_program``).
+
+Calls run with ``SAFE_CONFIG``: Git looks at the files themselves instead of trusting
+the untracked cache or a relaxed stat check (only the hidden-change check also asks Git with the
+repository's own stat settings, to find what they hide). The fingerprint and the hidden-change check do not
 trust the index's stat data at all: they hash every tracked file's content. Untracked files count unless the
 repository's own tracked ``.gitignore`` files ignore them: ``.git/info/exclude``, ``core.excludesFile`` and an
 untracked ``.gitignore`` are local rules a clean checkout does not have, so they do not hide a file from the
@@ -19,7 +23,10 @@ import os
 import re
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+
+from aqt_evidence.gitsafe import GitProgram, GitReader, GitUnreadable
 
 from .errors import ChangeError, refused
 from .globs import matches_any
@@ -31,17 +38,48 @@ COMMIT_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 TRAILER_RE = re.compile(r"^(?P<key>[A-Za-z0-9-]+):\s*(?P<value>.*)$")
 
 
+@contextmanager
+def _refusals():
+    try:
+        yield
+    except GitProgram as error:
+        raise ChangeError("git_config_program", str(error), details={"keys": error.keys}, exit_code=2) from error
+    except GitUnreadable as error:
+        raise ChangeError("git_failed", f"git failed: {error}", exit_code=2) from error
+
+
 class Git:
     def __init__(self, root: Path):
         self.root = Path(root)
+        self._reader = GitReader(self.root)
         self._object_format: str | None = None
 
     def run(self, *args: str, input: bytes | None = None, check: bool = True,
             safe: bool = True) -> subprocess.CompletedProcess:
-        """``git -C root args``; ``safe=False`` leaves out ``SAFE_CONFIG`` (the repository's own view)."""
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"}
-        result = subprocess.run(["git", *(SAFE_CONFIG if safe else ()), "-C", str(self.root), *args], input=input,
-                                capture_output=True, env=env)
+        """``git args`` for a command that only reads; ``safe=False`` leaves out ``SAFE_CONFIG`` (the
+        repository's own stat settings). Neither runs a program the repository names."""
+        with _refusals():
+            result = self._reader.run(*args, input=input, settings=SAFE_CONFIG if safe else ())
+        return self._checked(result, args, check)
+
+    def _write(self, *args: str, input: bytes | None = None, check: bool = True) -> subprocess.CompletedProcess:
+        """``git args`` with the repository's own configuration, for ``add`` and ``commit``."""
+        with _refusals():
+            result = self._reader.write(*args, input=input)
+        return self._checked(result, args, check)
+
+    def _locate(self, *args: str) -> str:
+        result = self._checked(self._reader.locate(*args), ("rev-parse", *args), True)
+        return os.fsdecode(result.stdout).strip()
+
+    def check_programs(self) -> None:
+        """Refuse (``git_config_program``) when the repository's own configuration names a program."""
+        with _refusals():
+            self._reader.check()
+
+    @staticmethod
+    def _checked(result: subprocess.CompletedProcess, args: tuple[str, ...],
+                 check: bool) -> subprocess.CompletedProcess:
         if check and result.returncode != 0:
             raise ChangeError("git_failed", f"git {args[0]} failed: "
                               f"{result.stderr.decode('utf-8', 'replace').strip()}",
@@ -63,10 +101,10 @@ class Git:
         return Git(Path(result.stdout.strip()))
 
     def git_dir(self) -> Path:
-        return Path(self.text("rev-parse", "--absolute-git-dir").strip())
+        return Path(self._locate("--absolute-git-dir"))
 
     def hooks_dir(self) -> Path:
-        value = self.text("rev-parse", "--git-path", "hooks").strip()
+        value = self._locate("--git-path", "hooks")
         path = Path(value)
         return path if path.is_absolute() else self.root / path
 
@@ -221,7 +259,7 @@ class Git:
         the repository's own settings, does not report them: changes hidden from ``status``, ``diff`` and
         ``add``. ``flag`` says why Git does not look: ``skip-worktree`` / ``assume-unchanged`` (index flags;
         for these a missing file counts too, ``state`` ``missing``, or ``sparse`` for a skip-worktree file
-        of a sparse checkout), or ``stat-cache`` (an fsmonitor hook, a relaxed ``core.checkStat`` /
+        of a sparse checkout), or ``stat-cache`` (a relaxed ``core.checkStat`` /
         ``core.trustctime`` or edited index data make Git believe the file is unchanged).
         ``blobs``: a ``worktree_blobs()`` result."""
         blobs = self.worktree_blobs() if blobs is None else blobs
@@ -345,12 +383,12 @@ class Git:
         return sorted(set(self.untracked(repository_rules=True)) - set(self.untracked()))
 
     def diff_text(self, base: str, exclude: set[str] = frozenset()) -> str:
-        args = ["diff", "-U0", "--no-ext-diff", "--no-color", base, "--", "."]
+        args = ["diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", base, "--", "."]
         args += [f":(exclude){path}" for path in sorted(exclude)]
         return self.run(*args).stdout.decode("utf-8", "replace")
 
     def diff_sha256(self, base: str, exclude: set[str] = frozenset()) -> str:
-        args = ["diff", "--binary", "--no-ext-diff", "--no-color", base, "--", "."]
+        args = ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", base, "--", "."]
         args += [f":(exclude){path}" for path in sorted(exclude)]
         digest = hashlib.sha256(self.run(*args).stdout)
         untracked = sorted(p for p in self.untracked() if p not in exclude)
@@ -390,8 +428,8 @@ class Git:
 
     def commit_exact_paths(self, paths: list[str], message: str) -> str:
         clean = self.preflight_commit(paths)
-        self.run("add", "-A", "--", *clean)
-        result = self.run("commit", "-q", "-F", "-", input=message.encode("utf-8"), check=False)
+        self._write("add", "-A", "--", *clean)
+        result = self._write("commit", "-q", "-F", "-", input=message.encode("utf-8"), check=False)
         if result.returncode != 0:
             raise ChangeError("git_commit_failed", "git commit failed (hook, identity or nothing to commit): "
                               + (result.stderr or result.stdout).decode("utf-8", "replace").strip()[-800:],

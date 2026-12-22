@@ -2,6 +2,10 @@
 
 This guide describes the Agent Quality Toolkit (AQT) 0.5.0 preview,
 released on 17 December 2026 at tag `v0.5.0` (revision `f538b8c`).
+Version 0.5.1 (22 December 2026) is a security fix on top of it: commands
+that read a project's Git repository go through
+[gitsafe.py](../aqt-spec/src/aqt_evidence/gitsafe.py), which starts no program
+that the project's own Git configuration names.
 The toolkit was previously called GxP LLM toolsuite. It is for developers
 taking over the code or integrating it into another workflow. AQT records
 AI coding agent activity and gives a person tools to inspect evidence,
@@ -1842,7 +1846,7 @@ live login. CI passed on the 0.5.0 release tree.
 | [desktop_release.py](../scripts/desktop_release.py) | Checks asset filenames for the release version, signs the update files present when the signing secret is available, creates `latest.json` and writes `SHA256SUMS`. |
 | [test_all.sh](../scripts/test_all.sh) | Runs isolated package suites, with demo and release-helper tests for the full selection. |
 
-The one-version rule keeps the suite at 0.5.0. Python package
+The one-version rule keeps the suite at one version. Python package
 metadata and module versions, supported internal dependency ranges,
 the desktop metadata and its lockfiles, changelogs and `CITATION.cff`
 are updated together. The version checker covers the distribution and

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 — 2026-12-22
+
+- **Security.** The core no longer starts programs named in a connected project's own Git configuration (see aqt-change). The Overview shows such a project under **Needs you now**, names the setting and says what to do. AQT checks the project again once the setting is gone or stands in your own Git configuration.
+- The quiet state reads "You're all caught up" (German: "Alles erledigt").
+
 ## 0.5.0 — 2026-12-17
 
 - **Start pi, observed** opens pi with AQT's extension on Linux, macOS and Windows. Sessions links reported shell steps to the programs AQT observes and shows refusals and commands entered by the person.

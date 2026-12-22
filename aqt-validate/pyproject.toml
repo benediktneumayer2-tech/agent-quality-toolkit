@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aqt-validate"
-version = "0.5.0"
+version = "0.5.1"
 description = "Validation of AI controls: detector calibration with exact confidence bounds and AI reviewer qualification (Agent Quality Toolkit)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,7 +30,7 @@ classifiers = [
     "Topic :: Software Development :: Quality Assurance",
     "Topic :: Software Development :: Testing",
 ]
-dependencies = ["aqt-spec>=0.5,<0.6"]
+dependencies = ["aqt-spec>=0.5.1,<0.6"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "jsonschema>=4.18"]

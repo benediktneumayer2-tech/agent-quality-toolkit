@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 — 2026-12-22
+
+- **Security.** Contains the fix for programs named in a project's Git configuration. The notification for it reads "Program in the Git configuration".
+- The tray menu's quiet state reads "You're all caught up" (German: "Alles erledigt").
+
 ## 0.5.0 — 2026-12-17
 
 - On Windows, the updater stops the recorder before replacing its runtime and asks you to close a running session that AQT started.

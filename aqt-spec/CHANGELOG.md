@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 — 2026-12-22
+
+- **Security.** New module `aqt_evidence.gitsafe`: `GitReader` runs Git commands that only read a project without starting a program named in the project's own Git configuration. Git gets a private copy of the harmless settings, so a configuration changed while a command runs has no effect on it either. Programs in the user's or system configuration still work (Git LFS, for example). Needs Git 2.31 or newer.
+
 ## 0.5.0 — 2026-12-17
 
 - `new_record()` writes Claude Code OAuth tokens (`sk-ant-oat01-…`, `sk-ant-ort01-…`) in any field as `[hidden]`, so no record holds one even when an agent prints its token (`hide_secrets()`, `SECRET_TOKEN`).

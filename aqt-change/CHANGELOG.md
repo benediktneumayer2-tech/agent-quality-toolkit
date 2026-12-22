@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 — 2026-12-22
+
+- **Security.** Reading a project no longer starts programs named in the project's own `.git/config`. In 0.5.0 and earlier, an agent that could write the project could name a filter, `core.fsmonitor` or `textconv` program there, and the next gate evaluation ran it, in the desktop app within about a minute and outside the agent's box. Update if you run agents you do not fully trust.
+- A project whose own Git configuration names such a program is refused with `git_config_program` and the name of the setting. If you trust the program, set the same value with `git config --global`; tools that install a filter into the project only (`git lfs install --local`, git-crypt, nbstripout) need this. Otherwise remove it from `.git/config`.
+- Uncommitted changes inside a submodule no longer count as a change of the project; a submodule counts by its commit. Objects missing in a partial clone are not fetched. Needs Git 2.31 or newer.
+
 ## 0.5.0 — 2026-12-17
 
 - Reports describe how AQT supports quality-management practices and your responsibility for validating your own system for its intended use.

@@ -732,6 +732,7 @@ NOTICE_DE = {
     "action_prepared": "Aktion {action} wartet auf Freigabe",
     "action_unknown": "Ergebnis von Aktion {action} unklar",
     "plan_approval": "Plan {plan} wartet auf Genehmigung",
+    "git_program": "Git-Konfiguration von {project_name} nennt ein Programm",
     "plan_error": "Änderung {plan} kann nicht angezeigt werden",
     "release": "Änderung {plan} ist bereit zur Freigabe",
     "finish_unbound": "Abschluss passt nicht zu Änderung {plan}",

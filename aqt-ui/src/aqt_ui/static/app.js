@@ -1319,7 +1319,7 @@ const KIND_NAMES = { case_held: "Held page", case_held_tool: "Held tool result",
   case_warned_tool: "Warned content", action_prepared: "Action waiting for approval", action_unknown: "Did this action run?",
   plan_approval: "Plan to approve", release: "Change ready to release", finish_unbound: "Finish does not match the change",
   observation_interrupted: "Observation interrupted", session_unobserved: "Session not observed",
-  plan_error: "Change cannot be shown", trail_missing: "No log yet", trail_broken: "The log does not verify",
+  git_program: "Program in the Git configuration", plan_error: "Change cannot be shown", trail_missing: "No log yet", trail_broken: "The log does not verify",
   trail_changed: "The log does not verify", trail_problems: "The log does not verify", writer_down: "Recording is paused",
   spooled: "Records waiting to be filed", alcoa_fail: "Log check failed", capa_candidates: "Possible deviations",
   capa_overdue: "Investigation overdue", qualification_expired: "Qualification expired", qualification_expiring: "Qualification expiring",
@@ -1484,7 +1484,7 @@ function recordedModule({ data, chosen, practice, nextItem, extra }) {
     practice ? h("p", { class: "conseq", text: t("Recorded with a practice label. No agent received anything.") })
       : chosen.consequence ? h("p", { class: "conseq", text: chosen.consequence }) : null,
     data.message ? h("p", { class: "rev", text: msgOf(data, "message") }) : null,
-    key, next || practice || nextItem ? null : h("p", { class: "rev", text: t("Nothing else needs you.") }), extra || null);
+    key, next || practice || nextItem ? null : h("p", { class: "rev", text: t("That was the last one. You're all caught up.") }), extra || null);
 }
 // Hide the window (the desktop app's hide_window), and leave it on the Overview for the next time.
 async function hideWindow() {
@@ -1681,6 +1681,25 @@ const CASES = {
         h("li", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); setQuery({ candidate: c.candidate_id }); route(true); }, text: candidateTitle(c) }))))] : null],
       details: [x.summary, commandsPart(x.commands), linksPart([[t("Open in {view}", { view: t("Deviations") }), `/log/deviations?item=${encodeURIComponent(candidate.candidate_id)}`]])] });
     if (!notice) f.decide(t("Your options"), x.decision);
+  },
+
+  // A project whose own Git configuration names a program: AQT neither runs it nor checks the project.
+  async git({ main, item }) {
+    if (!item) {
+      const f = caseAnatomy(main, null, { kind: t("Program in the Git configuration"), subject: "", settled: true,
+        sentence: t("AQT checks this project again."), details: [] });
+      f.decide(t("What to do"), todo([wideKey(t("Back to the Overview"), "chevron-right", () => go("/"))]));
+      return;
+    }
+    const f = caseAnatomy(main, item, {
+      sentence: t("The Git configuration of {project} names a program that Git would start.", { project: item.args.project_name }),
+      why: t("An agent can write this setting. AQT did not start the program, and it does not check this project while the setting is there."),
+      evidence: readings([[t("Setting"), item.args.keys, "mono"]]),
+      details: [h("section", { class: "detail-part" }, h("h3", { text: t("If you did not set it") }),
+        h("p", { class: "small", text: t("Look at the program before you run Git in this project yourself: git status in a terminal would start it. Then remove the setting from .git/config with a text editor.") })),
+      h("section", { class: "detail-part" }, h("h3", { text: t("If you trust the program") }),
+        h("p", { class: "small", text: t("Set the same value in your own Git configuration (git config --global). AQT then checks the project again and uses it.") }))] });
+    f.decide(t("What to do"), todo(againRow(() => checkAgain())));
   },
 
   async trail({ main, item, rest, notice, done }) {
@@ -3715,7 +3734,7 @@ function deviationStep(d, { onDone, onStale, stale, again }) {
   }
   if (current.id === "effect") {
     const reasons = last && last.effect ? msgList(last.effect.reasons, last.effect.reason_codes) : [];
-    return { sentence: t("The effectiveness check of {action} is running.", words), why: t("AQT watches the following sessions and days for a recurrence; nothing needs you meanwhile."),
+    return { sentence: t("The effectiveness check of {action} is running.", words), why: t("AQT watches the following sessions and days for a recurrence; there is nothing to do meanwhile."),
       legend: t("What to do"), options: [reasons.length ? h("p", { class: "rev" }, icon("clock", "s"), h("span", { text: reasons.join("; ") })) : null, todo(againRow(again))],
       commands: [[t("Look at the effectiveness check:"), `aqt capa effectiveness ${sq(id)}`]] };
   }
@@ -4621,7 +4640,7 @@ const ROLES = [["developer", "Developer"], ["quality-manager", "Quality manager"
 const RECORDER_PARTS = [["writer", "Create the log and start the recorder", "audit trail and recorder (writer)"],
   ["spool", "File the records that waited", "spool"], ["trail.config", "Save the settings for the log review", "trail.toml"]];
 // The five states of the tray icon, as the tray draws them (tray-<id>.svg is aqt-desktop's icons-src/tray/<id>.svg).
-const TRAY_STATES = [["quiet", "Quiet", "Recording runs and nothing needs you."],
+const TRAY_STATES = [["quiet", "Quiet", "Recording runs and you're all caught up."],
   ["needs-you", "Needs you", "A case waits for your decision. The count stands beside the icon."],
   ["later", "For later", "Something to look at when you have time."],
   ["paused", "Paused", "You paused notifications for a while."],

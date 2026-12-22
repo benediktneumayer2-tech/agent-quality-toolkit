@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 — 2026-12-22
+
+- **Security.** Reading reverted commits from a project's history no longer uses the project's own Git configuration, which could name a program to start.
+
 ## 0.5.0 — 2026-12-17
 
 - Concurrent commands allocate distinct case IDs. The index reports conflicting evidence for a case.

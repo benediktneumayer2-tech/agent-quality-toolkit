@@ -114,6 +114,7 @@ impl Case {
             "plan_approval" => lang.text("Plan to approve", "Plan zur Genehmigung"),
             "release" => lang.text("Change ready to release", "Änderung bereit zur Freigabe"),
             "finish_unbound" => lang.text("Finish does not match the change", "Abschluss passt nicht zur Änderung"),
+            "git_program" => lang.text("Program in the Git configuration", "Programm in der Git-Konfiguration"),
             "gate" => lang.text("Manual check needed", "Manuelle Prüfung nötig"),
             "trail_missing" | "trail_broken" | "trail_changed" | "trail_problems" =>
                 lang.text("The log does not verify", "Das Protokoll lässt sich nicht bestätigen"),

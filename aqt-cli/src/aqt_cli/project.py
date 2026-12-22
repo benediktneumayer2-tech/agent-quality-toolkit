@@ -1095,8 +1095,17 @@ def check_committed(ctx: ProjectContext) -> Result:
              if (ctx.root / name).exists()]
     pending = {}
     if names:
-        out = subprocess.run(["git", "-C", str(ctx.root), "status", "--porcelain=v1", "-z", "--untracked-files=all",
-                              "--", *names], capture_output=True, text=True, check=True).stdout
+        from aqt_evidence.gitsafe import GitProgram, GitReader
+        try:
+            done = GitReader(ctx.root).run("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *names)
+        except GitProgram as error:
+            return Result(WARN, Text("cli.project.committed.git_program", "not checked: this project's Git "
+                                     "configuration names a program to run ({keys}), so AQT does not read the "
+                                     "project. Remove the setting from .git/config, or set it in your own "
+                                     "configuration (git config --global) if you trust the program.",
+                                     keys=", ".join(error.keys[:5])), can_apply=False)
+        done.check_returncode()
+        out = done.stdout.decode("utf-8", "replace")
         for entry in out.split("\0"):
             if len(entry) > 3 and entry[3:] in names:
                 pending[entry[3:]] = "untracked" if entry[:2] == "??" else "changed"

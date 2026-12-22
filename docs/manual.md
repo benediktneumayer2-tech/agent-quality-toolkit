@@ -1,6 +1,6 @@
 # Agent Quality Toolkit: user manual
 
-Version 0.5.0 (preview), December 2026.
+Version 0.5.1 (preview), December 2026.
 
 This manual shows you how to install the Agent Quality Toolkit (AQT), set it up on one developer machine, and use its tools in the right order. It is written for developers and QA people. The desktop app needs no command line; the manual still shows the commands, because the app and the commands do the same and write to the same audit trail. You do not need to know anything about large language models, GMP/GDP or cryptography. Every term is explained when it first appears, and the [glossary](#7-glossary) at the end repeats the short definitions.
 
@@ -101,10 +101,10 @@ On Debian or Ubuntu, the optional tools come with `sudo apt install bubblewrap t
 
 ### 1.2 Get the code
 
-PyPI packages are planned; until then, install from a clone of the release. Each release is a tag of the repository, `v` followed by the version. Clone this one, 0.5.0:
+PyPI packages are planned; until then, install from a clone of the release. Each release is a tag of the repository, `v` followed by the version. Clone this one, 0.5.1:
 
 ```bash
-git clone --branch v0.5.0 https://github.com/benediktneumayer2-tech/agent-quality-toolkit.git ~/agent-quality-toolkit
+git clone --branch v0.5.1 https://github.com/benediktneumayer2-tech/agent-quality-toolkit.git ~/agent-quality-toolkit
 cd ~/agent-quality-toolkit
 ```
 
@@ -197,7 +197,7 @@ A new release is a new tag. Switch the clone to it, then run the install command
 ```bash
 cd ~/agent-quality-toolkit
 git fetch --tags
-git checkout v0.5.0                # the version you want, for example; git tag lists them
+git checkout v0.5.1                # the version you want, for example; git tag lists them
 uv pip install --python .venv/bin/python -e "aqt-spec[schema]" -e aqt-trail -e aqt-signoff \
     -e aqt-change -e aqt-sensei -e aqt-quarantine -e aqt-validate -e aqt-capa -e aqt-ui -e aqt-cli
 ```
@@ -897,7 +897,8 @@ What each code means and what to do is in chapter 6. The full list is in `aqt-ch
 - **Agent instruction files inside the project.** Editing `AGENTS.md` in the repository after `finish` shows up as `unapproved_change`. Keep agent instructions in a separate folder, or add them to `[gate] always_allowed_paths` in `.aqt/change.toml` (in your user configuration that gives MANUAL, `allowed_by_user_config`).
 - **Waivers.** `finish --waive V02="reason"` is possible, but a waiver never produces GO; the gate shows `MANUAL_VERIFY_REQUIRED`.
 - **Running the checks while the writer is down.** The receipts are spooled and not yet confirmed by the trail; the gate shows `receipt_unverified`. Start the writer and run the checks again (`aqt-change gate --rerun` does this).
-- **Files hidden from Git.** aqt-change hashes the content of every tracked file instead of trusting `git status`. A tracked file that differs from the index while Git does not show it gives NO-GO (`hidden_worktree_change`), and `finish` refuses: the commit would not contain what was tested. Causes are the index flags `git update-index --skip-worktree` or `--assume-unchanged` (clear them with `--no-skip-worktree <path>` or `--no-assume-unchanged <path>`) and, with the flag `stat-cache`, a `core.fsmonitor` hook or relaxed `core.checkStat` / `core.trustctime` settings (remove them and `touch` the files). Then run the checks again.
+- **Files hidden from Git.** aqt-change hashes the content of every tracked file instead of trusting `git status`. A tracked file that differs from the index while Git does not show it gives NO-GO (`hidden_worktree_change`), and `finish` refuses: the commit would not contain what was tested. Causes are the index flags `git update-index --skip-worktree` or `--assume-unchanged` (clear them with `--no-skip-worktree <path>` or `--no-assume-unchanged <path>`) and, with the flag `stat-cache`, relaxed `core.checkStat` / `core.trustctime` settings (remove them and `touch` the files). Then run the checks again.
+- **Programs in the project's Git configuration.** Git can start programs named in a project's `.git/config`, and an agent can write that file. AQT does not start them. When the project itself names a filter, `core.fsmonitor` or `textconv` program, AQT refuses to check it (`git_config_program`) and the Overview names the setting. If you did not set it, look at the program before you run Git there yourself, then remove the setting with a text editor. If you trust it, set the same value with `git config --global`. Tools that install a filter into the project only need this (`git lfs install --local`, git-crypt, nbstripout).
 - **Settings in the wrong file.** `fingerprint_exclude` and `always_allowed_paths` in `~/.config/aqt/change.toml` no longer loosen the checks fully; move them into the committed `.aqt/change.toml` (setup step 1).
 
 ### 4.3 Signing documents and approved actions (aqt-signoff)
@@ -1539,7 +1540,7 @@ It comes with the install of section 1.3. Start it yourself in a terminal, not f
 ```bash
 aqt-ui
 # aqt-ui: decisions are on (each one asks for your passphrase)
-# aqt-ui 0.5.0 on http://127.0.0.1:41377/
+# aqt-ui 0.5.1 on http://127.0.0.1:41377/
 # login link (works once): http://127.0.0.1:41377/login?t=…
 ```
 
@@ -1571,7 +1572,7 @@ cd ~/agent-quality-toolkit
 uv pip install --python .venv/bin/python -e "aqt-cli[egress]"
 ln -sf ~/agent-quality-toolkit/.venv/bin/aqt-egress ~/.local/bin/      # 1.4
 aqt egress status
-# aqt-egress 0.5.0: box ok (bubblewrap with user and network namespaces works)
+# aqt-egress 0.5.1: box ok (bubblewrap with user and network namespaces works)
 #   CA: not created yet (the first run creates it)
 #   last session: none
 ```
@@ -1855,7 +1856,8 @@ Use **More → Settings → You → Replace my key…** to approve a replacement
 | `waiver_present` | A verification item was waived | Accepted risk; a waiver never gives GO |
 | `receipt_unverified`, `review_unverified` | With aqt-trail in use, the trail does not confirm the receipt or review: NO-GO when the trail lacks the record or holds a different one, or (with `trail_keys`) its copy is not signed by the pinned writer key; MANUAL when it came through the spool or no trail log is readable | Start the writer and run the checks again (`gate --rerun`); in separate-user mode set `AQT_EVIDENCE` to the trail log (3.8). A record that the trail contradicts is a data-integrity event |
 | `trail_required` | `.aqt/change.toml` sets `require_trail` or `trail_keys`, but no trail log (signed by a pinned key) is found | Run the gate where the trail is reachable, with the writer running; in separate-user mode set `AQT_EVIDENCE` (3.8) |
-| `hidden_worktree_change` | A tracked file differs from the index while Git does not show it: index flags `skip-worktree` or `assume-unchanged`, or (flag `stat-cache`) an fsmonitor hook or relaxed stat settings | Clear the flags (`git update-index --no-skip-worktree <path>`, `--no-assume-unchanged <path>`) or remove the settings and `touch` the files; run again |
+| `hidden_worktree_change` | A tracked file differs from the index while Git does not show it: index flags `skip-worktree` or `assume-unchanged`, or (flag `stat-cache`) relaxed stat settings | Clear the flags (`git update-index --no-skip-worktree <path>`, `--no-assume-unchanged <path>`) or remove the settings and `touch` the files; run again |
+| `git_config_program` | The project's own Git configuration names a program that Git would start; AQT does not start it and does not check the project | Look at the program, then remove the setting from `.git/config`, or set it with `git config --global` if you trust it |
 | `locally_ignored_files` (MANUAL) | Untracked files that only `.git/info/exclude`, your global Git ignore file or an untracked `.gitignore` hide | Move the patterns into a committed `.gitignore`, or delete the files |
 | `plan_base_mismatch` | The base commit in `.git/aqt-change/plans/<id>.json` is not the one the plan's `begin` record names: NO-GO when the trail log confirms another one, MANUAL when only aqt-change's own copy of the records does, or a log records several base commits for the plan | Treat it as tampering: restore the recorded base commit (the detail names it) and check the commits since then, above all changes to `.aqt/change.toml` |
 | `command_modified_worktree` (MANUAL) | The latest run of a check changed the working tree while it ran | Find out why; run the check again on an unchanged tree |

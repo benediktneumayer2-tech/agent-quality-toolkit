@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Iterable
 
 from aqt_evidence import Text
+from aqt_evidence.gitsafe import GitReader, GitUnreadable
 
 from .util import excerpt, fmt_time, parse_time
 
@@ -137,9 +138,10 @@ _REVERTS = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
 def from_git(repo: Path, agent_patterns: Iterable[str] = ()) -> list[Candidate]:
     """Reverted commits. With ``agent_patterns`` only reverts of commits whose message matches one count."""
     try:
-        out = subprocess.run(["git", "-C", str(repo), "log", "--format=%H%x00%s%x00%b%x00%cI%x1e"],
-                             capture_output=True, text=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError):
+        done = GitReader(repo, refuse=False).run("log", "--format=%H%x00%s%x00%b%x00%cI%x1e")
+        done.check_returncode()
+        out = done.stdout.decode("utf-8", "replace")
+    except (OSError, GitUnreadable, subprocess.CalledProcessError):
         return []
     messages: dict[str, str] = {}
     entries = []
